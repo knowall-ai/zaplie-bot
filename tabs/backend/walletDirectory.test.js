@@ -360,3 +360,62 @@ test('provisioning a person who was already removed re-adds them', async (t) => 
   assert.equal(result.status, 'provisioned');
   assert.equal(store.isRemoved(OID), false);
 });
+
+test('one person is provisioned by one request at a time', async (t) => {
+  const { directory, fake, store } = harness(t);
+  fake.add(nwcUrlFor(1));
+  let calls = 0;
+  let finish;
+  const made = { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+  const provisioner = {
+    id: 'fake',
+    // The first run waits for the test; any later run would answer at once.
+    provisionAllowance: () => {
+      calls += 1;
+      if (calls > 1) return Promise.resolve(made);
+      return new Promise((resolve) => {
+        finish = () => resolve(made);
+      });
+    },
+  };
+  const request = () =>
+    directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+
+  const first = request();
+  const [second] = await request();
+  assert.equal(second.status, 'failed');
+  assert.equal(second.message, 'this person is being provisioned by another request; reload the list when it has finished');
+  assert.equal(second.displayName, 'Ada');
+  assert.equal(calls, 1);
+
+  finish();
+  const [done] = await first;
+  assert.equal(done.status, 'provisioned');
+  assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-a@bank.example');
+  const [third] = await request();
+  assert.equal(third.status, 'already-linked');
+  assert.equal(calls, 1);
+});
+
+test('a failed provisioning run releases the person for the next request', async (t) => {
+  const { directory, fake } = harness(t);
+  fake.add(nwcUrlFor(1));
+  let calls = 0;
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async () => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error('LNbits said no'), { status: 502, expose: true });
+      return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+    },
+  };
+  const request = () =>
+    directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+
+  const [failed] = await request();
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.message, 'LNbits said no');
+  const [retried] = await request();
+  assert.equal(retried.status, 'provisioned');
+  assert.equal(calls, 2);
+});
