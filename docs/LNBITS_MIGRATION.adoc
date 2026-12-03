@@ -71,14 +71,14 @@ balance, and the remaining budget only for a wallet that reports it.
 
 == Before you start
 
-* *Merging is deploying.* Both portal workflows
+* *Merging does not deploy.* Both portal workflows
   (`Azure_App_Service_zaplie-prod.yml`, `Azure_App_Service_zaplie-test.yml`)
-  run on every push to `main`. Merging the first PR therefore puts the new
-  backend on `zaplie-prod-webapp` and `zaplie-test-webapp` at once.
-  Finish Phase A and Phase B *before* merging. Then merge the three PRs one
-  after the other without a pause: between the first and the last,
-  production runs the new backend under the old portal pages. The bot is
-  deployed separately (`teamsapp deploy`), after the portal.
+  are disabled in GitHub *Actions* (checked 3 Dec 2026), so the portal and
+  then the bot are deployed by hand (Phase C). Before merging, check under
+  *Actions* that both workflows still show as disabled: if one was enabled
+  again, merging deploys. Do not deploy from `main` between the first and the
+  last of the three PRs; until the last one is in, `main` has the new backend
+  under the old portal pages. Finish Phase A and Phase B before the deploy.
 * Be on the WireGuard VPN (or the LAN) for anything an LNbits *admin* does:
   the proxy blocks `/users` and `/admin` from outside. That covers making an
   extension available on the instance and opening another account's wallet.
@@ -145,11 +145,28 @@ Remove: `LNBITS_USERNAME`, `LNBITS_PASSWORD`, `LNBITS_ADMINKEY`,
 `LNBITS_NODE_URL` once `LNBITS_URL` is set). No standing LNbits token is
 configured anywhere.
 
+*One instance.* The web app must run a single instance (no scale-out): the
+JSON stores (`people.json`, `zap-records.json`, the idempotency file) are safe
+within one process only.
+
+=== Rotate `TAB_BACKEND_TOKEN` (both apps, at cutover)
+
+With this change the shared token is what lets the bot ask the portal to pay:
+whoever holds it can make any member's Allowance wallet pay another member,
+and spend the Treasury up to its NWC budget. Give it a new value at cutover,
+set by Eduardo on both apps together:
+
+. Generate it: `openssl rand -hex 32`. Store it in Key Vault.
+. Set the same value as `TAB_BACKEND_TOKEN` on `zaplie-prod-webapp` and
+  `zaplie-prod-bot` (and, with its own value, on the test pair). Restart both.
+  Between the two changes the bot cannot reach the portal, so do them
+  back to back.
+
 === zaplie-prod-bot (Teams bot, RG `ka-zaplie-prod`)
 
-Nothing to add: the bot holds no wallet setting. `WEBSITE_API_URL` and
-`TAB_BACKEND_TOKEN` are unchanged, but are now required for every turn,
-because they reach the people directory and pay through the portal.
+Nothing to add: the bot holds no wallet setting. `WEBSITE_API_URL` (https)
+and `TAB_BACKEND_TOKEN` (the new value above) are now required for every
+turn, because they reach the people directory and pay through the portal.
 
 Remove: `LNBITS_NODE_URL`, `LNBITS_URL`, `LNBITS_USERNAME`,
 `LNBITS_PASSWORD`, `LNBITS_ADMINKEY`, `LNBITS_INITIAL_ALLOWANCE`,
@@ -176,10 +193,13 @@ az webapp config appsettings delete -g ka-zaplie-prod -n zaplie-prod-webapp \
 
 == Phase C: deploy
 
-. Merge the three PRs in order (this deploys the portal). Check
-  `GET /healthz`, then sign in: the Wallet page shows *Where you receive
-  zaps*; as a Zaplie admin, *Settings* shows *People and Allowance wallets*.
-. Deploy the bot (`teamsapp deploy`). Message it `show my balance`.
+. Check under GitHub *Actions* that both portal workflows are still
+  disabled, then merge the three PRs in order. Merging deploys nothing.
+. Deploy the portal from `main` by hand. Check `GET /healthz`, then sign in:
+  the Wallet page shows *Where you receive zaps*; as a Zaplie admin,
+  *Settings* shows *People and Allowance wallets*.
+. Deploy the bot from `main` (`teamsapp deploy`). Message it
+  `show my balance`.
 
 [[onboarding]]
 == Phase D: onboard people (Settings → People and Allowance wallets → Add people)
@@ -189,6 +209,14 @@ sign-in. *Add people* lists those still waiting for an Allowance wallet,
 with a search by name or email; anyone else can be added by Entra object id
 under *Add someone who isn't listed (advanced)*. Pick them, then one of two
 ways.
+
+=== First: delete the old pay links
+
+Lightning-address usernames are unique on the instance. Before onboarding
+anyone, delete the old `zaplie-<oid prefix>` pay link on each old Allowance
+wallet (in *lnurlp*, as the wallet's owner, or an LNbits admin over the
+VPN). Otherwise the new pay link cannot be created and that person's
+onboarding fails.
 
 === Recommended: let Zaplie create the wallets in LNbits (provisioner mode)
 
@@ -200,7 +228,9 @@ About a minute for a whole batch.
   the TOTP code. Copy the token.
 . In *Add people*, choose *Create the wallets in LNbits for me*. Paste the
   token, set the budget (sats per period: the allowance cap) and the period,
-  then *Create wallets*. For each person Zaplie:
+  then *Create wallets*. The budget must be at least the weekly allowance
+  amount: it is also the maximum of the new pay link, so a smaller budget
+  makes every allowance payment to that address fail. For each person Zaplie:
   * creates `Allowance - <name> (zaplie-<oid>)` under `zaplie.service`;
   * creates its `zaplie-<oid>` pay link;
   * creates an NWC connection with that budget;
@@ -234,9 +264,11 @@ For each person, in their Allowance wallet (any NWC-capable backend; on
 LNbits a wallet under `zaplie.service`):
 
 . Create an NWC connection with permissions pay, invoice, lookup, history,
-  balance and info, and a budget of the allowance cap per period.
+  balance and info, and a budget of the allowance cap per period (at least
+  the allowance amount).
 . Create a pay link with username `zaplie-<first 12 hex of the oid>` (on
-  LNbits: *lnurlp*); its address is what the allowance schedule pays.
+  LNbits: *lnurlp*); its address is what the allowance schedule pays, so its
+  maximum must be at least the allowance amount.
 . In *Add people*, choose *Paste each wallet's NWC connection*. Paste the
   connection string and the address, then *Link wallets*.
 
@@ -253,19 +285,24 @@ to someone else.
   .. Open the *old* Allowance wallet (the person, or an LNbits admin over the
      VPN) and pay that invoice. It is an internal payment: no routing fee.
   .. Confirm the new wallet shows the amount and the old one is empty.
-. *Old pay links.* Lightning-address usernames are unique on the instance:
-  delete the old `zaplie-<oid prefix>` pay link on each old Allowance wallet
-  *before* onboarding that person, or the new pay link cannot be created.
+. *Schedules on an old Fund wallet.* The sync only sees schedules on the Fund
+  wallet `ALLOWANCE_FUND_ADMINKEY` opens. If the Fund itself moved to
+  `zaplie.service`, the old schedules (in the old Fund owner's allowance
+  extension) are invisible to Zaplie and would keep paying. Delete or pause
+  them there *before* the first apply below.
+. *Mark the people list complete.* Once everyone who should get an
+  allowance is in *People and Allowance wallets*, choose *Mark the people
+  list complete* and confirm. Until then the sync treats nobody missing from
+  the list as a leaver (it cannot tell "left" from "not onboarded yet"), so it
+  deletes no schedule except a removed person's. From then on, every
+  schedule for someone who is not in the list is deleted at the next sync as
+  a leaver's (the mass-delete guard still stops a large batch). Onboard
+  everyone first.
 . *Schedules.* Run the allowance sync: *Automations → Weekly allowances →
   Preview*, or from `tabs/`, `node backend/scripts/allowance-sync.js` (a
   preview that changes nothing). Each schedule now pays the address recorded
   for the person; Zaplie no longer creates or edits pay links. Apply with the
   panel or `--apply --confirm-total <sats>`.
-. *Schedules on an old Fund wallet.* The sync only sees schedules on the Fund
-  wallet `ALLOWANCE_FUND_ADMINKEY` opens. If the Fund itself moved to
-  `zaplie.service`, the old schedules (in the old Fund owner's allowance
-  extension) are invisible to Zaplie and would keep paying. Delete or pause
-  them there *before* the first apply.
 . *Receive addresses.* Everyone opens the portal's *Wallet* page and adds the
   Lightning address of their own Private wallet. Until they do, the zap card
   does not list them, and zaps and rewards to them are refused before
@@ -293,22 +330,66 @@ to someone else.
   app settings. This only helps if `zaplie.service` can log in again (2FA
   relaxed for it) and is an admin, which the rebuild removed; in practice
   roll forward.
-* *Data:* the migration only adds. `people.json` and `zap-records.json` are
-  new. The old wallets and pay links stay until the last Phase D step, which
-  is why that step comes after verification. A balance already moved can be
-  moved back the same way.
+* *Data:* `people.json` and `zap-records.json` are new. The old pay links are
+  deleted at the start of Phase D and a code rollback does not restore them:
+  recreate them by hand if you roll back. The old Allowance wallets stay
+  until the last Phase D step, which comes after verification. A balance
+  already moved can be moved back the same way.
 * *Store key:* if `ZAPLIE_STORE_KEY` is lost or changed, the NWC connections
-  in `people.json` cannot be opened. The wallets and their sats are
-  unaffected: create new NWC connections and link them again in *Add people*.
-* *Revoking a person's access:* delete their NWC connection in LNbits (*NWC
-  Provider*). Zaplie can then no longer spend from that wallet.
+  in `people.json` cannot be opened, and this cannot be worked around in
+  Settings: linking reads every record first, so it fails too. Restore the
+  key from Key Vault. If it cannot be restored: stop the app, move
+  `people.json` aside, onboard everyone again with new NWC connections, and
+  have everyone register their receive address again. The wallets and their
+  sats are unaffected.
+* *Revoking a person's access:* remove them (see
+  <<leavers,When someone leaves>>), or delete their NWC connection in LNbits
+  (*NWC Provider*): Zaplie can then no longer spend from that wallet.
+
+[[leavers]]
+== When someone leaves
+
+. In *Settings → People and Allowance wallets*, choose *Remove* on their row
+  and confirm. Zaplie forgets their record and their wallet connection, and
+  refuses them (bot and portal) until an admin links a wallet for them again.
+  Nobody else is affected, and the list is not marked complete by this.
+. The next allowance sync deletes their schedule (unless a payment to them
+  is in flight or the schedule was edited by hand; the preview says so).
+. In LNbits as `zaplie.service`: delete their NWC connection (*NWC
+  Provider*) and move any balance out of their Allowance wallet (for example
+  to the Fund). Zaplie keeps neither the wallet nor its sats; removing the
+  person in Settings does not touch LNbits.
+
+[[needs-checking]]
+== A payment that says "needs checking"
+
+A zap or reward whose outcome the portal could not confirm (no answer from
+the wallet in time, or a payment that left but could not be recorded):
+
+* The bot asks the portal once more on its own, with the same request and
+  the same idempotency key. The portal replays what happened, or waits for
+  the payment still in flight; it never pays twice.
+* Submitting the same zap card again asks again in the same way, for each
+  recipient still marked as needing a check. The amount and message on the
+  resubmitted card are not used for that; the original request is.
+* If it stays unknown, look the invoice up in the sender's Allowance wallet
+  in LNbits (or the Treasury for a reward). The portal's record of the key,
+  with the full invoice, is in `lnbits-zap-idempotency.json` under the
+  portal's `ZAPLIE_DATA_DIR`; the bot's own record is in
+  `bot-zap-ledger.json` under the bot's `ZAPLIE_DATA_DIR`.
 
 == Security notes
 
-* No credential reaches the browser. The bot holds none.
+* No credential is ever sent to the browser. The admin's browser handles
+  two things, each for one request and never stored there: the NWC string
+  pasted in manual mode, and the short-lived ACL token pasted in provisioner
+  mode. Onboard from a trusted machine. The bot holds no wallet credential.
 * The portal backend holds:
   * the Allowance and Treasury NWC connections, each capped by its budget;
   * the Fund admin key, used for the allowance extension only.
+* `TAB_BACKEND_TOKEN` lets the bot ask the portal to pay (zaps between
+  members, rewards from the Treasury): treat it like a wallet credential and
+  rotate it at cutover (Phase B).
 * A provisioning token lives only for one admin request.
 * A Lightning address is resolved by the server, so the domain allow-list
   (`ZAPLIE_LIGHTNING_ADDRESS_DOMAINS`, default the LNbits host) bounds where
