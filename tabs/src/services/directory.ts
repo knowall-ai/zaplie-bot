@@ -51,10 +51,30 @@ export interface DirectoryAdminView {
   // Provisioners the backend offers for "Add people", e.g. ['lnbits'].
   provisioners: string[];
   people: DirectoryPerson[];
+  // An admin marked the list complete: the allowance sync then reads every
+  // schedule for someone not in it as a leaver's.
+  complete?: boolean;
 }
 
 export const listDirectoryPeople = (): Promise<DirectoryAdminView> =>
   apiRequestAt<DirectoryAdminView>(DIRECTORY_BASE, '/admin/people');
+
+/**
+ * Removes one person: the backend forgets their record and wallet
+ * connection and refuses them until an admin links them again. Their
+ * Allowance wallet and its sats stay in LNbits.
+ */
+export const removePerson = (oid: string): Promise<{ removed: true }> =>
+  apiRequestAt(DIRECTORY_BASE, `/admin/people/${encodeURIComponent(oid)}`, {
+    method: 'DELETE',
+  });
+
+/** The admin's statement that everyone who should get an allowance is listed. */
+export const markPeopleListComplete = (): Promise<{ complete: true }> =>
+  apiRequestAt(DIRECTORY_BASE, '/admin/people/complete', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
 
 /** Manual mode: an NWC connection and the wallet's Lightning address. */
 export const linkAllowanceWallet = (

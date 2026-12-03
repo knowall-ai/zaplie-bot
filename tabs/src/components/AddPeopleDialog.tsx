@@ -13,6 +13,15 @@ import {
 const OID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_BUDGET_SATS = 25000;
+// The backend's cap (MAX_BUDGET_SATS in tabs/backend/directoryRoutes.js).
+const MAX_BUDGET_SATS = 10_000_000;
+
+// Whole digits only, within the cap: "1e5" or "1.5" must not become 1.
+const parseBudget = (text: string): number | null => {
+  if (!/^[1-9]\d{0,7}$/.test(text)) return null;
+  const value = Number(text);
+  return value <= MAX_BUDGET_SATS ? value : null;
+};
 export const RUNBOOK_ONBOARDING_URL =
   'https://github.com/knowall-ai/zaplie-bot/blob/main/docs/LNBITS_MIGRATION.adoc#onboarding';
 
@@ -77,7 +86,7 @@ const AddPeopleDialog: FunctionComponent<{
   const [results, setResults] = useState<ProvisionResult[] | null>(null);
 
   const chosen = candidates.filter(candidate => selected.has(candidate.oid));
-  const budget = Number.parseInt(budgetSats, 10);
+  const budget = parseBudget(budgetSats.trim());
   const visible = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return candidates;
@@ -120,6 +129,7 @@ const AddPeopleDialog: FunctionComponent<{
     }));
 
   const runProvisioner = async () => {
+    if (budget === null) return;
     setBusy(true);
     setError(null);
     try {
@@ -178,11 +188,7 @@ const AddPeopleDialog: FunctionComponent<{
   };
 
   const canRunProvisioner =
-    !busy &&
-    chosen.length > 0 &&
-    token.trim().length >= 16 &&
-    Number.isSafeInteger(budget) &&
-    budget > 0;
+    !busy && chosen.length > 0 && token.trim().length >= 16 && budget !== null;
   const canRunManual =
     !busy &&
     chosen.length > 0 &&
@@ -400,13 +406,17 @@ const AddPeopleDialog: FunctionComponent<{
               </label>
               <input
                 id="provision-budget"
-                type="number"
-                min={1}
+                type="text"
                 inputMode="numeric"
+                pattern="[1-9][0-9]*"
+                aria-describedby={`${ids}-budget-help`}
                 className={`${styles.textBox} ${styles.editing}`}
                 value={budgetSats}
                 onChange={event => setBudgetSats(event.target.value)}
               />
+              <span id={`${ids}-budget-help`} className={styles.secondaryLine}>
+                Whole sats, up to 10,000,000, and at least the allowance amount.
+              </span>
             </div>
             <div className={styles.field}>
               <label className={styles.fieldLabel} htmlFor="provision-period">
