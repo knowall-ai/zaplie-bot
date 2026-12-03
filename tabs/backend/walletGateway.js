@@ -518,13 +518,15 @@ const createSendZap = ({
   const pay = createIdempotentPayer(idempotencyStore);
 
   return async ({ recipientUserId, amount, memo, aadObjectId, idempotencyKey, source = 'portal' }) => {
-    const maxAmount = maxZapAmountSats();
+    // Only facts about the request itself are checked before the key. The
+    // ceiling and the directory can change between a first attempt and the
+    // bot's re-ask, so they are checked inside `prepare`, after the key: a
+    // replayed key answers what happened, and `not_paid` stays proof.
     const recipientOid = normalizeOid(recipientUserId);
     if (
       !recipientOid ||
       !Number.isSafeInteger(amount) ||
       amount <= 0 ||
-      amount > maxAmount ||
       typeof memo !== 'string' ||
       memo.trim().length === 0 ||
       memo.length > 500 ||
@@ -536,24 +538,22 @@ const createSendZap = ({
     }
 
     let sender;
-    try {
-      sender = await findCallerForZap(aadObjectId);
-      if (recipientOid === sender.oid) {
-        throw new WalletGatewayError('A user cannot zap their own account', 409);
-      }
-    } catch (error) {
-      error.paymentOutcome = 'not_paid';
-      throw error;
-    }
-
     return pay({
       scope: idempotencyStore.scopeDigest({ aadObjectId, idempotencyKey }),
       requestHash: idempotencyStore.requestDigest({ recipientUserId: recipientOid, amount, memo }),
       // The next balance read asks the wallet, not a cache from before the zap.
       onAttempted: () => {
-        if (sender.allowance?.walletId) balanceCache.delete(sender.allowance.walletId);
+        if (sender?.allowance?.walletId) balanceCache.delete(sender.allowance.walletId);
       },
+      // Errors thrown here, before the payment, release the key: not_paid.
       prepare: async () => {
+        if (amount > maxZapAmountSats()) {
+          throw new WalletGatewayError('Invalid zap request', 400);
+        }
+        sender = await findCallerForZap(aadObjectId);
+        if (recipientOid === sender.oid) {
+          throw new WalletGatewayError('A user cannot zap their own account', 409);
+        }
         const senderWallet = walletForZap(sender);
         if (!senderWallet) {
           throw new WalletGatewayError('Your Allowance wallet has not been set up yet', 409, { expose: true });

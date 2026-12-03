@@ -10,6 +10,7 @@ const LOCK_TIMEOUT_MS = 5_000;
 const STALE_LOCK_MS = 60_000;
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
 const DEFAULT_TTL_DAYS = 30;
+const MIN_TTL_DAYS = 2;
 const IDENTIFIER_PATTERN = /^[\x20-\x7e]{1,256}$/;
 
 // Settled records only have to outlive the window in which a client could still
@@ -25,6 +26,15 @@ const ttlMs = () => {
   if (!Number.isFinite(days) || days <= 0) {
     throw new ZapIdempotencyError(
       'ZAP_IDEMPOTENCY_TTL_DAYS must be a positive number of days',
+      503,
+    );
+  }
+  // A forgotten key is new work. The bot re-asks about an unconfirmed zap
+  // with the same key for 24 hours (REASK_WINDOW_MS, src/services/zapLedger.ts),
+  // so a paid key must outlive that by a clear margin.
+  if (days < MIN_TTL_DAYS) {
+    throw new ZapIdempotencyError(
+      'ZAP_IDEMPOTENCY_TTL_DAYS must be at least 2 days: the bot asks again about an unconfirmed zap for 24 hours',
       503,
     );
   }

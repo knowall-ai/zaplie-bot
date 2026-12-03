@@ -367,10 +367,10 @@ and one still ahead is reactivated in place.
 To leave someone out, add their Entra object id to `excludedOids`; their
 schedule is deleted on the next apply.
 
-Two blockers protect against deleting schedules by mistake. `BLOCKED: LNbits
-returned fewer users than it announced` (`people-incomplete`): the user list
-came back short, so nobody missing from it is treated as a leaver; preview
-again later. `BLOCKED: ... leaver schedules would be deleted` (`mass-delete`):
+Two checks protect against deleting schedules by mistake. A warning
+(`people-incomplete`): the user list came back short, so nobody missing from
+it is treated as a leaver; their schedules are left as they are and the rest
+of the plan applies; preview again later. `BLOCKED: ... leaver schedules would be deleted` (`mass-delete`):
 more than max(5, 10%) of the schedules would go as leavers. Check that those
 people really left LNbits; only then apply with `--allow-mass-delete`.
 
