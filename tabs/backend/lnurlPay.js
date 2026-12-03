@@ -87,8 +87,13 @@ const isPrivateAddress = (ip) => {
 /**
  * With the `*` wildcard the domain is user-chosen, so refuse any that
  * resolves to a private, loopback or link-local address. A named allow-list
- * is operator-trusted and is not resolved. (Resolve-then-fetch leaves a DNS
- * rebinding window; the callback must still stay on the same host.)
+ * is operator-trusted and is not resolved.
+ *
+ * Resolve-then-fetch leaves a DNS rebinding window: fetch resolves the name
+ * again. Both requests are HTTPS on port 443 with the certificate checked
+ * against this hostname and redirects refused, so a rebound name reaches
+ * only a server that holds a certificate for it. Pinning the address is not
+ * done here.
  */
 const assertPublicHost = async (domain, env, lookupImpl) => {
   if (!allowedAddressDomains(env).has('*')) return;
