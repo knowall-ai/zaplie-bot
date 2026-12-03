@@ -103,6 +103,27 @@ const assertPublicHost = async (domain, env, lookupImpl) => {
   }
 };
 
+// Reads the body with a running byte count and stops at the cap: text()
+// would buffer whatever a host chooses to send. fetch hands out decompressed
+// chunks, so a compressed body is counted as it expands.
+const readCapped = async (response) => {
+  const reader = response.body?.getReader?.();
+  if (!reader) return response.text();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new LnurlPayError('The Lightning address sent an oversized response.');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+};
+
 const fetchJson = async (url, fetchImpl) => {
   let response;
   let text;
@@ -114,13 +135,13 @@ const fetchJson = async (url, fetchImpl) => {
     });
     if (response.ok) {
       // The cap is in bytes: refused from the declared length before the
-      // body is read, and measured again once it is.
+      // body is read, counted while it is read, and measured again after.
       const declared = Number(response.headers?.get?.('content-length'));
       if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
         throw new LnurlPayError('The Lightning address sent an oversized response.');
       }
       // Read inside the handler: a body that stalls or breaks is a 502 too.
-      text = await response.text();
+      text = await readCapped(response);
     }
   } catch (error) {
     if (error instanceof LnurlPayError) throw error;

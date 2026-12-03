@@ -160,6 +160,51 @@ test('an oversized body is refused, by content-length first and by bytes', async
   await assert.rejects(requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl: undeclared }), /oversized/);
 });
 
+test('an undeclared oversized body is abandoned once it passes the cap', async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const fetchImpl = async () =>
+    new Response(
+      new ReadableStream({
+        pull(controller) {
+          pulls += 1;
+          controller.enqueue(new Uint8Array(16 * 1024));
+          if (pulls === 64) controller.close();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+    );
+  await assert.rejects(requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl }), /oversized/);
+  assert.equal(cancelled, true);
+  assert.ok(pulls < 10, `read ${pulls} chunks`);
+});
+
+test('a small body sent as a stream is still read in full', async () => {
+  const streamed = (body) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(body));
+    let offset = 0;
+    return new Response(
+      new ReadableStream({
+        pull(controller) {
+          if (offset >= bytes.length) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(bytes.slice(offset, offset + 256));
+          offset += 256;
+        },
+      }),
+    );
+  };
+  const fetchImpl = async (url) =>
+    url.includes('/.well-known/')
+      ? streamed({ ...payRequest(), pad: 'x'.repeat(1024) })
+      : streamed({ pr: 'lnbc200n1pdeadbeef', routes: [] });
+  assert.equal(await requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl }), 'lnbc200n1pdeadbeef');
+});
+
 test('requestInvoice refuses an amount that is not a positive whole number before any request', async () => {
   let calls = 0;
   const fetchImpl = async () => {
