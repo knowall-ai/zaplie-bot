@@ -53,7 +53,9 @@ test('creates wallet, pay link and NWC connection; returns only the connection a
     assert.equal(call.walletKey, ADMINKEY);
   }
   assert.equal(link.body.username, 'zaplie-0f8fad5bd9cb');
-  assert.equal(link.body.max, 25000);
+  // A receive limit, not the spending budget: any allowance the policy can
+  // hold (ALLOWANCE_MAX_AMOUNT_SATS, default 100000) must fit in one payment.
+  assert.equal(link.body.max, 100000);
   assert.deepEqual(register.body.permissions, ['pay', 'invoice', 'lookup', 'history', 'balance', 'info']);
   assert.equal(register.body.budgets[0].budget_msats, 25_000_000);
   assert.equal(register.body.budgets[0].refresh_window, 604800);
@@ -63,6 +65,18 @@ test('creates wallet, pay link and NWC connection; returns only the connection a
   assert.match(secret, /^[0-9a-f]{64}$/);
   assert.equal(pairing.path.endsWith(secret), false);
   assert.equal(register.path.split('/').pop(), newNwcKeyPairPubOf(secret));
+});
+
+test('the pay link accepts a budget above the allowance ceiling', async () => {
+  const lnbits = fakeLnbits();
+  await createLnbitsProvisioner({ token: TOKEN, request: lnbits.request, env: ENV }).provisionAllowance(
+    { oid: OID, displayName: 'Ada Lovelace' },
+    { budgetSats: 250000, refreshSeconds: 604800 },
+  );
+  const link = lnbits.calls.find((call) => call.path === '/lnurlp/api/v1/links');
+  const register = lnbits.calls.find((call) => call.path.startsWith('/nwcprovider/api/v1/nwc/'));
+  assert.equal(link.body.max, 250000);
+  assert.equal(register.body.budgets[0].budget_msats, 250_000_000);
 });
 
 // The registered public key must be the one derived from the secret.
