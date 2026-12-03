@@ -283,18 +283,44 @@ const pay = async (route: string, payload: object): Promise<string> => {
   throw new PaymentOutcomeUncertainError(answer.message, answer.cause);
 };
 
+// A local refusal, before any request. Deliberately a plain RangeError and
+// never PaymentNotSentError: on a re-ask, "not sent" releases the hold on a
+// payment that may have settled, while any other error leaves it unknown.
+// The ceilings are not repeated here: the bot checks them before (zapBudget,
+// the rewards service) and the portal after, under its own setting.
+const requirePositiveWholeSats = (amountSats: unknown): number => {
+  if (
+    typeof amountSats !== 'number' ||
+    !Number.isSafeInteger(amountSats) ||
+    amountSats <= 0
+  ) {
+    throw new RangeError('The payment amount must be a whole number above 0.');
+  }
+  return amountSats;
+};
+
 /**
  * Pays a zap from the sender's Allowance wallet to another directory member.
  * `idempotencyKey` must stay the same for every retry of one zap, so the
- * portal pays it at most once. Resolves the payment hash.
+ * portal pays it at most once. Resolves the payment hash. The body is built
+ * from the named fields only, in a fixed order.
  */
-export const payZap = (input: {
+export const payZap = async (input: {
   senderOid: string;
   recipientOid: string;
   amountSats: number;
   memo: string;
   idempotencyKey: string;
-}): Promise<string> => pay('/zaps', input);
+}): Promise<string> => {
+  const amountSats = requirePositiveWholeSats(input.amountSats);
+  return pay('/zaps', {
+    senderOid: input.senderOid,
+    recipientOid: input.recipientOid,
+    amountSats,
+    memo: input.memo,
+    idempotencyKey: input.idempotencyKey,
+  });
+};
 
 export interface RewardDetails {
   eventType?: string;
@@ -305,15 +331,28 @@ export interface RewardDetails {
   level?: string;
 }
 
-/** Pays an automation reward from the Treasury to a directory member. */
-export const payReward = (input: {
+/**
+ * Pays an automation reward from the Treasury to a directory member. The body
+ * is built from the named fields only, in a fixed order.
+ */
+export const payReward = async (input: {
   recipientOid: string;
   recipientLabel: string;
   amountSats: number;
   memo: string;
   reward: RewardDetails;
   idempotencyKey: string;
-}): Promise<string> => pay('/rewards', input);
+}): Promise<string> => {
+  const amountSats = requirePositiveWholeSats(input.amountSats);
+  return pay('/rewards', {
+    recipientOid: input.recipientOid,
+    recipientLabel: input.recipientLabel,
+    amountSats,
+    memo: input.memo,
+    reward: input.reward,
+    idempotencyKey: input.idempotencyKey,
+  });
+};
 
 export interface PersonBalances {
   allowanceSats: number | null;
@@ -353,14 +392,22 @@ export interface ZapRecord {
 }
 
 /** Every zap and reward Zaplie paid, newest first, optionally since a time. */
+const MAX_SINCE_SECONDS = 999_999_999_999;
+
 export async function listZaps(sinceSeconds?: number): Promise<ZapRecord[]> {
-  // The portal takes a whole positive number of seconds; anything less is
-  // "everything".
-  const since =
-    typeof sinceSeconds === 'number' && Number.isFinite(sinceSeconds)
-      ? Math.floor(sinceSeconds)
-      : 0;
-  const query = since >= 1 ? `?since=${since}` : '';
+  // Omitted means everything. Otherwise the portal's own rule
+  // (directoryRoutes.js): a whole number of seconds from 1 to 999999999999.
+  if (
+    sinceSeconds !== undefined &&
+    (!Number.isSafeInteger(sinceSeconds) ||
+      sinceSeconds < 1 ||
+      sinceSeconds > MAX_SINCE_SECONDS)
+  ) {
+    throw new RangeError(
+      'listZaps: since must be a whole number of seconds from 1 to 999999999999.',
+    );
+  }
+  const query = sinceSeconds === undefined ? '' : `?since=${sinceSeconds}`;
   const body = await readJson(
     await directoryFetch(`/zaps${query}`),
     'listZaps',

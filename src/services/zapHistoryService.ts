@@ -46,7 +46,9 @@ export async function getZapActivity(
 
   const [users, records] = await Promise.all([
     listPeople(),
-    listZaps(sinceTimestamp),
+    // listZaps takes whole seconds; no window (or 0, as the filter below
+    // reads it) asks for everything.
+    listZaps(sinceTimestamp ? Math.floor(sinceTimestamp) : undefined),
   ]);
   const userById = new Map(users.map(user => [user.id.toLowerCase(), user]));
   const person = (oid: string | null): User | null =>

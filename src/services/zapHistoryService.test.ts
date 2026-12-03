@@ -99,6 +99,9 @@ describe('zapHistoryService', () => {
       (await getRecentZaps({ sinceTimestamp: 150 })).map(z => z.amountSats),
     ).toEqual([2, 3]);
     expect(mockListZaps).toHaveBeenLastCalledWith(150);
+    // listZaps takes whole seconds only: a fractional window arrives floored.
+    await getRecentZaps({ sinceTimestamp: 150.7 });
+    expect(mockListZaps).toHaveBeenLastCalledWith(150);
     expect(
       (await getRecentZaps({ userAadObjectId: CAROL.toUpperCase() })).map(
         z => z.amountSats,
