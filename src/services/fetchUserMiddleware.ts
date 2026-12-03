@@ -1,6 +1,8 @@
 import { TurnContext, TeamsInfo } from 'botbuilder';
 import { UserService } from './userService';
 import { memberVerdict } from './memberGate';
+import { PersonRemovedError } from './peopleDirectory';
+import { t } from '../i18n';
 
 export class FetchUserMiddleware {
   private userService: UserService;
@@ -48,7 +50,23 @@ export class FetchUserMiddleware {
       }
 
       const userService = UserService.getInstance();
-      const user = await userService.ensureUserSetup(member);
+      let user;
+      try {
+        user = await userService.ensureUserSetup(member);
+      } catch (error) {
+        // An admin removed this person: one plain answer to a message, and
+        // the turn goes no further (no command, no payment).
+        if (error instanceof PersonRemovedError) {
+          console.info('Ignoring a turn from a person an admin removed.');
+          if (context.activity.type === 'message') {
+            await context.sendActivity(
+              t(context.activity.locale, 'personRemoved'),
+            );
+          }
+          return;
+        }
+        throw error;
+      }
       context.turnState.set('user', user); // Store user in turn state for this turn
     }
 
