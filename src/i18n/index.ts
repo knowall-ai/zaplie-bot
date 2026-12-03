@@ -52,6 +52,10 @@ export const en = {
     'One or more payments from this zap still need checking, so nothing was retried.',
   submitAlreadyHandled:
     'That zap card was already submitted, so nothing was sent again.',
+  reaskStillUnknown:
+    'I asked again and still could not confirm: {{recipients}}. Nothing was sent a second time. Try the card again later, or ask a Zaplie admin.',
+  zapCardExpired:
+    'This zap card has expired (it is more than 24 hours old), so nothing was sent. Start a new zap.',
   noZapsConfirmed: 'No zaps were confirmed.',
   noZapsSent: 'No zaps were sent.',
   couldNotComplete: 'Could not complete: {{recipients}}.',
@@ -169,6 +173,10 @@ export const es: Record<MessageKey, string> = {
     'Uno o más pagos de este zap todavía están por confirmar, así que no se reintentó nada.',
   submitAlreadyHandled:
     'Esa tarjeta de zap ya se había enviado, así que no se envió nada de nuevo.',
+  reaskStillUnknown:
+    'Volví a preguntar y todavía no pude confirmar: {{recipients}}. No se envió nada por segunda vez. Vuelve a enviar la tarjeta más tarde o consulta a un administrador de Zaplie.',
+  zapCardExpired:
+    'Esta tarjeta de zap ha caducado (tiene más de 24 horas), así que no se envió nada. Empieza un zap nuevo.',
   noZapsConfirmed: 'No se confirmó ningún zap.',
   noZapsSent: 'No se envió ningún zap.',
   couldNotComplete: 'No se pudo completar: {{recipients}}.',
