@@ -243,6 +243,12 @@ About a minute for a whole batch.
   *Failed* with the reason. A person whose run stopped part-way is refused on
   a rerun ("LNbits already has a wallet named …"): link that wallet by hand
   (below), or delete it and retry.
+. If *Add people* times out in the browser (it waits 5 minutes), the server
+  may still be creating wallets: do not press it again at once. Reload
+  *Settings → People and Allowance wallets*: a person who now shows a wallet
+  was provisioned. Wait until the list has stopped changing before retrying
+  the others. A wallet LNbits created for a person who shows no link is
+  unused: link it by hand (below) or delete it.
 . Delete the ACL token in LNbits when you are done (it expires anyway).
 
 *Why the token is short-lived and never stored:* an LNbits 1.7.1 ACL grants
@@ -342,6 +348,9 @@ to someone else.
   `people.json` aside, onboard everyone again with new NWC connections, and
   have everyone register their receive address again. The wallets and their
   sats are unaffected.
+* *Bot ledger:* rolling the bot back to a build from before this release
+  needs one step on `bot-zap-ledger.json` first: see "Rolling the bot back"
+  in `docs/DEPLOYMENT.adoc`.
 * *Revoking a person's access:* remove them (see
   <<leavers,When someone leaves>>), or delete their NWC connection in LNbits
   (*NWC Provider*): Zaplie can then no longer spend from that wallet.
@@ -370,8 +379,10 @@ the wallet in time, or a payment that left but could not be recorded):
   the same idempotency key. The portal replays what happened, or waits for
   the payment still in flight; it never pays twice.
 * Submitting the same zap card again asks again in the same way, for each
-  recipient still marked as needing a check. The amount and message on the
-  resubmitted card are not used for that; the original request is.
+  recipient still marked as needing a check, for 24 hours after the first
+  attempt; after that an admin reconciles it. The amount and message on the
+  resubmitted card are not used for that; the original request is. A card
+  first submitted more than 24 hours ago pays nobody new.
 * If it stays unknown, look the invoice up in the sender's Allowance wallet
   in LNbits (or the Treasury for a reward). The portal's record of the key,
   with the full invoice, is in `lnbits-zap-idempotency.json` under the
