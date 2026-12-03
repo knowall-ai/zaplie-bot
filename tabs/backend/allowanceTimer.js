@@ -9,8 +9,8 @@
 //   waits for them;
 // - a disabled policy is applied (it only pauses schedules and creates
 //   nothing), so the kill switch takes effect without anyone present;
-// - anything that blocks an apply (underfunded, mass-delete and
-//   people-incomplete included) stops it; the timer never overrides a block
+// - anything that blocks an apply (underfunded and mass-delete included)
+//   stops it; the timer never overrides a block
 //   and never overwrites a hand edit the policy does not already allow
 //   overwriting.
 // The sync's lock (allowance-sync.lock in the data directory) keeps it from

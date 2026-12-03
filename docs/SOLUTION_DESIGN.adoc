@@ -730,10 +730,11 @@ step, run from `tabs/backend/scripts/allowance-sync.js`:
   overwritten unless the admin opts in;
 * leaver (no LNbits user, or in `excludedOids`): deleted. The LNbits user
   list is read page by page (`sortby=id`, 100 per request, until `total`, as
-  the bot reads it); a list short of its `total` deletes no leaver and blocks
-  apply (`people-incomplete`), and more leaver deletes than max(5, 10% of
-  Zaplie's schedules) block apply unless the admin confirms them
-  (`mass-delete`);
+  the bot reads it); a list short of its `total` deletes no leaver it cannot
+  prove: those schedules are left as they are and the preview warns
+  (`people-incomplete`), while everything else applies. More leaver
+  deletes than max(5, 10% of Zaplie's schedules) block apply unless the
+  admin confirms them (`mass-delete`);
 * a payment in flight (on the schedule or on a duplicate): deferred to the
   next run;
 * a schedule Zaplie paused, reactivated: updated in place while its

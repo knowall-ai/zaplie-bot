@@ -296,10 +296,12 @@ const planAllowanceSync = ({
     if (reason === 'leaver') leaverDeletes += 1;
   }
 
+  // A warning, not a blocker: the uncertain rows are already deferred (left
+  // untouched), and blocking would also hold back an admin's explicit removal.
   if (incompleteLeavers > 0) {
-    blockers.push({
+    warnings.push({
       code: 'people-incomplete',
-      message: `LNbits returned fewer users than it announced; ${incompleteLeavers} schedule(s) would look like leavers, so nothing is deleted`,
+      message: `${incompleteLeavers} schedule(s) are for people who are not in the people list; they are left as they are until the list is marked complete (Settings, People)`,
     });
   }
   const massDeleteLimit = Math.max(
@@ -326,10 +328,13 @@ const planAllowanceSync = ({
       message: 'LNBITS_PUBLIC_HOST (or LNBITS_NODE_URL) is needed for Lightning addresses',
     });
   }
-  if (inScope.length === 0 && primaryByOid.size > 0 && enabled) {
+  // A removed person's schedule is a proven leaver's. The guard is for
+  // schedules nobody removed: an empty list must not delete those.
+  const someoneNotRemoved = [...primaryByOid.keys()].some((oid) => !removed.has(oid));
+  if (inScope.length === 0 && someoneNotRemoved && enabled) {
     blockers.push({
       code: 'no-people',
-      message: 'LNbits returned nobody while schedules exist; refusing to delete them all',
+      message: 'The people list is empty while schedules exist; refusing to delete them all',
     });
   }
 
