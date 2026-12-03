@@ -174,7 +174,12 @@ const paymentHashOf = (preimage) =>
     ? crypto.createHash('sha256').update(Buffer.from(preimage, 'hex')).digest('hex')
     : null;
 
-const msatToSats = (msat) => (Number.isFinite(Number(msat)) ? Math.floor(Number(msat) / 1000) : null);
+// Only a number, or a string of digits, is an amount. Number() would read
+// null, '' and [] as 0, which is a balance nobody reported.
+const msatToSats = (msat) => {
+  const value = typeof msat === 'string' && /^\d+$/.test(msat) ? Number(msat) : msat;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value / 1000) : null;
+};
 
 // The SDK's errors are all named "Error": the class name says what happened.
 const isTimeoutOrNetwork = (error) =>
