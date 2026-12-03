@@ -125,6 +125,159 @@ test('a timed-out read is an error and the next call uses a fresh client', async
   assert.equal(created, 2);
 });
 
+test('a late failure on an old client never closes the client that replaced it', async () => {
+  const { createNwcWalletFactory } = require('./nwcWallet');
+  // Read 1 and read 2 both start on client X. Read 1 fails (network), so X
+  // is dropped; read 3 builds client Y. Read 2 then fails late, still on X.
+  const pending = [];
+  const clients = [];
+  const factory = createNwcWalletFactory({
+    env: ENV,
+    clientFactory: () => {
+      const client = {
+        id: clients.length === 0 ? 'X' : 'Y',
+        closed: 0,
+        getBalance: () =>
+          client.id === 'X'
+            ? new Promise((_resolve, reject) => pending.push(reject))
+            : Promise.resolve({ balance: 9000 }),
+        close: () => {
+          client.closed += 1;
+        },
+      };
+      clients.push(client);
+      return client;
+    },
+  });
+  const handle = factory.open(nwcUrlFor(1));
+  const networkError = () => Object.assign(new Error('relay closed'), { name: 'Nip47NetworkError' });
+  const first = assert.rejects(handle.getBalanceSats());
+  const second = assert.rejects(handle.getBalanceSats());
+  assert.equal(pending.length, 2);
+  pending[0](networkError());
+  await first;
+  assert.equal(await handle.getBalanceSats(), 9);
+  const [x, y] = clients;
+  assert.equal(y.id, 'Y');
+  pending[1](networkError());
+  await second;
+  assert.equal(y.closed, 0, 'the late failure closed the new client');
+  assert.ok(x.closed >= 1);
+  // The cache still holds Y: the next read builds no third client.
+  assert.equal(await handle.getBalanceSats(), 9);
+  assert.equal(clients.length, 2);
+});
+
+test('a late pay_invoice failure on an old client never closes the new one', async () => {
+  const { createNwcWalletFactory } = require('./nwcWallet');
+  const rejects = [];
+  const clients = [];
+  const factory = createNwcWalletFactory({
+    env: ENV,
+    clientFactory: () => {
+      const client = {
+        id: clients.length === 0 ? 'X' : 'Y',
+        closed: 0,
+        getBalance: () =>
+          client.id === 'X' ? new Promise((_resolve, reject) => rejects.push(reject)) : Promise.resolve({ balance: 1000 }),
+        payInvoice: () => new Promise((_resolve, reject) => rejects.push(reject)),
+        lookupInvoice: async () => ({ state: 'pending' }),
+        close: () => {
+          client.closed += 1;
+        },
+      };
+      clients.push(client);
+      return client;
+    },
+  });
+  const handle = factory.open(nwcUrlFor(1));
+  const networkError = () => Object.assign(new Error('relay closed'), { name: 'Nip47NetworkError' });
+  const read = assert.rejects(handle.getBalanceSats());
+  const paying = assert.rejects(handle.payInvoice('lnbc10n1p'), NwcPaymentUnknown);
+  rejects[0](networkError());
+  await read;
+  assert.equal(await handle.getBalanceSats(), 1);
+  rejects[1](networkError());
+  await paying;
+  assert.equal(clients[1].closed, 0);
+  assert.equal(await handle.getBalanceSats(), 1);
+  assert.equal(clients.length, 2);
+});
+
+test('transaction states are read one way: settled_at, accepted, unknown words', () => {
+  const { transactionState } = require('./nwcWallet');
+  assert.equal(transactionState({ state: 'SETTLED' }), 'settled');
+  assert.equal(transactionState({ state: 'accepted' }), 'pending');
+  assert.equal(transactionState({ state: 'pending' }), 'pending');
+  assert.equal(transactionState({ state: 'failed' }), 'failed');
+  assert.equal(transactionState({ state: 'expired' }), null);
+  assert.equal(transactionState({ settled_at: 1700000000 }), 'settled');
+  assert.equal(transactionState({ settled_at: 0 }), null);
+  assert.equal(transactionState({ settled_at: '1700000000' }), null);
+  assert.equal(transactionState({}), null);
+  assert.equal(transactionState(null), null);
+});
+
+test('a lookup that answers settled_at without state settles a timed-out payment; accepted does not', async () => {
+  const fake = createFakeNwc();
+  const hang = () => new Promise(() => {});
+  fake.add(nwcUrlFor(1), { pay: hang }).lookup = async () => ({ settled_at: 1700000000, payment_hash: 'cd'.repeat(32) });
+  assert.equal((await fake.factory.open(nwcUrlFor(1)).payInvoice('lnbc10n1p')).paymentHash, 'cd'.repeat(32));
+
+  fake.add(nwcUrlFor(2), { pay: hang }).lookup = async () => ({ state: 'accepted', payment_hash: 'cd'.repeat(32) });
+  await assert.rejects(fake.factory.open(nwcUrlFor(2)).payInvoice('lnbc10n1p'), NwcPaymentUnknown);
+
+  const failing = async () => {
+    throw new FakeWalletError('PAYMENT_FAILED');
+  };
+  fake.add(nwcUrlFor(3), { pay: failing }).lookup = async () => ({ settled_at: 1700000000, payment_hash: 'ef'.repeat(32) });
+  assert.equal((await fake.factory.open(nwcUrlFor(3)).payInvoice('lnbc10n1p')).paymentHash, 'ef'.repeat(32));
+});
+
+test('an upper-case secret is lower-cased in the string the SDK receives', async () => {
+  const { createNwcWalletFactory } = require('./nwcWallet');
+  const url = nwcUrlFor(1);
+  const secret = new URL(url.replace('nostr+walletconnect://', 'http://')).searchParams.get('secret');
+  const upper = url.replace(secret, secret.toUpperCase());
+  const parsed = parseNwcUrl(upper, ENV);
+  assert.equal(parsed.connectionId, parseNwcUrl(url, ENV).connectionId);
+  assert.equal(new URL(parsed.url.replace('nostr+walletconnect://', 'http://')).searchParams.get('secret'), secret);
+  const seen = [];
+  const factory = createNwcWalletFactory({
+    env: ENV,
+    clientFactory: (given) => {
+      seen.push(given);
+      return { getBalance: async () => ({ balance: 0 }) };
+    },
+  });
+  await factory.open(upper).getBalanceSats();
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].includes(secret.toUpperCase()), false);
+  assert.equal(seen[0].includes(secret), true);
+});
+
+test('two strings for one connection with different relays get two clients', async () => {
+  const { createNwcWalletFactory } = require('./nwcWallet');
+  const env = { ...ENV, ZAPLIE_NWC_RELAYS: 'wss://one.example/relay,wss://two.example/relay' };
+  const one = nwcUrlFor(1, 'wss://one.example/relay');
+  const two = nwcUrlFor(1, 'wss://two.example/relay');
+  assert.equal(parseNwcUrl(one, env).connectionId, parseNwcUrl(two, env).connectionId);
+  const seen = [];
+  const factory = createNwcWalletFactory({
+    env,
+    clientFactory: (given) => {
+      seen.push(given);
+      return { getBalance: async () => ({ balance: 0 }) };
+    },
+  });
+  await factory.open(one).getBalanceSats();
+  await factory.open(two).getBalanceSats();
+  await factory.open(one).getBalanceSats();
+  assert.equal(seen.length, 2);
+  assert.ok(seen[0].includes(encodeURIComponent('wss://one.example/relay')));
+  assert.ok(seen[1].includes(encodeURIComponent('wss://two.example/relay')));
+});
+
 test('budget is read only from a wallet that advertises get_budget', async () => {
   const fake = createFakeNwc();
   fake.add(nwcUrlFor(1), { budget: { used_budget: 4000, total_budget: 10000, renewal_period: 'weekly' } });
