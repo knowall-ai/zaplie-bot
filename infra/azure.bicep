@@ -67,6 +67,9 @@ resource serverfarm 'Microsoft.Web/serverfarms@2021-02-01' = {
     // instance. The zap-card ledger (src/services/zapLedger.ts) is durable and
     // coordinates processes through a lock file, but only across a shared
     // filesystem - scaling out needs shared storage for ZAPLIE_DATA_DIR.
+    // The portal backend's people.json and zap-records.json have no lock yet:
+    // a second process on the same ZAPLIE_DATA_DIR would silently replace the
+    // other's changes (https://github.com/knowall-ai/zaplie-bot/issues/570).
     capacity: 1
   }
 }
