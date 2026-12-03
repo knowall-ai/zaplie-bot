@@ -604,11 +604,9 @@ writer depends on the `Wallet` type for metadata.
 automation summary, transaction log) already use only those fields.
 Payments written before this decision cannot be rewritten through the
 LNbits API; rotating the affected wallet keys is an operator decision.
-The one exception is the automation reward: the bot holds only the treasury
-wallet's admin key (`REWARDS_TREASURY_ADMINKEY`), not its wallet object, so
-its `extra.from` carries `displayName` (`Automation`) alone; a lookup to fill
-the other fields would add an LNbits round trip to the payment path for fields
-no reader uses.
+The one exception is the automation reward: the bot holds no wallet
+credential; the portal pays rewards from the Treasury and records `from` as
+`Automation` (`tabs/backend/walletGateway.js`, `createPayReward`).
 
 === LNbits as the wallet backend
 
