@@ -346,8 +346,9 @@ const createZapIdempotencyStore = ({
       if (existing) {
         validateRecord(existing);
         if (existing.requestHash !== requestHash) {
-          throw new ZapIdempotencyError(
-            'Idempotency key was already used for another zap',
+          throw Object.assign(
+            new ZapIdempotencyError('Idempotency key was already used for another zap'),
+            { code: 'IDEMPOTENCY_KEY_REUSED' },
           );
         }
         if (existing.state === 'succeeded') {

@@ -105,3 +105,27 @@ test('key pairs and wallet names', () => {
   assert.ok(allowanceWalletName({ oid: OID, displayName: 'x'.repeat(200) }).endsWith('(zaplie-0f8fad5bd9cb)'));
   assert.throws(() => withSecret('https://not-nwc', secret), /pairing URL/);
 });
+
+test('a wallet list that is not a list stops provisioning before anything is created', async () => {
+  const lnbits = fakeLnbits({ existing: {} });
+  await assert.rejects(
+    provision(lnbits),
+    (error) => error.status === 502 && error.expose && error.message === 'Listing zaplie.service wallets: LNbits sent an unexpected answer',
+  );
+  assert.equal(lnbits.calls.filter((call) => call.method === 'POST').length, 0);
+});
+
+test('an earlier wallet for the same person is found by its zaplie-<oid> suffix, whatever its display name', async () => {
+  const lnbits = fakeLnbits({ existing: [{ id: 'w-old', name: 'Allowance - Ada Byron (zaplie-0f8fad5bd9cb)' }] });
+  await assert.rejects(provision(lnbits), (error) => error.status === 409 && /already has a wallet/.test(error.message));
+  assert.equal(lnbits.calls.filter((call) => call.method === 'POST').length, 0);
+
+  // A deleted one, or one for somebody else, does not block.
+  const free = fakeLnbits({
+    existing: [
+      { id: 'w-gone', name: 'Allowance - Ada (zaplie-0f8fad5bd9cb)', deleted: true },
+      { id: 'w-other', name: 'Allowance - Bea (zaplie-7c9e66797425)' },
+    ],
+  });
+  assert.ok((await provision(free)).nwcUrl);
+});

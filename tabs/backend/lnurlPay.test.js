@@ -121,3 +121,57 @@ test('the wildcard domain setting refuses hosts that resolve to private addresse
   }
   assert.equal(fetched, false);
 });
+
+test('a body that fails while being read is a 502, never an escaped error', async () => {
+  const { LnurlPayError } = require('./lnurlPay');
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    text: async () => {
+      throw new Error('socket hang up');
+    },
+  });
+  await assert.rejects(
+    requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl }),
+    (error) => error instanceof LnurlPayError && error.status === 502,
+  );
+});
+
+test('an oversized body is refused, by content-length first and by bytes', async () => {
+  const big = JSON.stringify({ ...payRequest(), pad: 'x'.repeat(70 * 1024) });
+  let textRead = false;
+  const declared = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: (name) => (name.toLowerCase() === 'content-length' ? String(Buffer.byteLength(big)) : null) },
+    text: async () => {
+      textRead = true;
+      return big;
+    },
+  });
+  await assert.rejects(requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl: declared }), /oversized/);
+  assert.equal(textRead, false);
+
+  // Undeclared, and under the cap in characters but over it in bytes.
+  const multibyte = JSON.stringify({ ...payRequest(), pad: '€'.repeat(30 * 1024) });
+  assert.ok(multibyte.length < 64 * 1024 && Buffer.byteLength(multibyte) > 64 * 1024);
+  const undeclared = async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => multibyte });
+  await assert.rejects(requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl: undeclared }), /oversized/);
+});
+
+test('requestInvoice refuses an amount that is not a positive whole number before any request', async () => {
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return json(payRequest());
+  };
+  for (const amount of [1.5, '5', 0, -1, Number.NaN]) {
+    await assert.rejects(
+      requestInvoice('ada@bank.example', amount, '', { env: ENV, fetchImpl }),
+      (error) => error.status === 400,
+      String(amount),
+    );
+  }
+  assert.equal(calls, 0);
+});

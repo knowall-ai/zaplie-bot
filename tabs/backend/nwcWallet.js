@@ -10,8 +10,10 @@
 //
 // Payment outcomes are classified so callers never guess:
 //   * NwcPaymentRefused - the wallet answered with a definite refusal
-//     (insufficient balance, budget used up, not permitted, payment failed):
-//     nothing was paid, a retry is safe.
+//     (insufficient balance, budget used up, not permitted): nothing was
+//     paid, a retry is safe. PAYMENT_FAILED is not one of them on its own:
+//     it can arrive while the payment is still in flight, so it counts as a
+//     refusal only once the wallet's own record of the invoice says failed.
 //   * NwcPaymentUnknown - no answer, or an answer that does not say: the
 //     invoice is looked up once; if that cannot settle it either, the outcome
 //     is unknown and must be reconciled, never retried blind.
@@ -22,7 +24,8 @@ const DEFAULT_TIMEOUT_MS = 20 * 1000;
 const PAY_TIMEOUT_MS = 45 * 1000;
 const HEX64 = /^[0-9a-f]{64}$/i;
 const REQUIRED_METHODS = ['pay_invoice', 'make_invoice', 'get_balance', 'lookup_invoice', 'list_transactions'];
-// NIP-47 error codes that prove nothing was paid.
+// NIP-47 error codes that prove nothing was paid. PAYMENT_FAILED is handled
+// on its own in payInvoice (confirmed by a lookup first).
 const REFUSAL_CODES = new Set([
   'INSUFFICIENT_BALANCE',
   'QUOTA_EXCEEDED',
@@ -30,8 +33,24 @@ const REFUSAL_CODES = new Set([
   'RESTRICTED',
   'UNAUTHORIZED',
   'NOT_IMPLEMENTED',
-  'PAYMENT_FAILED',
 ]);
+
+/**
+ * The state of an NWC transaction, read one way everywhere:
+ * 'settled' | 'pending' | 'failed' | null (not known). A wallet that sends no
+ * `state` (older NIP-47) is settled when it reports a positive `settled_at`.
+ * `accepted` (a hold invoice, not yet settled) is pending. Nothing is ever
+ * read as failed unless the wallet says so.
+ */
+const TRANSACTION_STATES = { settled: 'settled', pending: 'pending', accepted: 'pending', failed: 'failed' };
+const transactionState = (tx) => {
+  if (!tx || typeof tx !== 'object') return null;
+  if (tx.state !== undefined && tx.state !== null) {
+    const word = String(tx.state).toLowerCase();
+    return Object.prototype.hasOwnProperty.call(TRANSACTION_STATES, word) ? TRANSACTION_STATES[word] : null;
+  }
+  return typeof tx.settled_at === 'number' && tx.settled_at > 0 ? 'settled' : null;
+};
 
 class NwcError extends Error {
   // `expose` messages are written here, from codes, never from the wallet's
@@ -111,8 +130,23 @@ const parseNwcUrl = (value, env = process.env) => {
   }
   const lud16 = (parsed.searchParams.get('lud16') || '').trim().toLowerCase() || null;
   const connectionId = `nwc_${crypto.createHash('sha256').update(`${walletPubkey}:${secret.toLowerCase()}`).digest('hex').slice(0, 24)}`;
-  return { url, walletPubkey, relayUrls, lud16, connectionId };
+  return { url: withLowerCaseSecret(url, parsed, secret), walletPubkey, relayUrls, lud16, connectionId };
 };
+
+// The SDK derives keys from the secret as given; NIP-47 secrets are
+// lower-case hex, so an upper-case paste is lower-cased in the string the
+// SDK receives (connectionId already hashes the lower-case form).
+function withLowerCaseSecret(url, parsed, secret) {
+  const lower = secret.toLowerCase();
+  if (lower === secret) return url;
+  const replaced = url.replace(/([?&]secret=)([0-9a-f]{64})(?=&|#|$)/i, (_match, prefix) => `${prefix}${lower}`);
+  if (replaced !== url) return replaced;
+  parsed.searchParams.set('secret', lower);
+  return `nostr+walletconnect://${parsed.hostname}?${parsed.searchParams.toString()}`;
+}
+
+/** Clients are cached per connection and relay list: one secret may be pasted with other relays. */
+const clientKey = (connection) => `${connection.connectionId}|${[...connection.relayUrls].sort().join(',')}`;
 
 const sdkClientFactory = (url) => {
   // Loaded lazily: the SDK opens relay sockets, which tests never need.
@@ -160,17 +194,20 @@ const createNwcWalletFactory = ({
   const clients = new Map();
 
   const clientFor = (connection) => {
-    let client = clients.get(connection.connectionId);
+    const key = clientKey(connection);
+    let client = clients.get(key);
     if (!client) {
       client = clientFactory(connection.url);
-      clients.set(connection.connectionId, client);
+      clients.set(key, client);
     }
     return client;
   };
 
-  const drop = (connection) => {
-    const client = clients.get(connection.connectionId);
-    clients.delete(connection.connectionId);
+  // Closes the client a failed call used, and forgets it only if the cache
+  // still holds that same client: a late failure on an old client must not
+  // close the one that replaced it.
+  const drop = (key, client) => {
+    if (clients.get(key) === client) clients.delete(key);
     try {
       client?.close?.();
     } catch (_error) {
@@ -179,13 +216,15 @@ const createNwcWalletFactory = ({
   };
 
   const call = async (connection, method, run, ms = timeoutMs) => {
+    let client = null;
     try {
-      return await withTimeout(run(clientFor(connection)), ms, () =>
+      client = clientFor(connection);
+      return await withTimeout(run(client), ms, () =>
         new NwcError(`NWC ${method} timed out`, { code: 'TIMEOUT' }),
       );
     } catch (error) {
       // A stuck or broken relay connection is rebuilt on the next call.
-      if (isTimeoutOrNetwork(error)) drop(connection);
+      if (client && isTimeoutOrNetwork(error)) drop(clientKey(connection), client);
       if (error instanceof NwcError) throw error;
       // The wallet's own text is not shown to people; its code is kept.
       throw new NwcError(`NWC ${method} failed`, { code: error?.code || 'NWC_ERROR' });
@@ -246,10 +285,27 @@ const createNwcWalletFactory = ({
      * wallet confirms; throws NwcPaymentRefused (nothing paid) or
      * NwcPaymentUnknown (reconcile by the invoice).
      */
-    const payInvoice = async (paymentRequest) => {
+    // The wallet's own record of the invoice, or null when it cannot say.
+    const lookupOrNull = async (paymentRequest) => {
       try {
+        return await lookupInvoice({ invoice: paymentRequest });
+      } catch (_lookupError) {
+        return null;
+      }
+    };
+
+    const settledPayment = (tx) => {
+      const settledHash = HEX64.test(String(tx.payment_hash || '')) ? tx.payment_hash.toLowerCase() : paymentHashOf(tx.preimage);
+      if (!settledHash) throw new NwcPaymentUnknown('The wallet settled a payment it could not identify');
+      return { paymentHash: settledHash, feesSats: msatToSats(tx.fees_paid) || 0 };
+    };
+
+    const payInvoice = async (paymentRequest) => {
+      let client = null;
+      try {
+        client = clientFor(connection);
         const result = await withTimeout(
-          clientFor(connection).payInvoice({ invoice: paymentRequest }),
+          client.payInvoice({ invoice: paymentRequest }),
           payTimeoutMs,
           () => new NwcError('NWC pay_invoice timed out', { code: 'TIMEOUT' }),
         );
@@ -257,8 +313,8 @@ const createNwcWalletFactory = ({
         if (paymentHash) return { paymentHash, feesSats: msatToSats(result.fees_paid) || 0 };
         // Paid, but without a usable preimage: the wallet's own record of the
         // invoice names the payment. Without it the payment cannot be recorded.
-        const tx = await lookupInvoice({ invoice: paymentRequest }).catch(() => null);
-        if (tx?.state === 'settled' && HEX64.test(String(tx.payment_hash || ''))) {
+        const tx = await lookupOrNull(paymentRequest);
+        if (transactionState(tx) === 'settled' && HEX64.test(String(tx.payment_hash || ''))) {
           return { paymentHash: tx.payment_hash.toLowerCase(), feesSats: msatToSats(tx.fees_paid ?? result?.fees_paid) || 0 };
         }
         throw new NwcPaymentUnknown('The wallet confirmed a payment without a preimage');
@@ -268,39 +324,23 @@ const createNwcWalletFactory = ({
         // (e.g. after a timeout), so it only releases the key once the
         // wallet's own record of the invoice says failed.
         if (error?.code === 'PAYMENT_FAILED') {
-          let tx = null;
-          try {
-            tx = await lookupInvoice({ invoice: paymentRequest });
-          } catch (_lookupError) {
-            tx = null;
-          }
-          if (tx?.state === 'failed') {
+          const tx = await lookupOrNull(paymentRequest);
+          const state = transactionState(tx);
+          if (state === 'failed') {
             throw new NwcPaymentRefused(REFUSAL_MESSAGES.PAYMENT_FAILED, 'PAYMENT_FAILED');
           }
-          if (tx?.state === 'settled') {
-            const settledHash = HEX64.test(String(tx.payment_hash || '')) ? tx.payment_hash.toLowerCase() : paymentHashOf(tx.preimage);
-            if (!settledHash) throw new NwcPaymentUnknown('The wallet settled a payment it could not identify');
-            return { paymentHash: settledHash, feesSats: msatToSats(tx.fees_paid) || 0 };
-          }
+          if (state === 'settled') return settledPayment(tx);
           throw new NwcPaymentUnknown('The wallet did not confirm the payment failed');
         }
         if (REFUSAL_CODES.has(error?.code)) {
           throw new NwcPaymentRefused(REFUSAL_MESSAGES[error.code], error.code);
         }
-        if (isTimeoutOrNetwork(error)) drop(connection);
+        if (client && isTimeoutOrNetwork(error)) drop(clientKey(connection), client);
         // No definite answer: ask the wallet once what became of the invoice.
-        let tx = null;
-        try {
-          tx = await lookupInvoice({ invoice: paymentRequest });
-        } catch (_lookupError) {
-          tx = null;
-        }
-        if (tx?.state === 'settled') {
-          const settledHash = HEX64.test(String(tx.payment_hash || '')) ? tx.payment_hash.toLowerCase() : paymentHashOf(tx.preimage);
-          if (!settledHash) throw new NwcPaymentUnknown('The wallet settled a payment it could not identify');
-          return { paymentHash: settledHash, feesSats: msatToSats(tx.fees_paid) || 0 };
-        }
-        if (tx?.state === 'failed') {
+        const tx = await lookupOrNull(paymentRequest);
+        const state = transactionState(tx);
+        if (state === 'settled') return settledPayment(tx);
+        if (state === 'failed') {
           throw new NwcPaymentRefused(REFUSAL_MESSAGES.PAYMENT_FAILED, 'PAYMENT_FAILED');
         }
         throw new NwcPaymentUnknown('The wallet did not confirm the payment');
@@ -340,7 +380,7 @@ const createNwcWalletFactory = ({
   };
 
   const closeAll = () => {
-    for (const [id] of clients) drop({ connectionId: id });
+    for (const [key, client] of [...clients]) drop(key, client);
   };
 
   return { open, verify, closeAll };
@@ -368,4 +408,5 @@ module.exports = {
   parseNwcUrl,
   paymentHashOf,
   setNwcWalletsForTests,
+  transactionState,
 };
