@@ -138,6 +138,7 @@ into a shell history you do not control.
 | `LNBITS_PUBLIC_HOST` | only if Lightning addresses are served on a host other than `LNBITS_URL`'s
 | `ZAPLIE_NWC_RELAYS` | optional; default `wss://<public LNbits host>/nostrclient/api/v1/relay`
 | `ZAPLIE_LIGHTNING_ADDRESS_DOMAINS` | optional; default allows `bank.knowall.ai` addresses only
+| `ALLOWANCE_MAX_AMOUNT_SATS` | optional ceiling for one allowance (default 100000); provisioned pay links accept at least this. Before raising it, raise `max` on the existing `zaplie-<oid>` pay links in LNbits, then raise the policy amount
 |===
 
 Remove: `LNBITS_USERNAME`, `LNBITS_PASSWORD`, `LNBITS_ADMINKEY`,
@@ -228,11 +229,12 @@ About a minute for a whole batch.
   the TOTP code. Copy the token.
 . In *Add people*, choose *Create the wallets in LNbits for me*. Paste the
   token, set the budget (sats per period: the allowance cap) and the period,
-  then *Create wallets*. The budget must be at least the weekly allowance
-  amount: it is also the maximum of the new pay link, so a smaller budget
-  makes every allowance payment to that address fail. For each person Zaplie:
+  then *Create wallets*. The budget bounds what the wallet may spend per
+  period. For each person Zaplie:
   * creates `Allowance - <name> (zaplie-<oid>)` under `zaplie.service`;
-  * creates its `zaplie-<oid>` pay link;
+  * creates its `zaplie-<oid>` pay link, whose maximum is the larger of the
+    budget and `ALLOWANCE_MAX_AMOUNT_SATS`, so any allowance amount the
+    policy accepts can be paid in;
   * creates an NWC connection with that budget;
   * connects to it once to check it;
   * stores only the encrypted connection string and the address.
@@ -274,7 +276,9 @@ LNbits a wallet under `zaplie.service`):
   the allowance amount).
 . Create a pay link with username `zaplie-<first 12 hex of the oid>` (on
   LNbits: *lnurlp*); its address is what the allowance schedule pays, so its
-  maximum must be at least the allowance amount.
+  maximum must be at least the allowance amount. Raising
+  `ALLOWANCE_MAX_AMOUNT_SATS` later means raising `max` on existing pay links
+  in LNbits before raising the policy amount.
 . In *Add people*, choose *Paste each wallet's NWC connection*. Paste the
   connection string and the address, then *Link wallets*.
 
