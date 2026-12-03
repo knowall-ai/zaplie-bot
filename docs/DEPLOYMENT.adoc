@@ -436,6 +436,21 @@ created. Must be a positive integer; a failed grant is logged, not retried
   every reward answers 503. A malformed value fails closed
 | Bot
 
+| `ZAPLIE_TREASURY_NWC`
+| NWC connection string of the Treasury wallet (owned by `zaplie.service`)
+  that automation rewards are paid from; budget = one reward period. The bot
+  holds no Treasury credential: it asks the portal to pay
+| Portal backend
+
+| `ZAPLIE_STORE_KEY`
+| 64 hex characters (`openssl rand -hex 32`) that encrypt the NWC connections in
+  the people directory (`people.json`). Unset, one is generated into
+  `secrets.json` beside the data, in local development only: a deployed
+  backend (`NODE_ENV=production` or Azure App Service) refuses to open the
+  directory without it. Set it as a Key Vault reference so the data share
+  alone does not open the keys. Changing it makes the stored keys unreadable
+| Portal backend
+
 | `ZAP_MAX_AMOUNT_SATS`
 | Upper bound in sats for a single person-to-person zap or self-issued invoice
   through the portal's LNbits gateway. Distinct from `REWARDS_MAX_AMOUNT_SATS`,
@@ -444,6 +459,13 @@ created. Must be a positive integer; a failed grant is logged, not retried
   1000000 only when neither is set. Set it to give zaps a ceiling of their own.
   A malformed value fails closed: the gateway rejects the request with a 503
   rather than falling back to a wider ceiling
+| Portal backend
+
+| `ZAP_IDEMPOTENCY_TTL_DAYS`
+| How long the portal remembers a paid zap's idempotency key, in days
+  (default 30, minimum 2). A replayed key answers the stored payment; a
+  forgotten key is new work. The bot asks again about an unconfirmed zap for
+  24 hours, so a value below 2 is refused with a 503
 | Portal backend
 
 | `ALLOWANCE_FUND_ADMINKEY`
