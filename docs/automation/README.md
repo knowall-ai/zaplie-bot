@@ -255,9 +255,9 @@ In LNbits (super user):
 2. Enable it for the **Zaplie** account, and create a wallet named `Fund` on
    that account. Never name it `Allowance` or `Private`, and never use a wallet
    that belongs to a person; the sync refuses both.
-3. Enable **LNURLp** for every person's LNbits user, and add it to the default
-   extensions for new users. A person without it is skipped (the pay link is
-   refused) and the rest of the run carries on.
+3. Enable **LNURLp** on the account that owns the Allowance wallets
+   (`zaplie.service`), not on each person's account: every Allowance wallet's
+   `zaplie-<oid>` pay link lives there (docs/LNBITS_MIGRATION.adoc).
 4. Fund the `Fund` wallet with at least one period (amount × people). Apply is
    refused below one period unless `--allow-underfunded` is given, and warns
    below two.
@@ -313,7 +313,8 @@ Run it on the portal App Service (Linux, SSH console), so it reads the same
 cd /home/site/wwwroot      # the deployed tabs/ folder
 # If `printenv LNBITS_NODE_URL` prints nothing in this shell, load the app
 # settings it needs from the app process (prints nothing):
-while IFS= read -r line; do export "$line"; done < <(tr '\0' '\n' < /proc/1/environ | grep -E '^(LNBITS_|ALLOWANCE_|ZAPLIE_DATA_DIR=)')
+while IFS= read -r line; do export "$line"; done < <(tr '\0' '\n' < /proc/1/environ | grep -E '^(LNBITS_|ALLOWANCE_|ZAPLIE_DATA_DIR=|ZAPLIE_STORE_KEY=)')
+# ZAPLIE_STORE_KEY is needed too: the sync reads people.json, which it seals.
 ```
 
 1. Write the policy agreed with the Product Owner to a file. Every value is a

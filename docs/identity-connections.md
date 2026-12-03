@@ -4,7 +4,7 @@ Zaplie routes automated rewards by stable identities rather than display names.
 For GitHub, the canonical chain is:
 
 ```text
-GitHub numeric user id -> linked identity -> Entra oid -> LNbits external_id
+GitHub numeric user id -> linked identity -> Entra oid -> people directory entry
 ```
 
 The GitHub login is stored only as a label. Renaming a GitHub account does not

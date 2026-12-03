@@ -28,8 +28,10 @@
   README.md)
 - Teams Toolkit VS Code extension ≥ 5.0.0 or the TeamsFx CLI (`teamsapp`)
 - An M365 tenant with permission to upload custom Teams apps
-- An LNbits 1.0+ instance (the shared test instance runs 1.5.6); the core Users
-  API replaced the User Manager extension, so no extension is required
+- An LNbits instance (tested with LNbits 1.7.1) where the ordinary account
+  `zaplie.service` has the `lnurlp`, `allowance` and `nwcprovider`
+  extensions enabled. Zaplie does not use the admin Users API
+  (docs/LNBITS_MIGRATION.adoc).
 - Azure subscription (for dev/prod provisioning)
 
 == Provisioning (Teams Toolkit)
@@ -175,8 +177,10 @@ idToken: `tid` is the tenant and the optional claim `acct` is the role
 that is applied to the app registration (`teamsapp provision` outside
 production, or *Token configuration* in the Entra portal; see Day One for
 production) no token carries it and the route
-refuses everyone, by design. People already in the directory are not
-affected: only creation is gated.
+answers 403 for everyone, by design, including people who are already in
+the directory: `POST /api/wallet/users/me` is the portal's sign-in step, so
+nobody completes it while `acct` is missing. Pages that are guarded on
+their own still render.
 
 === Persistent application state
 

@@ -70,8 +70,12 @@ deployable components in one repository:
   the sender's turn (Teams' 15-second response limit); tracked on the bot
   instance so tests can settle it (`settleBackgroundWork`).
 - **Wallets (least privilege, `docs/LNBITS_MIGRATION.adoc`)**: Zaplie never
-  logs in to the wallet backend (LNbits) and never calls its admin API; tests
-  in both packages fail if a source file does. It spends only over Nostr
+  logs in to the wallet backend (LNbits) and never calls its admin API. Two
+  source scans are tripwires for it: the bot's (`src/`, `.ts` and `.js`,
+  tests skipped; `src/services/peopleDirectory.test.ts`) and the portal
+  backend's (top-level `tabs/backend/*.js`; `lnbitsClient.test.js`). They
+  read file text only, so they do not cover `functions/` or a path built at
+  run time. It spends only over Nostr
   Wallet Connect: each person's Allowance wallet and the Treasury is an NWC
   connection with a budget (`tabs/backend/nwcWallet.js`), encrypted in
   `people.json` / `ZAPLIE_TREASURY_NWC`. The Fund keeps its admin key for the
@@ -174,10 +178,10 @@ table):
 
 - **Bot**: `BOT_ID`, `BOT_PASSWORD`, `BOT_DOMAIN`, `AAD_APP_CLIENT_ID`,
   `AAD_APP_TENANT_ID`, `TAB_BACKEND_TOKEN` + `WEBSITE_API_URL` (the people
-  directory, which also pays). No wallet setting at all: the portal backend
-  holds `ZAPLIE_TREASURY_NWC`, `ALLOWANCE_FUND_ADMINKEY`, `ZAPLIE_STORE_KEY`
-  and `LNBITS_URL`,
-  `LEADERBOARD_WINDOW_DAYS` (1 to 365; also the assistant's default window),
+  directory, which also pays; https in production). The bot has no wallet
+  setting at all (the portal backend holds `ZAPLIE_TREASURY_NWC`,
+  `ALLOWANCE_FUND_ADMINKEY`, `ZAPLIE_STORE_KEY` and `LNBITS_URL`). Also on
+  the bot: `LEADERBOARD_WINDOW_DAYS` (1 to 365; also the assistant's default window),
   `LEADERBOARD_TOP_N` (1 to 100; values outside either range fail closed),
   `ZAP_MAX_RECIPIENTS` (1 or more, default 3; a malformed value stops the
   bot at startup),

@@ -25,12 +25,12 @@ flowchart TB
         Express[Express :3978 /api/messages]
         TB[TeamsBot - TeamsActivityHandler]
         MW[FetchUserMiddleware]
-        LNS[lnbitsService]
+        PD[peopleDirectory]
         BZL[(Durable Bot Zap Ledger)]
     end
     subgraph Tabs["Web App (tabs/)"]
         CRA[React SPA - MSAL auth]
-        BE[Express backend :5000 reward-name API]
+        BE[Express backend: people directory, NWC payments, zap records]
     end
     subgraph Func["Azure Functions"]
         F1[getUsers]
@@ -40,13 +40,13 @@ flowchart TB
     LN[(LNbits instance)]
     AAD[Microsoft Entra ID]
 
-    User -->|messages, adaptive cards| Restify --> TB
-    TB --> MW --> LNS
+    User -->|messages, adaptive cards| Express --> TB
+    TB --> MW --> PD
     TB --> BZL
     User -->|static tabs| CRA
-    CRA -->|X-Api-Key / Bearer| LN
-    CRA --> BE
-    LNS -->|REST API| LN
+    CRA -->|same origin, Entra token| BE
+    PD -->|/api/directory/internal, TAB_BACKEND_TOKEN| BE
+    BE -->|NWC NIP-47, Lightning addresses| LN
     F1 --> LN
     F2 --> LN
     F3 --> LN
@@ -67,13 +67,13 @@ flowchart TB
 | React 18, Create React App (react-scripts 5), React Router 6, MSAL (`@azure/msal-browser`/`@azure/msal-react`), Fluent UI 8, `@microsoft/teams-js`
 
 | Tabs backend (`tabs/backend/`)
-| Express 4 — reward-name settings API persisted to a JSON file, serves the production SPA bundle
+| Express 4 — the people directory, payments over NWC, Zaplie's zap records, the allowance sync and the settings APIs (JSON files under `ZAPLIE_DATA_DIR`); serves the production SPA bundle
 
 | Azure Functions (`functions/`)
 | Azure Functions v3 programming model (function.json), TypeScript, extension bundle 4.x
 
 | Wallet layer
-| LNbits 1.7+ reached over Nostr Wallet Connect (NIP-47); no admin API, no standing token
+| LNbits (tested with 1.7.1) reached over Nostr Wallet Connect (NIP-47); no admin API, no standing token
 
 | Identity
 | Microsoft Entra ID (AAD) — multi-tenant bot registration, SSO, MSAL in the tabs
@@ -89,9 +89,11 @@ flowchart TB
 `src/index.ts` starts an Express server (default port 3978) and wires a
 `CloudAdapter` with multi-tenant credentials. All turns pass through
 `FetchUserMiddleware`, which resolves the Teams member and calls
-`UserService.ensureUserSetup()` — creating the LNbits user (keyed by the AAD
-object id stored in an LNbits extra field) and ensuring the Allowance and
-Private wallets exist.
+`UserService.ensureUserSetup()`: the portal's people directory adds the
+sender, keyed by Entra object id, on their first turn. Nothing is created in
+LNbits; an admin links or provisions the Allowance wallet, and the person
+registers the Lightning address of their own Private wallet. A person an admin
+removed is answered once and goes no further.
 
 `src/teamsBot.ts` extends `TeamsActivityHandler`. Text commands are registered
 in a static `SSOCommandMap` keyed by lower-case message text:
@@ -106,7 +108,7 @@ in a static `SSOCommandMap` keyed by lower-case message text:
 
 | `show my balance`
 | `src/commands/showMyBalanceCommand.ts`
-| Lists the user's LNbits wallets with balances (msat/1000)
+| Shows the Allowance balance (and the remaining budget when the wallet reports one), read through the portal
 
 | `show leaderboard`
 | `src/commands/showLeaderboardCommand.ts`
@@ -136,15 +138,19 @@ The bot also implements Teams SSO handlers (`handleTeamsSigninVerifyState`,
 sequenceDiagram
     participant S as Sender (Teams)
     participant B as Bot
+    participant P as Portal backend
     participant L as LNbits
     participant T as Teams
     participant R as Recipient (Teams)
 
     S->>B: Submit "Send Zap" card
-    B->>L: createInvoice (receiver Private wallet)
-    L-->>B: bolt11 invoice
-    B->>L: payInvoice (sender Allowance wallet, admin key)
-    L-->>B: payment confirmed
+    B->>P: POST /api/directory/internal/zaps (both people by Entra id, idempotency key)
+    P->>L: Invoice from the recipient's Lightning address (LNURL-pay)
+    L-->>P: bolt11 invoice, checked for the exact amount
+    P->>L: pay_invoice over NWC (sender's Allowance wallet, budget enforced)
+    L-->>P: preimage
+    P->>P: Record the zap (zap-records.json)
+    P-->>B: paid + payment hash (or not_paid / unknown; the bot asks once more with the same key)
     B->>B: Record the payment in the zap ledger
     B->>S: Update card with result + remaining balance
     B->>T: Open the recipient's personal chat (AAD object id)
@@ -682,14 +688,13 @@ zap metadata (the receiving side is no longer visible), excluding the
 `Weekly Allowance cleared` sweep, so they
 reward giving rather than receiving or hoarding. Self-zaps do not count.
 
-In the bot, payments are read through the instance-wide paginated payments
-endpoint (`PAYMENTS_PAGE_SIZE` 1000 rows per request, at most
-`MAX_PAYMENT_PAGES` 100 pages), falling back to paged per-wallet reads on an
-LNbits that lacks it. A wallet that cannot be read, or a read that stops at the page limit, marks the
-result partial, and the card and the assistant both say the ranking may be
-incomplete rather than presenting a floor as the total. The ranking is only as
-complete as the user list `getUsers` returns: someone missing from that list is
-missing from the leaderboard too. The window is bounded, 1 to 365 days
+In the bot, the leaderboard reads Zaplie's zap records from the portal
+(`listZaps` in `src/services/peopleDirectory.ts`, `/api/directory/internal/zaps`)
+and the people directory (`listPeople`); a self-zap does not count, by the
+same rule as the portal feed. A record that cannot be read is dropped, and the
+card and the assistant say when a read was partial rather than presenting a
+floor as the total. Someone missing from the directory is missing from the
+leaderboard too. The window is bounded, 1 to 365 days
 (`MAX_LEADERBOARD_WINDOW_DAYS`, shared by `LEADERBOARD_WINDOW_DAYS` and the
 assistant tool's `days`), with no "all time" value: an unbounded read of a
 team's whole history is the slowest read the bot can make, and a very large
@@ -729,10 +734,11 @@ and PR #310 document the defects).
 LNbits?") and PR #310 ("Can still remove the dead code."). Recurring
 allowance funding belongs to the LNbits
 https://github.com/BenGWeeks/allowance[allowance extension], which pays to a
-Lightning address on a schedule. Each Allowance wallet gets its LNURL pay link
-(Lightning address) from the allowance sync (`payLinkService.js`), which the
-Automations panel, the CLI and the timer run; see `docs/automation/README.md`,
-"Weekly allowances". Zaplie mints nothing: the one-off
+Lightning address on a schedule. Each Allowance wallet's LNURL pay link
+(Lightning address) is created when the wallet is onboarded (Settings, People
+and Allowance wallets) and recorded in the people directory; the allowance
+sync, which the Automations panel, the CLI and the timer run, schedules
+payments to it. See `docs/automation/README.md`, "Weekly allowances". Zaplie mints nothing: the one-off
 `LNBITS_INITIAL_ALLOWANCE` grant (an admin-only balance top-up) is gone, and
 an opening allowance is the extension's first payment from the Fund wallet.
 
@@ -751,10 +757,9 @@ address to pay into.
 admin policy (`allowancePolicy` in `data.json`): amount, `weekly` or
 `monthly`, anchor weekday or day, time and IANA time zone. The default policy
 is disabled and has no amount or schedule; an enabled policy must name all of
-them. Zaplie never pays (D7): it creates one pay link per Allowance wallet
-(username `zaplie-<first 12 hex of the oid>`, description
-`Zaplie allowance (<name>)`), with that wallet's own admin key, and one
-schedule per person named `zaplie:<oid>` on the Fund wallet, with the memo
+them. Zaplie never pays (D7) and no longer creates pay links: each schedule
+pays the Allowance address recorded in the people directory at onboarding.
+It keeps one schedule per person named `zaplie:<oid>` on the Fund wallet, with the memo
 `<policy memo> [zaplie-managed]`. The extension pays them from the Fund
 wallet. The Fund key (`ALLOWANCE_FUND_ADMINKEY`) only ever reaches the exact
 routes the sync uses: `GET` and `POST /allowance/api/v1/allowance`, `GET`,
@@ -765,7 +770,7 @@ extension's `retry` or `test-scheduler`); a test holds that allowlist.
 The sync (`tabs/backend/allowanceSync.js`) is a pure planner plus an apply
 step, run from `tabs/backend/scripts/allowance-sync.js`:
 
-* new person: pay link, then a schedule from the next anchor;
+* new person: a schedule from the next anchor, paying their recorded address;
 * amount, memo or address changed: update in place, with the row's revision;
 * anchor, frequency or time zone changed: delete and recreate (the extension
   cannot change them);
@@ -773,10 +778,11 @@ step, run from `tabs/backend/scripts/allowance-sync.js`:
 * a schedule edited or paused by hand (it differs from what Zaplie last wrote,
   kept in `allowance-sync.json`): reported as drift or paused, never
   overwritten unless the admin opts in;
-* leaver (no LNbits user, or in `excludedOids`): deleted. The LNbits user
-  list is read page by page (`sortby=id`, 100 per request, until `total`, as
-  the bot reads it); a list short of its `total` deletes no leaver and blocks
-  apply (`people-incomplete`), and more leaver deletes than max(5, 10% of
+* leaver: deleted. A person an admin removed (Settings, People) is a leaver
+  at once. Anyone else missing from the people directory counts as a leaver
+  only once an admin has marked the list complete; until then their schedule
+  is deferred and apply is blocked (`people-incomplete`). People in
+  `excludedOids` are deleted too. More leaver deletes than max(5, 10% of
   Zaplie's schedules) block apply unless the admin confirms them
   (`mass-delete`);
 * a payment in flight (on the schedule or on a duplicate): deferred to the
