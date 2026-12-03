@@ -30,7 +30,9 @@ const createZapRecordStore = ({ filePath = dataPath('zap-records.json'), now = (
 
   /**
    * Records one payment. Idempotent per payment hash: a replayed record is
-   * returned as stored, never duplicated.
+   * returned as stored, never duplicated. Synchronous from the read to the
+   * rename, so two callers in one process cannot interleave; two processes
+   * can (docs/DEPLOYMENT.adoc, ZAPLIE_DATA_DIR).
    */
   const record = (input) => {
     if (!HASH_PATTERN.test(String(input.paymentHash || ''))) {

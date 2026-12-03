@@ -610,6 +610,10 @@ created. Must be a positive integer; a failed grant is logged, not retried
   `bot-reward-ledger.json`) read it too, and outside
   explicit development mode the bot refuses to start without it. Set it on
   both — a component that does not read it yet simply ignores it.
+  `people.json` and `zap-records.json` are written by one backend process. Do
+  not run two backend processes on the same `ZAPLIE_DATA_DIR`: there is no
+  lock on those files yet, and the later writer replaces the earlier one's
+  changes (https://github.com/knowall-ai/zaplie-bot/issues/570).
 | Bot, Portal backend
 
 | `ZAPLIE_LEDGER_STALE_LOCK_MS`

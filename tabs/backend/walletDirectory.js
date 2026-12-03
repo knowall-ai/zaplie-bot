@@ -50,6 +50,9 @@ const createWalletDirectory = ({
   const store = () => storeOption || defaultPeopleStore();
   const nwc = () => nwcOption || defaultNwcWallets();
   const inFlight = new Map();
+  // People a provisioning run is working on, from the "already linked?" check
+  // to the link. Per process, which is the deployment (docs/DEPLOYMENT.adoc).
+  const provisioning = new Set();
   const methodsByConnection = new Map();
 
   const resolveAddress = async (address) => {
@@ -185,52 +188,68 @@ const createWalletDirectory = ({
         results.push({ oid: String(entry?.oid || '').slice(0, 64), status: 'failed', message: 'not an Entra object id' });
         continue;
       }
-      const current = store().get(oid);
-      const displayName = (typeof entry.displayName === 'string' && entry.displayName.trim()) || current?.displayName || null;
-      if (current?.allowance) {
-        results.push({ oid, displayName, status: 'already-linked', lightningAddress: current.allowance.lightningAddress });
+      // A second request for the same person would pass the same check while
+      // the first waits on LNbits, and both would create a wallet there.
+      if (provisioning.has(oid)) {
+        results.push({
+          oid,
+          displayName: (typeof entry.displayName === 'string' && entry.displayName.trim()) || null,
+          status: 'failed',
+          message: 'this person is being provisioned by another request; reload the list when it has finished',
+        });
         continue;
       }
-      // Someone already removed when the batch started is an admin re-adding
-      // them; a removal made while LNbits was working must stand.
-      const removedBefore = Boolean(store().isRemoved?.(oid));
+      provisioning.add(oid);
       try {
-        const made = await provisioner.provisionAllowance({ oid, displayName }, { budgetSats, refreshSeconds });
-        if (!removedBefore && store().isRemoved?.(oid)) {
-          throw fail('this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
+        const current = store().get(oid);
+        const displayName = (typeof entry.displayName === 'string' && entry.displayName.trim()) || current?.displayName || null;
+        if (current?.allowance) {
+          results.push({ oid, displayName, status: 'already-linked', lightningAddress: current.allowance.lightningAddress });
+          continue;
         }
-        let linked;
+        // Someone already removed when the batch started is an admin re-adding
+        // them; a removal made while LNbits was working must stand.
+        const removedBefore = Boolean(store().isRemoved?.(oid));
         try {
-          linked = await linkAllowanceWallet({
+          const made = await provisioner.provisionAllowance({ oid, displayName }, { budgetSats, refreshSeconds });
+          if (!removedBefore && store().isRemoved?.(oid)) {
+            throw fail('this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
+          }
+          let linked;
+          try {
+            linked = await linkAllowanceWallet({
+              oid,
+              displayName,
+              nwcUrl: made.nwcUrl,
+              lightningAddress: made.lightningAddress,
+              onlyIfUnset: true,
+            });
+          } catch (error) {
+            if (error.status === 409 && store().get(oid)?.allowance) {
+              // Linked by hand while LNbits was working: that link stays.
+              throw fail('an Allowance wallet was linked meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
+            }
+            throw error;
+          }
+          const { person } = linked;
+          results.push({
             oid,
             displayName,
-            nwcUrl: made.nwcUrl,
-            lightningAddress: made.lightningAddress,
-            onlyIfUnset: true,
+            status: 'provisioned',
+            allowanceWalletId: person.allowance.walletId,
+            lightningAddress: person.allowance.lightningAddress,
           });
         } catch (error) {
-          if (error.status === 409 && store().get(oid)?.allowance) {
-            // Linked by hand while LNbits was working: that link stays.
-            throw fail('an Allowance wallet was linked meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
-          }
-          throw error;
+          console.warn('Provisioning failed for one person:', oid, error.expose ? error.message : error.name);
+          results.push({
+            oid,
+            displayName,
+            status: 'failed',
+            message: error.expose ? error.message : 'provisioning failed; see the backend log',
+          });
         }
-        const { person } = linked;
-        results.push({
-          oid,
-          displayName,
-          status: 'provisioned',
-          allowanceWalletId: person.allowance.walletId,
-          lightningAddress: person.allowance.lightningAddress,
-        });
-      } catch (error) {
-        console.warn('Provisioning failed for one person:', oid, error.expose ? error.message : error.name);
-        results.push({
-          oid,
-          displayName,
-          status: 'failed',
-          message: error.expose ? error.message : 'provisioning failed; see the backend log',
-        });
+      } finally {
+        provisioning.delete(oid);
       }
     }
     return results;

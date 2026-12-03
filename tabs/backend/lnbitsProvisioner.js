@@ -1,8 +1,9 @@
 // filepath: tabs/backend/lnbitsProvisioner.js
 // The LNbits provisioner (walletProvisioner.js): creates a person's Allowance
 // wallet under the zaplie.service account, its zaplie-<oid> pay link
-// (lnurlp) and an NWC connection on it (nwcprovider) with the allowance
-// budget, then hands back only the NWC string and the Lightning address.
+// (lnurlp; it accepts any allowance the policy can hold) and an NWC
+// connection on it (nwcprovider) with the allowance budget as its spending
+// limit, then hands back only the NWC string and the Lightning address.
 //
 // Credentials:
 //   * `token` - a short-lived LNbits ACL token of zaplie.service the admin
@@ -17,6 +18,7 @@
 // path, where proxy access logs would keep it. The pairing URL is fetched
 // with a throwaway value instead, and the real secret is put in locally.
 const crypto = require('crypto');
+const { maxAllowanceSats } = require('./allowancePolicy');
 const { lnbitsRequest } = require('./lnbitsClient');
 const { publicLnbitsHost } = require('./lnbitsConfig');
 const { allowanceDescription, allowanceUsername } = require('./payLinkService');
@@ -121,7 +123,10 @@ const createLnbitsProvisioner = ({ token, request = lnbitsRequest, env = process
         body: {
           description: allowanceDescription(person.displayName),
           min: 1,
-          max: budgetSats,
+          // What the wallet may receive in one payment, not what it may spend:
+          // any allowance the policy can hold must fit (the NWC budget bounds
+          // spending).
+          max: Math.max(budgetSats, maxAllowanceSats()),
           comment_chars: 0,
           username,
         },

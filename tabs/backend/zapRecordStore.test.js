@@ -59,3 +59,19 @@ test('records project into the payment shape the portal reads', () => {
   assert.equal(reward.extra.automation, true);
   assert.equal(reward.extra.eventType, 'githubPrMerged');
 });
+
+// Pins the single-process guarantee (docs/DEPLOYMENT.adoc): record() reads,
+// appends and renames with no await in between, so callers in one process
+// cannot interleave. An await added inside it would lose records silently.
+test('record is synchronous: concurrent callers lose nothing', async (t) => {
+  const { store } = tempStore(t);
+  const hashes = Array.from({ length: 50 }, (_, i) => i.toString(16).padStart(64, '0'));
+  const results = await Promise.all(
+    hashes.map(async (paymentHash) => {
+      await new Promise(setImmediate);
+      return store.record({ paymentHash, amountSats: 1, from: { oid: 'a' }, to: { oid: 'b' } });
+    }),
+  );
+  for (const result of results) assert.equal(typeof result?.then, 'undefined');
+  assert.equal(store.list().length, 50);
+});

@@ -278,6 +278,23 @@ test('two strings for one connection with different relays get two clients', asy
   assert.ok(seen[1].includes(encodeURIComponent('wss://two.example/relay')));
 });
 
+test('a balance the wallet did not report as a number reads as unavailable, not zero', async () => {
+  const { createNwcWalletFactory } = require('./nwcWallet');
+  const balanceOf = async (answer) => {
+    const factory = createNwcWalletFactory({
+      env: ENV,
+      clientFactory: () => ({ getBalance: async () => answer }),
+    });
+    return factory.open(nwcUrlFor(1)).getBalanceSats();
+  };
+  for (const answer of [{ balance: null }, { balance: '' }, { balance: 'abc' }, { balance: [] }, { balance: false }, {}]) {
+    assert.equal(await balanceOf(answer), null, JSON.stringify(answer));
+  }
+  assert.equal(await balanceOf({ balance: 0 }), 0);
+  assert.equal(await balanceOf({ balance: 21999 }), 21);
+  assert.equal(await balanceOf({ balance: '7000' }), 7);
+});
+
 test('budget is read only from a wallet that advertises get_budget', async () => {
   const fake = createFakeNwc();
   fake.add(nwcUrlFor(1), { budget: { used_budget: 4000, total_budget: 10000, renewal_period: 'weekly' } });
