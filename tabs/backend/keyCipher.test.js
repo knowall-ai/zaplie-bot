@@ -37,3 +37,14 @@ test('a malformed ZAPLIE_STORE_KEY is refused, never padded or truncated', (t) =
   withEnv(t, { ZAPLIE_STORE_KEY: 'not-hex' });
   assert.throws(() => createKeyCipher().encrypt('a'.repeat(32)), /64 hexadecimal characters/);
 });
+
+test('a deployed backend reports a missing or malformed store key at start, never its value', () => {
+  const { storeKeyProblem } = require('./keyCipher');
+  assert.equal(storeKeyProblem({}), null);
+  assert.match(storeKeyProblem({ WEBSITE_SITE_NAME: 'zaplie' }), /ZAPLIE_STORE_KEY is not set/);
+  const bad = 'not-hex-value-123';
+  const problem = storeKeyProblem({ NODE_ENV: 'production', ZAPLIE_STORE_KEY: bad });
+  assert.match(problem, /64 hexadecimal/);
+  assert.equal(problem.includes(bad), false);
+  assert.equal(storeKeyProblem({ NODE_ENV: 'production', ZAPLIE_STORE_KEY: 'a'.repeat(64) }), null);
+});

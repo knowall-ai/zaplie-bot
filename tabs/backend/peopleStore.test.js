@@ -102,3 +102,64 @@ test('the public projection carries no connection string', (t) => {
   });
   assert.equal(JSON.stringify(projected).includes('c'.repeat(64)), false);
 });
+
+test('removing a person deletes their record and leaves a tombstone; nothing else changes', (t) => {
+  const OTHER = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+  const { filePath, store } = tempStore(t);
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.setAllowanceWallet(OID, { walletId: 'nwc_1', nwc: NWC, lightningAddress: 'zaplie-0f8f@bank.example', source: 'operator' });
+  store.upsertProfile({ oid: OTHER, displayName: 'Bea' });
+  const sealed = JSON.parse(fs.readFileSync(filePath, 'utf8')).people[OID].allowance.nwc;
+
+  store.remove(OID.toUpperCase(), { by: 'admin-oid' });
+
+  const raw = fs.readFileSync(filePath, 'utf8');
+  assert.equal(raw.includes(sealed), false, 'the sealed NWC string is gone from the file');
+  assert.equal(store.get(OID), null);
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.isRemoved(OTHER), false);
+  assert.deepEqual(store.removedOids(), [OID]);
+  assert.equal(JSON.parse(raw).removed[OID].by, 'admin-oid');
+  // Removing one person proves only that they left: the list is not complete.
+  assert.equal(store.isComplete(), false);
+  assert.equal(store.get(OTHER).displayName, 'Bea');
+  assert.throws(() => store.remove(OID), (error) => error.status === 404);
+  assert.throws(() => store.remove('user-1'), (error) => error.status === 400);
+
+  store.restore(OID);
+  assert.equal(store.isRemoved(OID), false);
+  assert.deepEqual(store.removedOids(), []);
+});
+
+test('a malformed tombstone list is refused like any malformed store', (t) => {
+  const { filePath, store } = tempStore(t);
+  fs.writeFileSync(filePath, JSON.stringify({ version: 1, people: {}, removed: [OID] }));
+  assert.throws(() => store.list(), /malformed/);
+});
+
+test('an Allowance wallet set only if unset refuses to overwrite a newer link', (t) => {
+  const { store } = tempStore(t);
+  store.upsertProfile({ oid: OID });
+  store.setAllowanceWallet(OID, { walletId: 'nwc_b', nwc: NWC, source: 'operator' }, { onlyIfUnset: true });
+  assert.throws(
+    () => store.setAllowanceWallet(OID, { walletId: 'nwc_c', nwc: NWC, source: 'operator' }, { onlyIfUnset: true }),
+    (error) => error.status === 409,
+  );
+  assert.equal(store.get(OID).allowance.walletId, 'nwc_b');
+});
+
+test('the store can tell whether it is able to seal before anything is created', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-people-seal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const broken = createPeopleStore({
+    filePath: path.join(dir, 'people.json'),
+    cipher: createKeyCipher({
+      keyProvider: () => {
+        throw new Error('ZAPLIE_STORE_KEY must be set');
+      },
+    }),
+  });
+  assert.throws(() => broken.assertCanSeal(), /ZAPLIE_STORE_KEY/);
+  const { store } = tempStore(t);
+  assert.doesNotThrow(() => store.assertCanSeal());
+});
