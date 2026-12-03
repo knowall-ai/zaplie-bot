@@ -130,7 +130,8 @@ const createPeopleStore = ({
   /**
    * Read-modify-write of one person. `change(current | null)` returns the new
    * plaintext record. Every call here is synchronous, so two requests in the
-   * same process cannot interleave between the read and the write.
+   * same process cannot interleave between the read and the write. Two
+   * processes can (docs/DEPLOYMENT.adoc, ZAPLIE_DATA_DIR).
    */
   const update = (oidInput, change) => {
     const oid = normalizeOid(oidInput);
