@@ -1007,3 +1007,72 @@ test('planner: one person in an incomplete directory never turns six schedules i
   assert.equal(result.actions.filter((action) => action.reason === 'people-incomplete').length, 5);
   assert.deepEqual(result.blockers.map((b) => b.code), ['people-incomplete']);
 });
+
+test('planner: a removed person\'s schedule is a leaver even while the directory is not complete', () => {
+  const allowances = [rowFor(OID_A), rowFor(OID_B, { id: 'r-bbbb' }), rowFor(OID_C, { id: 'r-cccc' })];
+  const state = {
+    byPerson: {
+      [OID_A]: written(rowFor(OID_A)),
+      [OID_B]: written(rowFor(OID_B, { id: 'r-bbbb' })),
+      [OID_C]: written(rowFor(OID_C, { id: 'r-cccc' })),
+    },
+  };
+  const payLinks = { [`w-${OID_A.slice(0, 4)}`]: linkFor(OID_A), [`w-${OID_B.slice(0, 4)}`]: linkFor(OID_B) };
+  // Directory {A, B}, not complete, with a schedule for C: C is deferred.
+  const before = plan({ people: [person(OID_A), person(OID_B)], payLinks, allowances, state, peopleComplete: false });
+  assert.deepEqual(
+    before.actions.filter((action) => action.oid === OID_C).map((action) => `${action.kind}:${action.reason}`),
+    ['defer:people-incomplete'],
+  );
+  assert.deepEqual(before.blockers.map((blocker) => blocker.code), ['people-incomplete']);
+
+  // B is removed: B's schedule goes; C still waits for the list to be marked complete.
+  const after = plan({ people: [person(OID_A)], payLinks, allowances, state, peopleComplete: false, removedOids: [OID_B] });
+  const byOid = (oid) => after.actions.filter((action) => action.oid === oid).map((action) => `${action.kind}:${action.reason}`);
+  assert.deepEqual(byOid(OID_B), ['delete:leaver']);
+  assert.deepEqual(byOid(OID_C), ['defer:people-incomplete']);
+
+  // Once an admin marks the list complete, C is a leaver too.
+  const complete = plan({ people: [person(OID_A)], payLinks, allowances, state, peopleComplete: true, removedOids: [OID_B] });
+  assert.deepEqual(
+    complete.actions.filter((action) => action.kind === 'delete').map((action) => action.oid).sort(),
+    [OID_B, OID_C].sort(),
+  );
+  assert.deepEqual(complete.blockers, []);
+});
+
+test('planner: a removed person\'s schedule still waits for a payment in flight or an edit', () => {
+  const row = rowFor(OID_B, { id: 'r-bbbb', amount: 1 });
+  const result = plan({
+    allowances: [rowFor(OID_A), row],
+    state: { byPerson: { [OID_A]: written(rowFor(OID_A)), [OID_B]: written(rowFor(OID_B, { id: 'r-bbbb' })) } },
+    peopleComplete: false,
+    removedOids: [OID_B],
+  });
+  assert.deepEqual(
+    result.actions.filter((action) => action.oid === OID_B).map((action) => `${action.kind}:${action.reason}`),
+    ['drift:leaver-edited'],
+  );
+});
+
+test('run: the tombstones the directory reports reach the planner', async () => {
+  const { gatherSnapshot: gather } = require('./allowanceSync');
+  const gathered = await gather({
+    policy: POLICY,
+    env: {},
+    listUsers: async () => ({ users: [], total: 0, complete: false, removed: [OID_B, 'not-an-oid'] }),
+    listWallets: async () => [],
+  });
+  assert.deepEqual(gathered.snapshot.removedOids, [OID_B]);
+});
+
+test('planner: without a public host nothing is blocked when every address is recorded', () => {
+  const recorded = plan({
+    people: [{ ...person(OID_A), lightningAddress: `team-a@${HOST}` }],
+    payLinks: {},
+    publicHost: undefined,
+  });
+  assert.deepEqual(recorded.blockers, []);
+  const unrecorded = plan({ publicHost: undefined });
+  assert.deepEqual(unrecorded.blockers.map((blocker) => blocker.code), ['no-public-host']);
+});

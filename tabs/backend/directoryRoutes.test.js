@@ -46,8 +46,10 @@ const requireMsalOid = async (req, res) => {
   }
   return match[1];
 };
-const adminAuth = (req, res, next) =>
-  req.headers.authorization === 'Bearer admin' ? next() : res.status(403).json({ error: 'admin only' });
+const adminAuth = (req, res, next) => {
+  if (!req.headers.authorization) return res.status(401).json({ error: 'missing bearer token' });
+  return req.headers.authorization === 'Bearer admin' ? next() : res.status(403).json({ error: 'admin only' });
+};
 
 let server;
 let base;
@@ -101,8 +103,8 @@ before(async () => {
     });
   });
 });
-after(() => {
-  server.close();
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -298,4 +300,202 @@ test('admins provision people with a token used for that request only', async ()
   } finally {
     Object.assign(console, originals);
   }
+});
+
+test('since must be a whole positive number; absent lists everything', async () => {
+  records.record({ paymentHash: '12'.repeat(32), amountSats: 2, memo: 'old', timeMs: 1000_000, from: { oid: ME }, to: { oid: PEER } });
+  for (const bad of ['4000junk', '-1', '1e3', '0', '', '4000.5']) {
+    const response = await call('GET', `/internal/zaps?since=${encodeURIComponent(bad)}`, 'internal-test-token');
+    assert.equal(response.status, 400, `since=${bad}`);
+  }
+  const filtered = await call('GET', '/internal/zaps?since=4000', 'internal-test-token');
+  assert.equal(filtered.status, 200);
+  assert.equal(filtered.body.zaps.some((zap) => zap.paymentHash === '12'.repeat(32)), false);
+  const all = await call('GET', '/internal/zaps', 'internal-test-token');
+  assert.equal(all.body.zaps.some((zap) => zap.paymentHash === '12'.repeat(32)), true);
+});
+
+test('reward numbers must be whole and not negative', async () => {
+  const before = rewards.length;
+  for (const reward of [{ baseSats: -1 }, { bonusSats: 1.5 }, { level: -3 }]) {
+    const response = await call('POST', '/internal/rewards', 'internal-test-token', {
+      recipientOid: PEER,
+      amountSats: 5,
+      memo: 'x',
+      reward,
+      idempotencyKey: 'reward-key-00000009',
+    });
+    assert.deepEqual([response.status, response.body.outcome], [400, 'not_paid']);
+  }
+  assert.equal(rewards.length, before);
+  const ok = await call('POST', '/internal/rewards', 'internal-test-token', {
+    recipientOid: PEER,
+    amountSats: 5,
+    memo: 'x',
+    reward: { baseSats: 0, bonusSats: 5 },
+    idempotencyKey: 'reward-key-00000010',
+  });
+  assert.equal(ok.status, 200);
+});
+
+test('an admin removes one person: refused afterwards, nobody else touched, the list not marked complete', async () => {
+  const GONE = '33333333-4444-4555-8666-777777777777';
+  fake.add(nwcUrlFor(40), { balanceSats: 3 });
+  store.upsertProfile({ oid: GONE, displayName: 'Leaver' });
+  store.setAllowanceWallet(GONE, { walletId: 'nwc_gone', nwc: nwcUrlFor(40), lightningAddress: 'zaplie-gone@bank.example', source: 'operator' });
+  const others = store.list().filter((person) => person.oid !== GONE).map((person) => person.oid);
+
+  assert.equal((await call('DELETE', `/admin/people/${GONE}`)).status, 401);
+  assert.equal((await call('DELETE', `/admin/people/${GONE}`, `Bearer ${ME}`)).status, 403);
+  assert.equal((await call('DELETE', '/admin/people/not-an-oid', 'Bearer admin')).status, 400);
+  assert.equal((await call('DELETE', '/admin/people/44444444-5555-4666-8777-888888888888', 'Bearer admin')).status, 404);
+
+  const removed = await call('DELETE', `/admin/people/${GONE}`, 'Bearer admin');
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.body, { removed: true });
+  noSecret(removed.text);
+  assert.equal(store.isComplete(), false);
+  assert.deepEqual(store.list().map((person) => person.oid), others);
+
+  assert.equal((await call('GET', `/internal/people/${GONE}`, 'internal-test-token')).status, 404);
+  const ensured = await call('POST', '/internal/people/ensure', 'internal-test-token', { aadObjectId: GONE, displayName: 'Leaver' });
+  assert.equal(ensured.status, 403);
+  assert.equal(ensured.body.code, 'REMOVED');
+  assert.match(ensured.body.error, /removed from Zaplie by an administrator/);
+  assert.equal(store.get(GONE), null);
+
+  // Adding them back is linking a wallet again; the tombstone goes.
+  const relinked = await call('PUT', `/admin/people/${GONE}/allowance-wallet`, 'Bearer admin', {
+    nwcUrl: nwcUrlFor(40),
+    lightningAddress: 'zaplie-gone@bank.example',
+  });
+  assert.equal(relinked.status, 200);
+  assert.equal(store.isRemoved(GONE), false);
+  assert.equal((await call('POST', '/internal/people/ensure', 'internal-test-token', { aadObjectId: GONE })).status, 200);
+});
+
+test('marking the people list complete is its own admin action', async () => {
+  assert.equal((await call('POST', '/admin/people/complete')).status, 401);
+  assert.equal((await call('POST', '/admin/people/complete', `Bearer ${ME}`)).status, 403);
+  assert.equal((await call('GET', '/admin/people', 'Bearer admin')).body.complete, false);
+  assert.equal(store.isComplete(), false);
+  const marked = await call('POST', '/admin/people/complete', 'Bearer admin', {});
+  assert.equal(marked.status, 200);
+  assert.deepEqual(marked.body, { complete: true });
+  assert.equal(store.isComplete(), true);
+  assert.equal((await call('GET', '/admin/people', 'Bearer admin')).body.complete, true);
+});
+
+// --- the bot's re-ask, against a real gateway over a fake wallet ------------
+
+const { NwcPaymentRefused, NwcPaymentUnknown } = require('./nwcWallet');
+const { createSendZap } = require('./walletGateway');
+const { createZapIdempotencyStore } = require('./zapIdempotencyStore');
+
+const replay = { server: null, base: null, payCalls: 0, next: [] };
+before(async () => {
+  const sendZap = createSendZap({
+    findCallerForZap: async (oid) => directory.requirePerson(oid),
+    findRecipientForZap: async (oid) => store.get(oid),
+    walletForZap: () => ({
+      getBalanceSats: async () => 1000,
+      payInvoice: async () => {
+        replay.payCalls += 1;
+        const step = replay.next.shift();
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        if (step) return step();
+        return { paymentHash: 'aa'.repeat(32), feesSats: 0 };
+      },
+    }),
+    createInvoiceForZap: async () => ({ paymentRequest: 'lnbc120n1preplay' }),
+    recordZap: () => {},
+    idempotencyStore: createZapIdempotencyStore({ storePath: path.join(dir, 'replay-idempotency.json') }),
+  });
+  const app = express();
+  app.use(express.json());
+  app.use('/api/directory', createDirectoryRouter({ directory: () => directory, requireMsalOid, adminAuth, sendZap }));
+  await new Promise((resolve) => {
+    replay.server = app.listen(0, () => {
+      replay.base = `http://127.0.0.1:${replay.server.address().port}/api/directory`;
+      resolve();
+    });
+  });
+});
+after(async () => {
+  await new Promise((resolve) => replay.server.close(resolve));
+});
+
+const zapAgain = async (body) => {
+  const response = await fetch(`${replay.base}/internal/zaps`, {
+    method: 'POST',
+    headers: { authorization: 'internal-test-token', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, body: await response.json() };
+};
+const replayZap = (key, extra = {}) => ({ senderOid: ME, recipientOid: PEER, amountSats: 12, memo: 'again', idempotencyKey: key, ...extra });
+
+test('the same zap asked twice at once pays once; asked again after success it replays', async () => {
+  const start = replay.payCalls;
+  const body = replayZap('replay-key-00000001');
+  const [one, two] = await Promise.all([zapAgain(body), zapAgain(body)]);
+  assert.deepEqual([one.status, one.body.outcome], [200, 'paid']);
+  assert.deepEqual([two.status, two.body.outcome], [200, 'paid']);
+  assert.equal(one.body.paymentHash, two.body.paymentHash);
+  assert.equal(replay.payCalls - start, 1);
+
+  const again = await zapAgain(body);
+  assert.deepEqual([again.status, again.body.outcome, again.body.paymentHash], [200, 'paid', one.body.paymentHash]);
+  assert.equal(replay.payCalls - start, 1);
+});
+
+test('asked again after an unknown outcome: still unknown, never paid twice', async () => {
+  const start = replay.payCalls;
+  replay.next.push(() => {
+    throw new NwcPaymentUnknown('The wallet did not confirm the payment');
+  });
+  const body = replayZap('replay-key-00000002');
+  const first = await zapAgain(body);
+  assert.deepEqual([first.status, first.body.outcome], [503, 'unknown']);
+  const second = await zapAgain(body);
+  assert.deepEqual([second.status, second.body.outcome], [503, 'unknown']);
+  assert.equal(replay.payCalls - start, 1);
+});
+
+test('asked again after a definite refusal: the key was released and the zap is tried once more', async () => {
+  const start = replay.payCalls;
+  replay.next.push(() => {
+    throw new NwcPaymentRefused('The wallet budget for this period is used up.', 'QUOTA_EXCEEDED');
+  });
+  const body = replayZap('replay-key-00000003');
+  const first = await zapAgain(body);
+  assert.deepEqual([first.status, first.body.outcome, first.body.code], [409, 'not_paid', 'QUOTA_EXCEEDED']);
+  const second = await zapAgain(body);
+  assert.deepEqual([second.status, second.body.outcome], [200, 'paid']);
+  assert.equal(replay.payCalls - start, 2);
+});
+
+test('one key for a different zap is refused with IDEMPOTENCY_KEY_REUSED, in flight or after', async () => {
+  const start = replay.payCalls;
+  const body = replayZap('replay-key-00000004');
+  // Whichever arrives first pays; the other is the reuse.
+  const answers = await Promise.all([zapAgain(body), zapAgain({ ...body, amountSats: 13 })]);
+  const paid = answers.filter((answer) => answer.body.outcome === 'paid');
+  const clash = answers.filter((answer) => answer.body.code === 'IDEMPOTENCY_KEY_REUSED');
+  assert.equal(paid.length, 1);
+  assert.deepEqual(clash.map((answer) => answer.status), [409]);
+  const after = await zapAgain({ ...body, amountSats: 14 });
+  assert.deepEqual([after.status, after.body.code], [409, 'IDEMPOTENCY_KEY_REUSED']);
+  assert.equal(replay.payCalls - start, 1);
+});
+
+test('a zap to a removed person is refused as not paid', async () => {
+  const LEFT = '55555555-6666-4777-8888-999999999999';
+  store.upsertProfile({ oid: LEFT, displayName: 'Left' });
+  store.setReceiveTarget(LEFT, { lightningAddress: 'left@bank.example' });
+  directory.removePerson(LEFT, { by: 'admin' });
+  const start = replay.payCalls;
+  const response = await zapAgain(replayZap('replay-key-00000005', { recipientOid: LEFT }));
+  assert.deepEqual([response.status, response.body.outcome], [409, 'not_paid']);
+  assert.equal(replay.payCalls, start);
 });

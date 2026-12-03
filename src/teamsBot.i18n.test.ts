@@ -490,3 +490,19 @@ describe('TeamsBot answers a Spanish client in Spanish everywhere', () => {
     );
   });
 });
+
+describe('wave 1 messages exist in every locale', () => {
+  test.each([
+    'zapMessageTooLong',
+    'recipientNoReceiveTarget',
+    'recipientSelfZap',
+    'notSentResubmit',
+    'personRemoved',
+  ])('%s has English and Spanish copy', key => {
+    const english = (en as Record<string, string>)[key];
+    const spanish = (esCopy as Record<string, string>)[key];
+    expect(typeof english).toBe('string');
+    expect(typeof spanish).toBe('string');
+    expect(spanish).not.toBe(english);
+  });
+});

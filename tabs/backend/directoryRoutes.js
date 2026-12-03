@@ -59,12 +59,22 @@ const hasOnlyKeys = (body, allowed) =>
 const optionalString = (value, max) =>
   value === undefined || value === null || (typeof value === 'string' && value.length <= max);
 
+// Reward details are labels and sats: a number is a whole number of 0 or more.
 const validReward = (reward) =>
   reward === undefined ||
   (hasOnlyKeys(reward, REWARD_FIELDS) &&
     Object.values(reward).every(
-      (value) => (typeof value === 'string' && value.length <= 200) || Number.isSafeInteger(value),
+      (value) => (typeof value === 'string' && value.length <= 200) || (Number.isSafeInteger(value) && value >= 0),
     ));
+
+// `since` (Unix seconds): absent lists everything; anything else must be a
+// whole positive number, so a typo never silently widens the list.
+const SINCE_PATTERN = /^[1-9]\d{0,11}$/;
+
+// A machine-readable code the bot can act on (REMOVED, IDEMPOTENCY_KEY_REUSED,
+// PAYMENT_IN_PROGRESS, ...). Codes are written by this backend, never free text.
+const errorCode = (error) =>
+  typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code) ? { code: error.code } : {};
 
 const createDirectoryRouter = ({
   directory = defaultDirectory,
@@ -75,6 +85,7 @@ const createDirectoryRouter = ({
   payReward = (input) => gateway.payReward(input),
   zapRecords = defaultZapRecords,
   createProvisioner = defaultCreateProvisioner,
+  forgetBalance = (walletId) => gateway.forgetBalance(walletId),
 } = {}) => {
   const router = express.Router();
 
@@ -130,10 +141,44 @@ const createDirectoryRouter = ({
     '/admin/people',
     adminAuth,
     route(async (_req, res) => {
+      const store = directory().store();
       res.json({
         provisioners: availableProvisioners(),
-        people: directory().store().list().map(toPublicPerson),
+        people: store.list().map(toPublicPerson),
+        complete: store.isComplete ? store.isComplete() : false,
       });
+    }),
+  );
+
+  // Removes one person: their record and wallet connection go, they are
+  // refused until an admin links them again, and the next allowance sync
+  // deletes their schedule. Nobody else is touched; the list is not marked
+  // complete (that is the separate action below).
+  router.delete(
+    '/admin/people/:oid',
+    adminAuth,
+    route(async (req, res) => {
+      const oid = normalizeOid(req.params.oid);
+      if (!oid) {
+        res.status(400).json({ error: 'send an Entra object id' });
+        return;
+      }
+      const walletId = directory().store().get(oid)?.allowance?.walletId || null;
+      const result = directory().removePerson(oid, { by: 'Zaplie.Admin' });
+      if (walletId) forgetBalance(walletId);
+      res.json(result);
+    }),
+  );
+
+  // The admin's statement that everyone who should have an allowance is in
+  // the list. From then on the allowance sync reads every schedule for
+  // someone not in the list as a leaver's (still under its in-flight, drift
+  // and mass-delete guards).
+  router.post(
+    '/admin/people/complete',
+    adminAuth,
+    route(async (_req, res) => {
+      res.json(directory().markComplete());
     }),
   );
 
@@ -278,6 +323,7 @@ const createDirectoryRouter = ({
         res.status(status).json({
           error: status >= 500 && !error.expose ? 'the payment could not be completed' : error.message,
           outcome,
+          ...errorCode(error),
         });
       }
     });
@@ -332,8 +378,16 @@ const createDirectoryRouter = ({
   router.get(
     '/internal/zaps',
     route(async (req, res) => {
-      const since = Number.parseInt(String(req.query.since || ''), 10);
-      res.json({ zaps: zapRecords().list(Number.isSafeInteger(since) && since > 0 ? { since } : {}) });
+      const raw = req.query.since;
+      if (raw === undefined) {
+        res.json({ zaps: zapRecords().list({}) });
+        return;
+      }
+      if (typeof raw !== 'string' || !SINCE_PATTERN.test(raw)) {
+        res.status(400).json({ error: 'since must be a whole positive number of seconds' });
+        return;
+      }
+      res.json({ zaps: zapRecords().list({ since: Number(raw) }) });
     }),
   );
 
@@ -343,6 +397,7 @@ const createDirectoryRouter = ({
     console.error('Directory request failed:', path, error.message);
     res.status(status).json({
       error: status >= 500 && !error.expose ? 'the Zaplie directory is unavailable' : error.message,
+      ...errorCode(error),
     });
   });
 

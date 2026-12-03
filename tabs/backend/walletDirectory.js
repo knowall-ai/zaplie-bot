@@ -73,6 +73,10 @@ const createWalletDirectory = ({
     if (active) return active;
 
     const operation = (async () => {
+      // A person an admin removed stays out until an admin adds them again.
+      if (store().isRemoved?.(oid)) {
+        throw Object.assign(fail('You were removed from Zaplie by an administrator.', 403), { code: 'REMOVED' });
+      }
       const created = !store().get(oid);
       const person = store().upsertProfile({ oid, displayName, email });
       return {
@@ -95,9 +99,20 @@ const createWalletDirectory = ({
    * connection is tried (get_info, get_balance) and the address resolved
    * before anything is saved.
    */
-  const linkAllowanceWallet = async ({ oid: oidInput, displayName, nwcUrl, lightningAddress }) => {
+  // Nothing may be created (or linked) that the store could not then seal.
+  const assertStoreCanSeal = () => {
+    try {
+      store().assertCanSeal();
+    } catch (error) {
+      console.error('The people store cannot seal:', error.name);
+      throw fail('ZAPLIE_STORE_KEY is not set on the server; nothing was created.', 503, { expose: true });
+    }
+  };
+
+  const linkAllowanceWallet = async ({ oid: oidInput, displayName, nwcUrl, lightningAddress, onlyIfUnset = false }) => {
     const oid = normalizeOid(oidInput);
     if (!oid) throw fail('invalid Entra object id', 400);
+    assertStoreCanSeal();
     let verified;
     try {
       verified = await nwc().verify(nwcUrl);
@@ -122,7 +137,13 @@ const createWalletDirectory = ({
     await resolveAddress(address);
 
     for (const other of store().list()) {
-      if (other.oid === oid) continue;
+      if (other.oid === oid) {
+        // Zaps to this person would land in their own Allowance wallet.
+        if (other.receive?.lightningAddress === address) {
+          throw fail("that address is this person's receive address; clear it first", 409);
+        }
+        continue;
+      }
       if (other.allowance?.walletId === verified.connectionId) {
         throw fail('that NWC connection is already linked to another person', 409);
       }
@@ -131,13 +152,19 @@ const createWalletDirectory = ({
       }
     }
 
+    // An admin linking a wallet is an admin adding the person (again).
+    store().restore?.(oid);
     store().upsertProfile({ oid, displayName });
-    const person = store().setAllowanceWallet(oid, {
-      walletId: verified.connectionId,
-      nwc: nwcUrl.trim(),
-      lightningAddress: address,
-      source: 'operator',
-    });
+    const person = store().setAllowanceWallet(
+      oid,
+      {
+        walletId: verified.connectionId,
+        nwc: nwcUrl.trim(),
+        lightningAddress: address,
+        source: 'operator',
+      },
+      { onlyIfUnset },
+    );
     return { person, balanceSats: verified.balanceSats };
   };
 
@@ -149,6 +176,8 @@ const createWalletDirectory = ({
    * show the admin). No credential appears in a result.
    */
   const provisionPeople = async ({ provisioner, people, budgetSats, refreshSeconds }) => {
+    // Checked once, before the provisioner creates anything in LNbits.
+    assertStoreCanSeal();
     const results = [];
     for (const entry of people) {
       const oid = normalizeOid(entry?.oid);
@@ -164,12 +193,23 @@ const createWalletDirectory = ({
       }
       try {
         const made = await provisioner.provisionAllowance({ oid, displayName }, { budgetSats, refreshSeconds });
-        const { person } = await linkAllowanceWallet({
-          oid,
-          displayName,
-          nwcUrl: made.nwcUrl,
-          lightningAddress: made.lightningAddress,
-        });
+        let linked;
+        try {
+          linked = await linkAllowanceWallet({
+            oid,
+            displayName,
+            nwcUrl: made.nwcUrl,
+            lightningAddress: made.lightningAddress,
+            onlyIfUnset: true,
+          });
+        } catch (error) {
+          if (error.status === 409 && store().get(oid)?.allowance) {
+            // Linked by hand while LNbits was working: that link stays.
+            throw fail('an Allowance wallet was linked meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
+          }
+          throw error;
+        }
+        const { person } = linked;
         results.push({
           oid,
           displayName,
@@ -188,6 +228,27 @@ const createWalletDirectory = ({
       }
     }
     return results;
+  };
+
+  /**
+   * An admin removes one person: Zaplie forgets their record and wallet
+   * connection and refuses them until an admin links them again; the next
+   * allowance sync deletes their schedule. Nobody else is affected, and the
+   * list is not marked complete. Their Allowance wallet and its sats stay in
+   * LNbits (docs/LNBITS_MIGRATION.adoc, "When someone leaves").
+   */
+  const removePerson = (oidInput, { by } = {}) => {
+    const oid = normalizeOid(oidInput);
+    if (!oid) throw fail('invalid Entra object id', 400);
+    if (!store().get(oid)) throw fail('not in the directory', 404);
+    store().remove(oid, { by });
+    return { removed: true };
+  };
+
+  /** The admin's statement that everyone is in the list (see listDirectoryUsers). */
+  const markComplete = () => {
+    store().markComplete();
+    return { complete: true };
   };
 
   const requirePerson = (oidInput) => {
@@ -277,7 +338,9 @@ const createWalletDirectory = ({
     createInvoiceFor,
     ensurePerson,
     linkAllowanceWallet,
+    markComplete,
     provisionPeople,
+    removePerson,
     requirePerson,
     setReceiveTarget,
     store,

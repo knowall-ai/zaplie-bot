@@ -55,7 +55,14 @@ const createPeopleStore = ({
       // would provision everyone a second Allowance wallet.
       throw new PeopleStoreError(`people store is unreadable: ${error.message}`);
     }
-    if (!parsed || typeof parsed.people !== 'object' || Array.isArray(parsed.people)) {
+    if (!parsed || typeof parsed.people !== 'object' || parsed.people === null || Array.isArray(parsed.people)) {
+      throw new PeopleStoreError('people store is malformed');
+    }
+    // Tombstones of people an admin removed: { [oid]: { at, by } }.
+    if (
+      parsed.removed !== undefined &&
+      (typeof parsed.removed !== 'object' || parsed.removed === null || Array.isArray(parsed.removed))
+    ) {
       throw new PeopleStoreError('people store is malformed');
     }
     return parsed;
@@ -66,9 +73,10 @@ const createPeopleStore = ({
   // unknown, not because nobody is registered.
   const exists = () => fs.existsSync(filePath);
 
-  // Nothing removes a person, so absence from the directory never proves
-  // someone left: the list counts as the whole workforce only once an import
-  // (or the operator) has marked it complete.
+  // People register on first sign-in, so absence from the directory never
+  // proves someone left: the list counts as the whole workforce only once an
+  // admin has marked it complete (Settings, People). Removing one person does
+  // not mark it: their tombstone proves only that they left.
   const isComplete = () => {
     if (!exists()) return false;
     return readRaw().directoryComplete === true;
@@ -97,6 +105,15 @@ const createPeopleStore = ({
 
   const open = (record) => mapSealed(record, cipher.decrypt);
   const seal = (record) => mapSealed(record, cipher.encrypt);
+
+  /**
+   * Throws what the cipher throws when nothing could be sealed (no or a
+   * malformed ZAPLIE_STORE_KEY). Called before anything is created in a wallet
+   * backend, so a missing key never strands a new wallet.
+   */
+  const assertCanSeal = () => {
+    cipher.encrypt('zaplie-store-probe');
+  };
 
   const get = (oidInput) => {
     const oid = normalizeOid(oidInput);
@@ -150,14 +167,56 @@ const createPeopleStore = ({
 
   // `walletId` is the NWC connection id (a hash, see nwcWallet.js), `nwc` the
   // connection string, `lightningAddress` the Allowance wallet's own address.
-  const setAllowanceWallet = (oid, { walletId, nwc, lightningAddress, source }) =>
+  // `onlyIfUnset` (provisioning): refuse with 409 when an Allowance wallet was
+  // linked since the caller looked, rather than overwrite the newer link.
+  const setAllowanceWallet = (oid, { walletId, nwc, lightningAddress, source }, { onlyIfUnset = false } = {}) =>
     update(oid, (current) => {
       if (!current) throw new PeopleStoreError('unknown person', 404);
+      if (onlyIfUnset && current.allowance) {
+        throw new PeopleStoreError('an Allowance wallet is already linked', 409);
+      }
       return {
         ...current,
         allowance: { walletId, nwc, lightningAddress, source, linkedAt: now() },
       };
     });
+
+  /**
+   * Removes a person: their record (and so their sealed NWC string) goes, and
+   * a tombstone `{ at, by }` stays so they are refused until an admin adds
+   * them again. One write. It does not mark the list complete.
+   */
+  const remove = (oidInput, { by = null } = {}) => {
+    const oid = normalizeOid(oidInput);
+    if (!oid) throw new PeopleStoreError('invalid Entra object id', 400);
+    const store = readRaw();
+    if (!store.people[oid]) throw new PeopleStoreError('unknown person', 404);
+    delete store.people[oid];
+    store.removed = { ...(store.removed || {}), [oid]: { at: now(), by: cleanText(by, 64) || null } };
+    store.version = STORE_VERSION;
+    writeJsonSecure(filePath, store);
+  };
+
+  const isRemoved = (oidInput) => {
+    const oid = normalizeOid(oidInput);
+    if (!oid || !exists()) return false;
+    return Boolean(readRaw().removed?.[oid]);
+  };
+
+  const removedOids = () => {
+    if (!exists()) return [];
+    return Object.keys(readRaw().removed || {}).filter((oid) => OID_PATTERN.test(oid)).sort();
+  };
+
+  /** Drops a tombstone: an admin is adding the person again. */
+  const restore = (oidInput) => {
+    const oid = normalizeOid(oidInput);
+    if (!oid || !exists()) return;
+    const store = readRaw();
+    if (!store.removed?.[oid]) return;
+    delete store.removed[oid];
+    writeJsonSecure(filePath, store);
+  };
 
   const setReceiveTarget = (oid, { lightningAddress = null }) =>
     update(oid, (current) => {
@@ -180,6 +239,11 @@ const createPeopleStore = ({
     exists,
     isComplete,
     markComplete,
+    assertCanSeal,
+    remove,
+    isRemoved,
+    removedOids,
+    restore,
     upsertProfile,
     setAllowanceWallet,
     setReceiveTarget,

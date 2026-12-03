@@ -140,12 +140,15 @@ const oldestFirst = (a, b) =>
  * @param input.state the sync store (byPerson: what Zaplie last wrote)
  * @param input.peopleComplete false when the people directory is provably
  *   short of its announced total: nobody missing from it is a leaver then
+ * @param input.removedOids people an admin removed from the directory: each
+ *   is a leaver even while the directory is not complete
  * @param input.allowMassDelete the admin's explicit consent to delete more
  *   leavers than the mass-delete guard allows
  */
 const planAllowanceSync = ({
   people,
   peopleComplete = true,
+  removedOids = [],
   allowMassDelete = false,
   payLinks = {},
   allowances,
@@ -161,6 +164,7 @@ const planAllowanceSync = ({
   const enabled = isPolicyActive(policy);
   const overwrite = overwriteDrift || policy.overwriteDrift === true;
   const excluded = new Set(policy.excludedOids || []);
+  const removed = new Set(removedOids || []);
   const fundWallets = fund?.configured ? fund.wallets || [] : [];
   const fundIds = new Set(fundWallets.map((wallet) => wallet.id));
   const actions = [];
@@ -268,8 +272,9 @@ const planAllowanceSync = ({
       }
       continue;
     }
-    if (reason === 'leaver' && peopleComplete === false) {
-      // Missing from a list that is short of its total is not proof of leaving.
+    if (reason === 'leaver' && peopleComplete === false && !removed.has(oid)) {
+      // Missing from a list that is short of its total is not proof of
+      // leaving; an admin's removal is.
       actions.push({ kind: 'defer', oid, reason: 'people-incomplete', ...rowRef(row) });
       keepLoad(row);
       incompleteLeavers += 1;
@@ -314,7 +319,8 @@ const planAllowanceSync = ({
       message: `${inScope.length} people exceed ALLOWANCE_MAX_PEOPLE (${maxPeople})`,
     });
   }
-  if (enabled && !publicHost) {
+  // The public host is needed only to build an address nobody recorded.
+  if (enabled && !publicHost && inScope.some((person) => person.walletId && !person.lightningAddress)) {
     blockers.push({
       code: 'no-public-host',
       message: 'LNBITS_PUBLIC_HOST (or LNBITS_NODE_URL) is needed for Lightning addresses',
@@ -856,6 +862,11 @@ const gatherSnapshot = async ({
   const peopleComplete =
     listed.complete === true && (announced === null || users.length >= announced);
   const people = peopleFromUsers(users);
+  // People an admin removed (the directory's tombstones): proven leavers.
+  const removedOids = (Array.isArray(listed.removed) ? listed.removed : [])
+    .filter((oid) => typeof oid === 'string')
+    .map((oid) => oid.toLowerCase())
+    .filter((oid) => OID_PATTERN.test(oid));
   const wallets = new Map();
   const payLinks = {};
   const fundIds = new Set(fundOrder);
@@ -921,6 +932,7 @@ const gatherSnapshot = async ({
         ...(lightningAddress ? { lightningAddress } : {}),
       })),
       peopleComplete,
+      removedOids,
       payLinks,
       allowances,
       fund: { configured: clients.size > 0, wallets: fundWallets },

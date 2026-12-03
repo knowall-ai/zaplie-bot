@@ -18,6 +18,7 @@ import {
   payZap,
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
+  PersonRemovedError,
 } from './peopleDirectory';
 
 const OID = '0f8fad5b-d9cb-469f-a165-70867728950e';
@@ -81,7 +82,10 @@ describe('least privilege', () => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) walk(full);
-        else if (/\.ts$/.test(entry.name) && !/\.test\.ts$/.test(entry.name)) {
+        else if (
+          /\.(ts|js)$/.test(entry.name) &&
+          !/\.test\.(ts|js)$/.test(entry.name)
+        ) {
           const code = fs
             .readFileSync(full, 'utf8')
             .split('\n')
@@ -165,6 +169,46 @@ describe('people', () => {
 
     await expect(getPerson(OID)).rejects.toThrow(/invalid person/);
   });
+
+  test('every field of a person is checked before it is used', async () => {
+    for (const bad of [
+      person({ email: 42 }),
+      person({ allowanceWalletId: 7 }),
+      person({ receive: { lightningAddress: {} } }),
+    ]) {
+      fetchMock.mockResolvedValueOnce(json({ person: bad }));
+      await expect(getPerson(OID)).rejects.toThrow(/invalid person/);
+    }
+    // Absent or null email reads as ''.
+    fetchMock.mockResolvedValueOnce(
+      json({ person: person({ email: null, allowanceWalletId: null }) }),
+    );
+    const user = await getPerson(OID);
+    expect(user?.email).toBe('');
+    expect(user?.allowanceWallet).toBeNull();
+  });
+
+  test('a person an admin removed is told apart from any other refusal', async () => {
+    fetchMock.mockResolvedValueOnce(
+      json(
+        {
+          error: 'You were removed from Zaplie by an administrator.',
+          code: 'REMOVED',
+        },
+        403,
+      ),
+    );
+    await expect(ensurePerson({ aadObjectId: OID })).rejects.toBeInstanceOf(
+      PersonRemovedError,
+    );
+
+    fetchMock.mockResolvedValueOnce(json({ error: 'forbidden' }, 403));
+    const other = await ensurePerson({ aadObjectId: OID }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(other).not.toBeInstanceOf(PersonRemovedError);
+    expect((other as Error).message).toMatch(/status: 403/);
+  });
 });
 
 describe('payments', () => {
@@ -198,25 +242,136 @@ describe('payments', () => {
     expect(refused).toBeInstanceOf(PaymentNotSentError);
     expect((refused as Error).message).toBe('Insufficient allowance balance');
 
-    fetchMock.mockResolvedValueOnce(
+    // Each uncertain answer is asked once more; both stay uncertain here.
+    const unknown = () =>
       json(
         { error: 'the payment could not be completed', outcome: 'unknown' },
         503,
-      ),
-    );
+      );
+    fetchMock.mockResolvedValueOnce(unknown()).mockResolvedValueOnce(unknown());
     await expect(payZap(zapInput)).rejects.toBeInstanceOf(
       PaymentOutcomeUncertainError,
     );
 
-    fetchMock.mockResolvedValueOnce(json({ error: 'bad gateway' }, 502));
+    fetchMock
+      .mockResolvedValueOnce(json({ error: 'bad gateway' }, 502))
+      .mockResolvedValueOnce(json({ error: 'bad gateway' }, 502));
     await expect(payZap(zapInput)).rejects.toBeInstanceOf(
       PaymentOutcomeUncertainError,
     );
 
-    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
+    fetchMock
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockRejectedValueOnce(new TypeError('fetch failed'));
     await expect(payZap(zapInput)).rejects.toBeInstanceOf(
       PaymentOutcomeUncertainError,
     );
+  });
+
+  describe('an uncertain answer is asked again with the same request', () => {
+    const bodies = () =>
+      fetchMock.mock.calls.map(([, init]) =>
+        String((init as RequestInit).body),
+      );
+    const urls = () => fetchMock.mock.calls.map(([url]) => String(url));
+
+    test('no answer, then paid: the hash, from two byte-identical requests', async () => {
+      fetchMock
+        .mockRejectedValueOnce(
+          new DOMException('The operation timed out.', 'TimeoutError'),
+        )
+        .mockResolvedValueOnce(
+          json({ paymentHash: 'ab'.repeat(32), outcome: 'paid' }),
+        );
+
+      await expect(payZap(zapInput)).resolves.toBe('ab'.repeat(32));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const [first, second] = bodies();
+      expect(second).toBe(first);
+      expect(JSON.parse(first)).toEqual(zapInput);
+      expect(new Set(urls())).toEqual(
+        new Set([`${API}/directory/internal/zaps`]),
+      );
+    });
+
+    test('unknown, then not_paid: not sent', async () => {
+      fetchMock
+        .mockResolvedValueOnce(json({ error: 'x', outcome: 'unknown' }, 503))
+        .mockResolvedValueOnce(
+          json(
+            { error: 'The wallet budget is used up.', outcome: 'not_paid' },
+            409,
+          ),
+        );
+
+      const error = await payZap(zapInput).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PaymentNotSentError);
+      expect((error as Error).message).toBe('The wallet budget is used up.');
+    });
+
+    test('a body without an outcome counts as uncertain and is asked again', async () => {
+      fetchMock
+        .mockResolvedValueOnce(json({ paymentHash: 'ab'.repeat(32) }, 200))
+        .mockResolvedValueOnce(
+          json({ paymentHash: 'ab'.repeat(32), outcome: 'paid' }),
+        );
+      await expect(payZap(zapInput)).resolves.toBe('ab'.repeat(32));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    test('uncertain twice: uncertain, after exactly two requests', async () => {
+      fetchMock
+        .mockResolvedValueOnce(json({ outcome: 'unknown' }, 503))
+        .mockResolvedValueOnce(json({ outcome: 'unknown' }, 503))
+        .mockResolvedValueOnce(
+          json({ paymentHash: 'ab'.repeat(32), outcome: 'paid' }),
+        );
+      await expect(payZap(zapInput)).rejects.toBeInstanceOf(
+        PaymentOutcomeUncertainError,
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    test('a key the portal calls reused is uncertain, never not sent', async () => {
+      fetchMock
+        .mockResolvedValueOnce(json({ outcome: 'unknown' }, 503))
+        .mockResolvedValueOnce(
+          json(
+            {
+              error: 'Idempotency key was already used for another zap',
+              outcome: 'not_paid',
+              code: 'IDEMPOTENCY_KEY_REUSED',
+            },
+            409,
+          ),
+        );
+      await expect(payZap(zapInput)).rejects.toBeInstanceOf(
+        PaymentOutcomeUncertainError,
+      );
+    });
+
+    test('payReward asks again the same way', async () => {
+      const rewardInput = {
+        recipientOid: PEER,
+        recipientLabel: 'octocat',
+        amountSats: 50,
+        memo: 'GitHub: PR #7 merged',
+        reward: { eventType: 'githubPrMerged', baseSats: 50 },
+        idempotencyKey: 'r'.repeat(64),
+      };
+      fetchMock
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockResolvedValueOnce(
+          json({ paymentHash: 'cd'.repeat(32), outcome: 'paid' }),
+        );
+      await expect(payReward(rewardInput)).resolves.toBe('cd'.repeat(32));
+      const [first, second] = bodies();
+      expect(second).toBe(first);
+      expect(urls()).toEqual([
+        `${API}/directory/internal/rewards`,
+        `${API}/directory/internal/rewards`,
+      ]);
+    });
   });
 
   test('payReward posts the reward details to the rewards route', async () => {
@@ -278,6 +433,46 @@ describe('reads', () => {
       `${API}/directory/internal/zaps?since=1700000000`,
     );
     expect(zaps).toHaveLength(1);
+  });
+
+  test('history rows with a bad kind, id or memo are dropped; the rest loads', async () => {
+    const row = (overrides: Record<string, unknown> = {}) => ({
+      paymentHash: 'ab'.repeat(32),
+      kind: 'zap',
+      time: 10,
+      amountSats: 3,
+      memo: 'm',
+      from: { oid: OID, displayName: 'Ada' },
+      to: { oid: PEER, displayName: 'Bea' },
+      ...overrides,
+    });
+    fetchMock.mockResolvedValueOnce(
+      json({
+        zaps: [
+          row(),
+          row({ from: { oid: 123, displayName: 'x' } }),
+          row({ to: { oid: {}, displayName: 'x' } }),
+          row({ kind: 'refund' }),
+          row({ memo: 42 }),
+          row({
+            kind: 'reward',
+            from: { oid: null, displayName: 'Automation' },
+          }),
+          row({ memo: undefined }),
+        ],
+      }),
+    );
+
+    const zaps = await listZaps();
+
+    expect(lastCall().url).toBe(`${API}/directory/internal/zaps`);
+    expect(zaps.map(zap => zap.kind)).toEqual(['zap', 'reward', 'zap']);
+  });
+
+  test('a window under one second asks for everything rather than since=0', async () => {
+    fetchMock.mockResolvedValueOnce(json({ zaps: [] }));
+    await listZaps(0.5);
+    expect(lastCall().url).toBe(`${API}/directory/internal/zaps`);
   });
 
   test('an error status from the portal is an error, not an empty answer', async () => {

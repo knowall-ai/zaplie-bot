@@ -1,13 +1,17 @@
 // filepath: tabs/backend/keyCipher.js
-// Encrypts LNbits wallet keys before they are written to the people store.
+// Encrypts the NWC connection strings before they are written to the people
+// store.
 //
 // AES-256-GCM with a 32-byte key from ZAPLIE_STORE_KEY (64 hex characters).
 // In local development an unset variable falls back to a key generated once
 // into secrets.json (secretsStore.js), which keeps it zero-config. That puts
-// the key beside the data, so a deployed backend refuses to start a store
-// without ZAPLIE_STORE_KEY rather than fall back: the wallet keys would be
-// encrypted in name only, and setting the variable later would orphan every
-// key already sealed with the generated one.
+// the key beside the data, so in a deployed backend the store refuses to seal
+// or open anything without ZAPLIE_STORE_KEY rather than fall back: the
+// connection strings would be encrypted in name only, and setting the
+// variable later would orphan every string already sealed with the generated
+// one. The server still starts (and logs the missing key, server.js); linking
+// and provisioning check the key before anything is created
+// (walletDirectory.js).
 const crypto = require('crypto');
 const { getOrCreateSecret } = require('./secretsStore');
 
@@ -90,4 +94,17 @@ const createKeyCipher = ({ keyProvider = loadKey } = {}) => {
   return { encrypt, decrypt, isSealed: (value) => typeof value === 'string' && value.startsWith(PREFIX) };
 };
 
-module.exports = { KeyCipherError, createKeyCipher };
+/**
+ * What is wrong with ZAPLIE_STORE_KEY in a deployed backend, or null. Read at
+ * start so the problem is in the log before anyone tries to onboard; never
+ * includes the value.
+ */
+const storeKeyProblem = (env = process.env) => {
+  if (!isDeployed(env)) return null;
+  const value = String(env[KEY_ENV] || '').trim();
+  if (!value) return `${KEY_ENV} is not set: linking and provisioning Allowance wallets will be refused`;
+  if (!KEY_PATTERN.test(value)) return `${KEY_ENV} is not 64 hexadecimal characters: linking and provisioning Allowance wallets will be refused`;
+  return null;
+};
+
+module.exports = { KeyCipherError, createKeyCipher, storeKeyProblem };

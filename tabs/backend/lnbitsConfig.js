@@ -22,14 +22,29 @@ class LnbitsConfigError extends Error {
 
 const trimmed = (value) => (typeof value === 'string' ? value.trim() : '');
 
+// Plain http is allowed only to this machine, for local development: every
+// request carries a wallet key or a token.
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
 /**
  * The LNbits base URL, without a trailing slash. LNBITS_URL is the current
  * name; LNBITS_NODE_URL is still read so existing app settings keep working.
+ * It must use https (http only for localhost).
  */
 const lnbitsUrl = (env = process.env) => {
   const raw = trimmed(env.LNBITS_URL) || trimmed(env.LNBITS_NODE_URL);
   if (!raw) {
     throw new LnbitsConfigError('LNBITS_URL must be set');
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch (_error) {
+    throw new LnbitsConfigError('LNBITS_URL must use https');
+  }
+  const local = parsed.protocol === 'http:' && LOCAL_HOSTS.has(parsed.hostname.toLowerCase());
+  if (parsed.protocol !== 'https:' && !local) {
+    throw new LnbitsConfigError('LNBITS_URL must use https');
   }
   return raw.replace(/\/+$/, '');
 };

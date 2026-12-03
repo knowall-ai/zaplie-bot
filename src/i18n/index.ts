@@ -38,6 +38,13 @@ export const en = {
     'Could not verify your sender identity, so no zaps were sent.',
   noRecipients: 'No valid recipients were selected, so no zaps were sent.',
   zapNeedsMessage: 'Your zap needs a message, so no zaps were sent.',
+  zapMessageTooLong:
+    'Your message is longer than {{max}} characters, so no zaps were sent. Shorten it and try again.',
+  recipientNoReceiveTarget:
+    '{{name}} (has not set up where they receive zaps yet)',
+  recipientSelfZap: '{{name}} (you cannot zap yourself)',
+  notSentResubmit: 'Not sent, submit the card again: {{recipients}}.',
+  personRemoved: 'You are no longer set up in Zaplie. Ask a Zaplie admin.',
   selfZap: 'You cannot zap yourself, so no zaps were sent.',
   tooManyRecipients:
     'You can zap up to {{max}} people from one card, and {{count}} were selected. No zaps were sent — pick {{max}} or fewer and try again.',
@@ -146,6 +153,14 @@ export const es: Record<MessageKey, string> = {
     'No se seleccionó ningún destinatario válido, así que no se envió ningún zap.',
   zapNeedsMessage:
     'Tu zap necesita un mensaje, así que no se envió ningún zap.',
+  zapMessageTooLong:
+    'Tu mensaje tiene más de {{max}} caracteres, así que no se envió ningún zap. Acórtalo e inténtalo de nuevo.',
+  recipientNoReceiveTarget:
+    '{{name}} (todavía no ha configurado dónde recibe zaps)',
+  recipientSelfZap: '{{name}} (no puedes enviarte un zap a ti mismo)',
+  notSentResubmit: 'No se envió; vuelve a enviar la tarjeta: {{recipients}}.',
+  personRemoved:
+    'Ya no estás dado de alta en Zaplie. Pídele ayuda a un administrador de Zaplie.',
   selfZap:
     'No puedes enviarte un zap a ti mismo, así que no se envió ningún zap.',
   tooManyRecipients:

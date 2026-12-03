@@ -149,7 +149,16 @@ describe('SendZap after the payment settles', () => {
     } as unknown as TurnContext;
 
     await expect(
-      SendZap(sender, receiver, 'nice work', 21, context, true, 'Sats'),
+      SendZap(
+        sender,
+        receiver,
+        'nice work',
+        21,
+        context,
+        true,
+        'Sats',
+        'k'.repeat(64),
+      ),
     ).resolves.toEqual({ paymentHash: 'hash-bob' });
     expect(updateActivity).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith(
@@ -174,7 +183,16 @@ describe('SendZap after the payment settles', () => {
     } as unknown as TurnContext;
 
     await expect(
-      SendZap(sender, receiver, 'nice work', 21, context, true, 'Sats'),
+      SendZap(
+        sender,
+        receiver,
+        'nice work',
+        21,
+        context,
+        true,
+        'Sats',
+        'k'.repeat(64),
+      ),
     ).resolves.toEqual({ paymentHash: 'hash-bob' });
   });
 });
@@ -635,6 +653,7 @@ describe('SendZap asks the portal to pay a directory member', () => {
       context,
       false,
       'Sats',
+      'k'.repeat(64),
     ).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(PaymentNotSentError);
     expect(error).not.toBeInstanceOf(PaymentOutcomeUnknownError);
@@ -648,7 +667,16 @@ describe('SendZap asks the portal to pay a directory member', () => {
       jest.mocked(payZap).mockRejectedValueOnce(failure);
       const { context } = makeContext();
       await expect(
-        SendZap(sender, receiver, 'thanks', 21, context, false, 'Sats'),
+        SendZap(
+          sender,
+          receiver,
+          'thanks',
+          21,
+          context,
+          false,
+          'Sats',
+          'k'.repeat(64),
+        ),
       ).rejects.toBeInstanceOf(PaymentOutcomeUnknownError);
     }
   });
@@ -666,6 +694,7 @@ describe('SendZap asks the portal to pay a directory member', () => {
         context,
         false,
         'Sats',
+        'k'.repeat(64),
       ),
     ).rejects.toThrow(/sender Allowance wallet is missing/);
     expect(payZap).not.toHaveBeenCalled();
