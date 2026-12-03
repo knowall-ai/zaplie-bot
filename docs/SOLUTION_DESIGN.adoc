@@ -232,11 +232,11 @@ response to `POST /api/messages` has not gone out by then, the sender sees an
 error even though the payments carry on server-side, and a resubmit is
 refused as already submitted. Everything the submit handler awaits counts
 against that budget, and the recipients are paid one after another. Each
-recipient costs a directory read (`getPerson`), an invoice from the portal
-(`createInvoiceForPerson`, one LNbits call, or two HTTPS calls to a Lightning
-address) and `payInvoice` and two ledger transitions
-(`tryAcquire`, `markPaid`), each of them a lock and an fsync-bound atomic
-write on the `%HOME%` share. Around the loop sit a fixed cost (the middleware's
+recipient costs a directory read (`getPerson`), one zap request to the
+portal (`payZap`, `/api/directory/internal/zaps`; the portal resolves the
+recipient's Lightning address over HTTPS and pays over an NWC relay) and two
+ledger transitions (`tryAcquire`, `markPaid`), each of them a lock and an
+fsync-bound atomic write on the `%HOME%` share. Around the loop sit a fixed cost (the middleware's
 member lookup and the directory ensure call, the pending-recipient ledger read and the
 live balance read) and the receipt (a balance read, the card update and the
 success line).
@@ -253,10 +253,8 @@ so an over-cap submit costs no LNbits call, leaves no ledger record, and gets
 the same refusal when resubmitted. The count is the whole card after
 de-duplication, not only the recipients still pending. Recipient
 notifications are no longer part of the turn (see Recipient Notifications).
-Since the move to NWC each recipient is one call to the portal
-(`/api/directory/internal/zaps`), which resolves the recipient's Lightning
-address over HTTPS and pays over an NWC relay. The estimates above predate
-that, so re-measure before raising `ZAP_MAX_RECIPIENTS`.
+The estimates above predate the move to NWC, so re-measure before raising
+`ZAP_MAX_RECIPIENTS`.
 None of this bounds a single LNbits call that stalls: those calls have no
 request timeout of their own.
 
