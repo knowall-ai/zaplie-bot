@@ -30,8 +30,12 @@ const {
 const { zapRecords: defaultZapRecords } = require('./zapRecordStore');
 const { allowedAddressDomains } = require('./lnurlPay');
 
-// Public domain names only (for the Wallet page's hint); '*' means any.
-const receiveDomains = () => [...allowedAddressDomains()].filter((domain) => domain !== '*');
+// Public domain names only (for the Wallet page's hint). With '*' any public
+// domain is accepted, so no list is given (empty means any).
+const receiveDomains = () => {
+  const allowed = allowedAddressDomains();
+  return allowed.has('*') ? [] : [...allowed];
+};
 
 const RECEIVE_BODY_KEYS = new Set(['lightningAddress']);
 const LINK_BODY_KEYS = new Set(['nwcUrl', 'lightningAddress', 'displayName']);

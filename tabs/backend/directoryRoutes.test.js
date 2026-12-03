@@ -136,12 +136,16 @@ test('the signed-in person sees their own entry and balance, never the connectio
   noSecret(response.text);
 });
 
-test('/me lists the accepted Lightning address domains, without the wildcard', async () => {
+test('/me lists the accepted Lightning address domains; with the wildcard, none (any domain)', async () => {
   const previous = process.env.ZAPLIE_LIGHTNING_ADDRESS_DOMAINS;
-  process.env.ZAPLIE_LIGHTNING_ADDRESS_DOMAINS = 'bank.example, *, pay.example';
+  process.env.ZAPLIE_LIGHTNING_ADDRESS_DOMAINS = 'bank.example, pay.example';
   try {
-    const response = await call('GET', '/me', `Bearer ${ME}`);
-    assert.deepEqual(response.body.receiveDomains, ['bank.example', 'pay.example']);
+    const listed = await call('GET', '/me', `Bearer ${ME}`);
+    assert.deepEqual(listed.body.receiveDomains, ['bank.example', 'pay.example']);
+    // '*' accepts any public domain: listing the others would understate it.
+    process.env.ZAPLIE_LIGHTNING_ADDRESS_DOMAINS = 'bank.example, *, pay.example';
+    const any = await call('GET', '/me', `Bearer ${ME}`);
+    assert.deepEqual(any.body.receiveDomains, []);
   } finally {
     if (previous === undefined) delete process.env.ZAPLIE_LIGHTNING_ADDRESS_DOMAINS;
     else process.env.ZAPLIE_LIGHTNING_ADDRESS_DOMAINS = previous;
