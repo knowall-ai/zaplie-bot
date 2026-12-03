@@ -163,12 +163,42 @@ test('directory reads go over NWC and never make an LNbits HTTP call', async () 
 
 test('the allowance sync sees one complete entry per person, keyed by Entra id', async () => {
   installLnbitsStub();
+  peopleStore().markComplete();
   const listed = await listDirectoryUsers();
   assert.equal(listed.complete, true);
   assert.deepEqual(
     listed.users.map((user) => [user.external_id, user.extra.display_name]),
     [[OID_1, 'Ada'], [OID_2, 'Bea']],
   );
+});
+
+test('a missing people.json is reported incomplete, not empty', async () => {
+  installLnbitsStub();
+  fs.rmSync(path.join(process.env.ZAPLIE_DATA_DIR, 'people.json'));
+  const listed = await listDirectoryUsers();
+  assert.deepEqual(listed.users, []);
+  assert.equal(listed.complete, false);
+});
+
+test('a directory that only holds the people seen since the upgrade is not complete', async () => {
+  installLnbitsStub();
+  const file = path.join(process.env.ZAPLIE_DATA_DIR, 'people.json');
+  fs.rmSync(file);
+  resetPeopleStoreForTests();
+  // The first sign-in after the upgrade creates people.json with one person.
+  peopleStore().upsertProfile({ oid: OID_1, displayName: 'Ada' });
+  const listed = await listDirectoryUsers();
+  assert.equal(listed.users.length, 1);
+  assert.equal(listed.complete, false);
+
+  peopleStore().markComplete();
+  assert.equal((await listDirectoryUsers()).complete, true);
+});
+
+test('an unreadable people.json refuses the directory read', async () => {
+  installLnbitsStub();
+  fs.writeFileSync(path.join(process.env.ZAPLIE_DATA_DIR, 'people.json'), '{not json');
+  await assert.rejects(listDirectoryUsers());
 });
 
 test('wallet history comes from NWC, with Zaplie\'s record of each zap as extra', async () => {
@@ -623,6 +653,32 @@ test('a zap whose success cannot be recorded is reported, not swallowed', async 
     sendZap(validZap),
     (error) => error.status === 503 && /contact support/.test(error.message),
   );
+  assert.equal(paymentCalls, 1);
+});
+
+test('a paid zap whose record cannot be written is parked for repair, not replayed as done', async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-zap-record-'));
+  const storePath = path.join(tempDir, 'zaps.json');
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  let paymentCalls = 0;
+  const deps = createTestZapDependencies(
+    createZapIdempotencyStore({ storePath }),
+    async () => {
+      paymentCalls += 1;
+      return { payment_hash: 'payment-1', checking_id: 'payment-1' };
+    },
+  );
+  deps.recordZap = () => {
+    throw new Error('disk full');
+  };
+  const sendZap = createSendZap(deps);
+
+  await assert.rejects(sendZap(validZap), (error) => error.status === 503);
+  const record = Object.values(JSON.parse(fs.readFileSync(storePath, 'utf8')).records)[0];
+  assert.equal(record.state, 'outcome_unknown');
+  assert.equal(record.payment.paymentHash, 'payment-1');
+
+  await assert.rejects(sendZap(validZap), (error) => error.status === 503);
   assert.equal(paymentCalls, 1);
 });
 
