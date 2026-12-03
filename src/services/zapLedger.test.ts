@@ -892,3 +892,84 @@ describe('ZapLedger startup lock recovery', () => {
     ).toThrow('Zap ledger stale lock threshold is invalid');
   });
 });
+
+describe("ZapLedger keeps an unknown zap's request for a re-ask", () => {
+  const request = {
+    amountSats: 21,
+    memo: 'thanks',
+    senderDigest: 'd'.repeat(64),
+  };
+
+  test('markUnknown stores the request; an old entry without one still loads', async () => {
+    const storePath = newStorePath();
+    const ledger = new ZapLedger({ storePath });
+    await ledger.tryAcquire(key('alice'));
+    await ledger.markUnknown(key('alice'), request);
+    await ledger.tryAcquire(key('bob'));
+    await ledger.markUnknown(key('bob'));
+
+    const reopened = new ZapLedger({ storePath });
+    await expect(reopened.get(key('alice'))).resolves.toEqual({
+      state: 'unknown',
+      at: expect.any(Number),
+      request,
+    });
+    await expect(reopened.get(key('bob'))).resolves.toEqual({
+      state: 'unknown',
+      at: expect.any(Number),
+    });
+  });
+
+  test('a malformed stored request is refused like any invalid entry', () => {
+    const storePath = newStorePath();
+    for (const bad of [
+      { amountSats: 0, memo: 'x', senderDigest: 'd'.repeat(64) },
+      { amountSats: 1, memo: 7, senderDigest: 'd'.repeat(64) },
+      { amountSats: 1, memo: 'x', senderDigest: 'nope' },
+      { amountSats: 1, memo: 'x', senderDigest: 'd'.repeat(64), extra: true },
+    ]) {
+      fs.writeFileSync(
+        storePath,
+        JSON.stringify({
+          version: 1,
+          records: {
+            [key('alice')]: { state: 'unknown', at: 1, request: bad },
+          },
+        }),
+      );
+      expect(() => new ZapLedger({ storePath })).toThrow(ZapLedgerError);
+    }
+  });
+
+  test('resolveUnknownPaid and releaseUnknown act only on an unknown entry', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ledger = new ZapLedger({ storePath: newStorePath() });
+    await ledger.tryAcquire(key('alice'));
+    await ledger.markUnknown(key('alice'), request);
+    await ledger.resolveUnknownPaid(key('alice'), 'ab'.repeat(32));
+    await expect(ledger.get(key('alice'))).resolves.toMatchObject({
+      state: 'paid',
+      paymentHash: 'ab'.repeat(32),
+    });
+
+    await ledger.tryAcquire(key('bob'));
+    await ledger.markUnknown(key('bob'), request);
+    await ledger.releaseUnknown(key('bob'));
+    await expect(ledger.get(key('bob'))).resolves.toBeUndefined();
+
+    // A processing or paid entry is not touched by either.
+    await ledger.tryAcquire(key('carol'));
+    await expect(
+      ledger.resolveUnknownPaid(key('carol'), 'cd'.repeat(32)),
+    ).rejects.toThrow(ZapLedgerError);
+    await ledger.releaseUnknown(key('carol'));
+    await expect(ledger.get(key('carol'))).resolves.toMatchObject({
+      state: 'processing',
+    });
+    await ledger.releaseUnknown(key('alice'));
+    await expect(ledger.get(key('alice'))).resolves.toMatchObject({
+      state: 'paid',
+    });
+    jest.restoreAllMocks();
+  });
+});

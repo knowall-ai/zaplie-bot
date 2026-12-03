@@ -99,7 +99,8 @@ describe('processZapRecipient', () => {
       run(ledger, { getReceiver: async () => ({ displayName: 'Alice' }) }),
     ).resolves.toEqual({
       status: 'failed',
-      label: 'Alice (has not set up where they receive zaps yet)',
+      label: 'Alice',
+      reason: 'no-receive-target',
     });
     await expect(ledger.get(ENTRY_KEY)).resolves.toBeUndefined();
   });
@@ -123,7 +124,8 @@ describe('processZapRecipient', () => {
       }),
     ).resolves.toEqual({
       status: 'failed',
-      label: 'Alice (you cannot zap yourself)',
+      label: 'Alice',
+      reason: 'self-zap',
     });
 
     expect(pay).not.toHaveBeenCalled();
@@ -133,7 +135,28 @@ describe('processZapRecipient', () => {
         { aadObjectId: 'aad-sender' },
         { aadObjectId: 'aad-sender' },
       ),
-    ).toBe('you cannot zap yourself');
+    ).toBe('self-zap');
+  });
+
+  test('an unknown outcome keeps the original request with the entry', async () => {
+    const request = {
+      amountSats: 21,
+      memo: 'thanks',
+      senderDigest: 'd'.repeat(64),
+    };
+    await expect(
+      run(ledger, {
+        request,
+        pay: async () => {
+          throw new PaymentOutcomeUnknownError('no answer');
+        },
+      }),
+    ).resolves.toMatchObject({ status: 'needs-checking' });
+    await expect(ledger.get(ENTRY_KEY)).resolves.toEqual({
+      state: 'unknown',
+      at: expect.any(Number),
+      request,
+    });
   });
 
   test('an insufficient balance frees the slot so a retry can pay', async () => {
@@ -250,6 +273,15 @@ describe('processZapRecipient', () => {
     ]);
     expect(normalizeRecipientIds('alice, bob,alice')).toEqual(['alice', 'bob']);
     expect(normalizeRecipientIds({ recipient: 'alice' })).toEqual([]);
+  });
+
+  test('two spellings of one Entra id are one recipient, in lower case', () => {
+    expect(
+      normalizeRecipientIds([
+        '0F8FAD5B-D9CB-469F-A165-70867728950E',
+        '0f8fad5b-d9cb-469f-a165-70867728950e',
+      ]),
+    ).toEqual(['0f8fad5b-d9cb-469f-a165-70867728950e']);
   });
 
   test('drops recipient ids that are not plain LNbits ids (#441)', () => {

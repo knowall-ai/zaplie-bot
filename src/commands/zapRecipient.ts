@@ -1,10 +1,14 @@
-import { ZapLedger } from '../services/zapLedger';
+import { ZapLedger, type ZapRequest } from '../services/zapLedger';
 import { PaymentOutcomeUnknownError } from './sendZapCommand';
+
+// Why a recipient was not paid, for the caller to put in the turn's
+// language: a reason code, never English text.
+export type RecipientFailure = 'no-receive-target' | 'self-zap';
 
 export type RecipientOutcome =
   | { status: 'skipped' }
   | { status: 'paid'; label: string }
-  | { status: 'failed'; label: string }
+  | { status: 'failed'; label: string; reason?: RecipientFailure }
   | { status: 'needs-checking'; label: string };
 
 export interface RecipientDeps {
@@ -13,8 +17,11 @@ export interface RecipientDeps {
   recipientId: string;
   // Typed as nullable on purpose: the directory lookup can legitimately miss.
   getReceiver: () => Promise<ZapRecipient | null>;
-  validateReceiver?: (receiver: ZapRecipient) => string | null;
+  validateReceiver?: (receiver: ZapRecipient) => RecipientFailure | null;
   pay: (receiver: ZapRecipient) => Promise<{ paymentHash: string }>;
+  // What was asked (amount, memo, sender digest), kept with an `unknown`
+  // entry so a resubmit can ask the portal again with exactly that request.
+  request?: ZapRequest;
   // Runs once the payment is recorded as paid, for work that must neither
   // delay nor change that record (collecting the recipient for their
   // notification). A failure here is logged and the outcome stays paid.
@@ -32,19 +39,22 @@ export interface ZapRecipient {
 export const validateSelfZap = (
   sender: Pick<ZapRecipient, 'id' | 'aadObjectId'>,
   receiver: Pick<ZapRecipient, 'id' | 'aadObjectId'>,
-): string | null => {
+): RecipientFailure | null => {
   const sameUserId = Boolean(sender.id && receiver.id === sender.id);
   const sameAadObjectId = Boolean(
     sender.aadObjectId && receiver.aadObjectId === sender.aadObjectId,
   );
-  return sameUserId || sameAadObjectId ? 'you cannot zap yourself' : null;
+  return sameUserId || sameAadObjectId ? 'self-zap' : null;
 };
 
 // Recipient ids are Entra object ids (the people directory's key), which are
 // plain tokens. The card's ids are client controlled and end up in portal
 // directory paths, so anything else (a "/", "?", "%" or "..") is dropped here
-// rather than trusted (#441).
-const LNBITS_USER_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+// rather than trusted (https://github.com/knowall-ai/zaplie-bot/issues/441).
+// They are lower-cased first: the directory keys people by the lower-case id,
+// so two spellings of one id are one recipient, one ledger key and one
+// idempotency key.
+const LNBITS_USER_ID_PATTERN = /^[a-z0-9_-]{1,128}$/;
 
 export const normalizeRecipientIds = (rawReceiverIds: unknown): string[] => {
   const submittedReceiverIds = Array.isArray(rawReceiverIds)
@@ -57,7 +67,7 @@ export const normalizeRecipientIds = (rawReceiverIds: unknown): string[] => {
     new Set(
       submittedReceiverIds
         .filter((id): id is string => typeof id === 'string')
-        .map(id => id.trim())
+        .map(id => id.trim().toLowerCase())
         .filter(id => LNBITS_USER_ID_PATTERN.test(id)),
     ),
   );
@@ -95,6 +105,7 @@ export async function processZapRecipient({
   validateReceiver,
   pay,
   onPaid,
+  request,
 }: RecipientDeps): Promise<RecipientOutcome> {
   if (!(await ledger.tryAcquire(entryKey))) {
     return { status: 'skipped' };
@@ -117,16 +128,13 @@ export async function processZapRecipient({
   }
   if (!receiver.canReceive) {
     await ledger.releaseIfProcessing(entryKey);
-    return {
-      status: 'failed',
-      label: `${label} (has not set up where they receive zaps yet)`,
-    };
+    return { status: 'failed', label, reason: 'no-receive-target' };
   }
 
   const validationError = validateReceiver?.(receiver);
   if (validationError) {
     await ledger.releaseIfProcessing(entryKey);
-    return { status: 'failed', label: `${label} (${validationError})` };
+    return { status: 'failed', label, reason: validationError };
   }
 
   let paid;
@@ -134,8 +142,9 @@ export async function processZapRecipient({
     paid = await pay(receiver);
   } catch (error) {
     if (error instanceof PaymentOutcomeUnknownError) {
-      // The payment may already have settled, so a retry is unsafe.
-      await ledger.markUnknown(entryKey);
+      // The payment may already have settled, so a blind retry is unsafe; the
+      // request is kept so a resubmit can ask the portal again with it.
+      await ledger.markUnknown(entryKey, request);
       console.error(`Zap to ${recipientId} ended in an unknown state.`, error);
       return { status: 'needs-checking', label };
     }

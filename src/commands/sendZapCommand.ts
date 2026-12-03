@@ -13,6 +13,9 @@ import { LocaleTag, formatNumber, t } from '../i18n';
 import { MAX_ZAP_SATS, resolveZapMaxRecipients } from './zapBudget';
 const lnbitsLabel = process.env.LNBITS_POINTS_LABEL as string;
 
+// The portal refuses a memo longer than this (tabs/backend/walletGateway.js).
+export const MAX_ZAP_MEMO_LENGTH = 500;
+
 export class SendZapCommand extends SSOCommand {
   async execute(context: TurnContext): Promise<void> {
     try {
@@ -218,7 +221,9 @@ export async function SendZap(
   context: TurnContext,
   updateCard: boolean = true,
   globalRewardName: string,
-  idempotencyKey?: string,
+  // Required: one key per card and recipient, so every retry and every
+  // re-ask of the same zap reaches the portal under the same key.
+  idempotencyKey: string,
 ): Promise<SendZapResult> {
   try {
     console.log('Sending zap ...');
@@ -238,8 +243,7 @@ export async function SendZap(
         recipientOid: receiver.id,
         amountSats: zapAmount,
         memo: zapMessage,
-        idempotencyKey:
-          idempotencyKey ?? `zap-${sender.id}-${receiver.id}-${Date.now()}`,
+        idempotencyKey,
       });
     } catch (error) {
       if (error instanceof PaymentNotSentError) {
@@ -426,6 +430,8 @@ async function createZapCard(
       size: 'medium',
       id: 'zapMessage',
       isRequired: true,
+      // The portal refuses a longer memo; the submit handler checks it too.
+      maxLength: MAX_ZAP_MEMO_LENGTH,
       placeholder: t(locale, 'cardMessagePlaceholder'),
       errorMessage: t(locale, 'cardMessageError'),
     },

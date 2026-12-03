@@ -35,11 +35,46 @@ const KEY_PART_MAX_LENGTH = 1_024;
 
 export type ZapEntryState = 'processing' | 'paid' | 'unknown';
 
+// What an `unknown` zap asked the portal for, so a resubmitted card can ask
+// again with exactly that request and the same idempotency key (the portal
+// replays its stored outcome and never pays twice). The memo is the sender's
+// own text, kept because the portal's request digest includes it; the sender
+// is kept only as a digest, enough to refuse a re-ask from anyone else.
+export interface ZapRequest {
+  amountSats: number;
+  memo: string;
+  senderDigest: string;
+}
+
 export interface ZapEntry {
   state: ZapEntryState;
   paymentHash?: string;
   at: number;
+  request?: ZapRequest;
 }
+
+const MAX_MEMO_LENGTH = 500;
+
+const validateRequest = (value: unknown): ZapRequest => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).sort().join(',') !== 'amountSats,memo,senderDigest' ||
+    typeof value.amountSats !== 'number' ||
+    !Number.isSafeInteger(value.amountSats) ||
+    value.amountSats <= 0 ||
+    typeof value.memo !== 'string' ||
+    value.memo.length > MAX_MEMO_LENGTH ||
+    typeof value.senderDigest !== 'string' ||
+    !HASH_PATTERN.test(value.senderDigest)
+  ) {
+    throw new ZapLedgerError('Zap ledger request is invalid');
+  }
+  return {
+    amountSats: value.amountSats,
+    memo: value.memo,
+    senderDigest: value.senderDigest,
+  };
+};
 
 interface ZapStore {
   version: typeof STORE_VERSION;
@@ -165,6 +200,11 @@ const validateEntry = (value: unknown): ZapEntry => {
     return { state, at, paymentHash: value.paymentHash };
   }
 
+  // An `unknown` entry may carry its request (entries written before it
+  // existed do not, and stay valid).
+  if (state === 'unknown' && keys.join(',') === 'at,request,state') {
+    return { state, at, request: validateRequest(value.request) };
+  }
   if (keys.join(',') !== 'at,state') {
     throw new ZapLedgerError('Zap ledger unsettled entry is invalid');
   }
@@ -337,8 +377,9 @@ export class ZapLedger {
   // automatically: it may have settled. Nothing in this store expires — an
   // `unknown` record stays until a human reconciles it against LNbits and
   // edits or removes it deliberately.
-  async markUnknown(key: string): Promise<void> {
+  async markUnknown(key: string, request?: ZapRequest): Promise<void> {
     this.validateKey(key);
+    const kept = request === undefined ? undefined : validateRequest(request);
     await this.withStoreLock(async () => {
       const store = readStore(this.storePath);
       const existing = store.records[key];
@@ -350,11 +391,53 @@ export class ZapLedger {
           'Zap ledger entry is not processing and cannot be marked unknown',
         );
       }
-      store.records[key] = { state: 'unknown', at: this.timestamp() };
+      store.records[key] = {
+        state: 'unknown',
+        at: this.timestamp(),
+        ...(kept ? { request: kept } : {}),
+      };
       await this.writeStore(store);
       // Same reasoning as markPaid: the payment may have settled, so this
       // record is not optional.
     }, this.settleLockTimeoutMs);
+  }
+
+  // The portal, asked again with the same key, confirmed an `unknown` zap was
+  // paid. Only an `unknown` entry moves; a repeat with the same hash is a no-op.
+  async resolveUnknownPaid(key: string, paymentHash: string): Promise<void> {
+    this.validateKey(key);
+    if (!IDENTIFIER_PATTERN.test(paymentHash)) {
+      throw new ZapLedgerError('Zap ledger payment hash is invalid');
+    }
+    await this.withStoreLock(async () => {
+      const store = readStore(this.storePath);
+      const existing = store.records[key];
+      if (existing?.state === 'paid' && existing.paymentHash === paymentHash) {
+        return;
+      }
+      if (existing?.state !== 'unknown') {
+        throw new ZapLedgerError(
+          'Zap ledger entry is not unknown and cannot be resolved as paid',
+        );
+      }
+      store.records[key] = { state: 'paid', paymentHash, at: this.timestamp() };
+      await this.writeStore(store);
+    }, this.settleLockTimeoutMs);
+  }
+
+  // The portal, asked again with the same key, said the `unknown` zap was not
+  // paid: the recipient is released so the card can be submitted again.
+  // Anything but an `unknown` entry is left alone.
+  async releaseUnknown(key: string): Promise<void> {
+    this.validateKey(key);
+    await this.withStoreLock(async () => {
+      const store = readStore(this.storePath);
+      if (store.records[key]?.state !== 'unknown') {
+        return;
+      }
+      delete store.records[key];
+      await this.writeStore(store);
+    });
   }
 
   // Only a recipient that definitively never reached the payment call may be
