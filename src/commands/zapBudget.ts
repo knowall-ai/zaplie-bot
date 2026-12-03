@@ -11,9 +11,9 @@ import { parseSatsAmount } from '../utils/satsAmount';
 // liveBalance must be a fresh read: the
 // turn-state wallet snapshot never decrements across a multi-recipient loop.
 // The recipient count is capped too: Teams ends a card submit's turn after 15
-// seconds, and every recipient is paid in sequence on that turn (four LNbits
-// calls and two ledger writes each), so one card pays a bounded number of
-// people (issue 444, docs/SOLUTION_DESIGN.adoc).
+// seconds, and every recipient is paid in sequence on that turn (one portal
+// zap request and two ledger writes each), so one card pays a bounded number
+// of people (issue 444, docs/SOLUTION_DESIGN.adoc).
 //
 // The errors carry message keys and raw numbers, not prose: the handler that
 // catches them renders the text in the user's language and formats the

@@ -346,6 +346,56 @@ describe('buildZapReceiptCard', () => {
     expect(failed).not.toContain('Dave');
   });
 
+  test('leaves the remaining balance out when it could not be read', () => {
+    const unreadable = buildZapReceiptCard({
+      ...baseReceipt,
+      remainingBalance: Number.NaN,
+    }) as CardElement;
+    expect(allText(unreadable)).not.toContain('Remaining Amount');
+    expect(JSON.stringify(unreadable)).not.toContain('NaN');
+
+    const read = buildZapReceiptCard({
+      ...baseReceipt,
+      remainingBalance: 90,
+    }) as CardElement;
+    expect(allText(read)).toContain('Remaining Amount (Sats):');
+    expect(allText(read)).toContain('90');
+  });
+
+  test('payments with their own amounts list one line each and total the sum', () => {
+    const card = buildZapReceiptCard({
+      ...baseReceipt,
+      recipients: ['Bob', 'Carol'],
+      payments: [
+        { name: 'Bob', amount: 10, message: 'thanks!' },
+        { name: 'Carol', amount: 50, message: 'other text' },
+      ],
+    }) as CardElement;
+    const text = allText(card);
+    expect(text).toContain('- Bob: 10 - thanks!');
+    expect(text).toContain('- Carol: 50 - other text');
+    expect(text).toContain('Total Sent (Sats):');
+    expect(text).toContain('60');
+    expect(text.split('\n')).not.toContain('Amount (Sats):');
+    expect(text.split('\n')).not.toContain('Message:');
+  });
+
+  test('payments that all match leave the card exactly as before', () => {
+    const plain = buildZapReceiptCard({
+      ...baseReceipt,
+      recipients: ['Bob', 'Carol'],
+    });
+    const withPayments = buildZapReceiptCard({
+      ...baseReceipt,
+      recipients: ['Bob', 'Carol'],
+      payments: [
+        { name: 'Bob', amount: 21, message: 'Thanks for the review!' },
+        { name: 'Carol', amount: 21, message: 'Thanks for the review!' },
+      ],
+    });
+    expect(withPayments).toEqual(plain);
+  });
+
   test('groups large amounts for readability', () => {
     const text = allText(
       buildZapReceiptCard({
@@ -659,7 +709,7 @@ describe('SendZap asks the portal to pay a directory member', () => {
     expect(error).not.toBeInstanceOf(PaymentOutcomeUnknownError);
   });
 
-  test('an answer that does not say is an unknown outcome (never retried)', async () => {
+  test('an answer that does not say maps to PaymentOutcomeUnknownError', async () => {
     for (const failure of [
       new PaymentOutcomeUncertainError('relay timed out'),
       new Error('socket hang up'),
@@ -679,6 +729,27 @@ describe('SendZap asks the portal to pay a directory member', () => {
         ),
       ).rejects.toBeInstanceOf(PaymentOutcomeUnknownError);
     }
+  });
+
+  test('an amount that is not a whole number from 1 to MAX_ZAP_SATS is refused before the portal', async () => {
+    const { context } = makeContext();
+    for (const amount of [1.5, 0, -1, MAX_ZAP_SATS + 1, Number.NaN]) {
+      const error = await SendZap(
+        sender,
+        receiver,
+        'thanks',
+        amount,
+        context,
+        false,
+        'Sats',
+        'k'.repeat(64),
+      ).catch((caught: unknown) => caught);
+      // A plain error: the slot is released, never kept as uncertain.
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(PaymentOutcomeUnknownError);
+      expect(error).not.toBeInstanceOf(PaymentNotSentError);
+    }
+    expect(payZap).not.toHaveBeenCalled();
   });
 
   test('does not ask the portal when the sender has no Allowance wallet', async () => {
