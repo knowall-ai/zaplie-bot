@@ -168,9 +168,15 @@ const createPeopleStore = ({
   // `walletId` is the NWC connection id (a hash, see nwcWallet.js), `nwc` the
   // connection string, `lightningAddress` the Allowance wallet's own address.
   // `onlyIfUnset` (provisioning): refuse with 409 when an Allowance wallet was
-  // linked since the caller looked, rather than overwrite the newer link.
-  const setAllowanceWallet = (oid, { walletId, nwc, lightningAddress, source }, { onlyIfUnset = false } = {}) =>
-    update(oid, (current) => {
+  // linked since the caller looked, rather than overwrite the newer link. Any
+  // other option name (a misspelling) is refused, never read as "replace".
+  const setAllowanceWallet = (oid, { walletId, nwc, lightningAddress, source }, options = {}) => {
+    const unknown = Object.keys(options).filter((key) => key !== 'onlyIfUnset');
+    if (unknown.length > 0 || (options.onlyIfUnset !== undefined && typeof options.onlyIfUnset !== 'boolean')) {
+      throw new PeopleStoreError('unknown wallet-link option', 400);
+    }
+    const onlyIfUnset = options.onlyIfUnset === true;
+    return update(oid, (current) => {
       if (!current) throw new PeopleStoreError('unknown person', 404);
       if (onlyIfUnset && current.allowance) {
         throw new PeopleStoreError('an Allowance wallet is already linked', 409);
@@ -180,6 +186,7 @@ const createPeopleStore = ({
         allowance: { walletId, nwc, lightningAddress, source, linkedAt: now() },
       };
     });
+  };
 
   /**
    * Removes a person: their record (and so their sealed NWC string) goes, and

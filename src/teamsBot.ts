@@ -18,9 +18,13 @@ import {
   allowanceBalanceSats,
   buildZapReceiptCard,
 } from './commands/sendZapCommand';
-import { ZapLedger, zapKey, type ZapRequest } from './services/zapLedger';
 import {
-  getPendingRecipientIds,
+  REASK_WINDOW_MS,
+  ZapLedger,
+  zapKey,
+  type ZapRequest,
+} from './services/zapLedger';
+import {
   hasUncertainRecipientOutcome,
   normalizeRecipientIds,
   processZapRecipient,
@@ -212,11 +216,13 @@ export class TeamsBot extends TeamsActivityHandler {
             context.activity.value.zapReceiverId,
           );
 
-          const zapMessage = context.activity.value.zapMessage;
+          const zapMessage: unknown = context.activity.value.zapMessage;
           const zapAmount = context.activity.value.zapAmount;
 
+          // The id is the sender's directory key: the portal pays from it and
+          // the re-ask digest below is made from it.
           const sendingWallet = currentUser?.allowanceWallet;
-          if (!currentUser || (!currentUser.id && !currentUser.aadObjectId)) {
+          if (!currentUser?.id) {
             throw new UserFacingError('senderUnverified');
           }
           if (!sendingWallet?.id) {
@@ -227,21 +233,7 @@ export class TeamsBot extends TeamsActivityHandler {
             throw new UserFacingError('noRecipients');
           }
 
-          // The card marks the message required, but that check is client-side
-          // and forgeable, and the message reaches both the invoice and the
-          // receipt card.
-          if (typeof zapMessage !== 'string' || zapMessage.trim() === '') {
-            throw new UserFacingError('zapNeedsMessage');
-          }
-          // The card caps it too (maxLength), but that is client-side; the
-          // portal would refuse each payment one by one.
-          if (zapMessage.length > MAX_ZAP_MEMO_LENGTH) {
-            throw new UserFacingError('zapMessageTooLong', {
-              max: MAX_ZAP_MEMO_LENGTH,
-            });
-          }
-
-          if (currentUser.id && receiverIds.includes(currentUser.id)) {
+          if (receiverIds.includes(currentUser.id)) {
             throw new UserFacingError('selfZap');
           }
 
@@ -256,27 +248,42 @@ export class TeamsBot extends TeamsActivityHandler {
             createHash('sha256').update(keyFor(recipientId)).digest('hex');
           // Kept with an unknown entry: only the same sender may re-ask.
           const senderDigest = createHash('sha256')
-            .update(String(currentUser.id))
+            .update(currentUser.id)
             .digest('hex');
 
-          const pendingReceiverIds = await getPendingRecipientIds(
-            this.zapLedger,
-            receiverIds,
-            keyFor,
-          );
-          // Recipients whose earlier submit of this card ended unknown, with
-          // the request it made: asked again with that request and key. The
-          // amount and memo on this card are never used for them.
+          // One ledger read for the whole card; both lists come from it, so
+          // no recipient can be in both. Pending: no record yet. Re-asks: an
+          // earlier submit of this card left the zap unknown, with the request
+          // it made, for this sender, inside the re-ask window: asked again
+          // with that request and key. The amount and memo on this card are
+          // never used for them. An older unknown record is neither: it stays
+          // for an admin.
           const earlier = await this.zapLedger.getMany(
             receiverIds.map(id => keyFor(id)),
           );
+          const now = Date.now();
+          const pendingReceiverIds = receiverIds.filter(
+            id => !earlier.has(keyFor(id)),
+          );
           const reasks = receiverIds.flatMap(id => {
-            const request = earlier.get(keyFor(id))?.request;
-            return earlier.get(keyFor(id))?.state === 'unknown' &&
-              request?.senderDigest === senderDigest
-              ? [{ id, request }]
+            const entry = earlier.get(keyFor(id));
+            return entry?.state === 'unknown' &&
+              entry.request !== undefined &&
+              entry.request.senderDigest === senderDigest &&
+              now - entry.at <= REASK_WINDOW_MS
+              ? [{ id, request: entry.request }]
               : [];
           });
+          // The card's age, from the first record the bot itself wrote for it
+          // (never from the card payload). A card kept in place after a
+          // partial payment can be pressed much later; once it is older than
+          // the re-ask window it pays nobody new, because a `paid` record does
+          // not live for ever and the portal forgets its keys too.
+          const firstRecordedAt = Math.min(
+            ...Array.from(earlier.values(), entry => entry.at),
+          );
+          const cardExpired =
+            earlier.size > 0 && now - firstRecordedAt > REASK_WINDOW_MS;
           const handledSubmitMessage = async () =>
             (await hasUncertainRecipientOutcome(
               this.zapLedger,
@@ -290,28 +297,23 @@ export class TeamsBot extends TeamsActivityHandler {
             return;
           }
 
-          // A new payment is checked against this card and the live balance;
-          // a re-ask is not (it asks about a payment already requested).
-          const amount =
-            pendingReceiverIds.length > 0
-              ? validateZapSubmit(
-                  zapAmount,
-                  pendingReceiverIds.length,
-                  await allowanceBalanceSats(currentUser),
-                  globalRewardName,
-                )
-              : reasks[0].request.amountSats;
-          const receiptMessage =
-            pendingReceiverIds.length > 0 ? zapMessage : reasks[0].request.memo;
-
-          const successfulRecipients: string[] = [];
+          // Each confirmed payment with what it actually paid: a re-ask pays
+          // its stored request, a new payment this card's amount and memo.
+          const paidNow: {
+            label: string;
+            receiver: ZapRecipient | null;
+            amountSats: number;
+            memo: string;
+          }[] = [];
           const alreadyHandled: string[] = [];
           // Released by a re-ask the portal answered "not paid".
           const notSentRecipients: string[] = [];
-          // Filled once the ledger records each payment; told after the
-          // receipt below.
-          const paidReceivers: ZapRecipient[] = [];
+          // Asked again this turn and still not confirmed either way.
+          const reaskedUnknown: string[] = [];
+          // New payments this turn that ended uncertain.
+          const newUncertain: string[] = [];
 
+          // Recovery first: it uses neither this card's memo nor the balance.
           for (const { id: recId, request } of reasks) {
             const outcome = await this.reaskUnknownZap(
               currentUser,
@@ -322,67 +324,149 @@ export class TeamsBot extends TeamsActivityHandler {
             );
             if (outcome.status === 'paid') {
               recordZapOutcome('paid', keyFor(recId), request.amountSats);
-              successfulRecipients.push(outcome.label);
-              if (outcome.receiver) paidReceivers.push(outcome.receiver);
+              paidNow.push({
+                label: outcome.label,
+                receiver: outcome.receiver,
+                amountSats: request.amountSats,
+                memo: request.memo,
+              });
+            } else if (outcome.status === 'already') {
+              // Another turn recorded and reported it.
+              alreadyHandled.push(recId);
             } else if (outcome.status === 'not-sent') {
               notSentRecipients.push(outcome.label);
             } else {
               uncertainRecipients.push(outcome.label);
+              reaskedUnknown.push(outcome.label);
             }
           }
 
-          for (const recId of pendingReceiverIds) {
-            const request: ZapRequest = {
-              amountSats: amount,
-              memo: zapMessage,
-              senderDigest,
-            };
-            const outcome = await processZapRecipient({
-              ledger: this.zapLedger,
-              entryKey: keyFor(recId),
-              recipientId: recId,
-              getReceiver: () => getPerson(recId),
-              validateReceiver: receiver =>
-                validateSelfZap(currentUser, receiver),
-              pay: receiver =>
-                SendZap(
-                  currentUser,
-                  receiver as User,
-                  zapMessage,
-                  amount,
-                  context,
-                  false,
+          // New payments only: checked against this card and the live balance
+          // (read after the re-asks, so it reflects a zap they confirmed). A
+          // refusal here skips the new payments and is reported next to the
+          // recovery outcome; with nothing recovered it is the whole answer,
+          // exactly as before.
+          let newPaymentRefusal: string | undefined;
+          let newPayment: { amount: number; memo: string } | undefined;
+          if (pendingReceiverIds.length > 0) {
+            try {
+              if (cardExpired) {
+                throw new UserFacingError('zapCardExpired');
+              }
+              // The card marks the message required, but that check is
+              // client-side and forgeable, and the message reaches both the
+              // invoice and the receipt card.
+              if (typeof zapMessage !== 'string' || zapMessage.trim() === '') {
+                throw new UserFacingError('zapNeedsMessage');
+              }
+              // The card caps it too (maxLength), but that is client-side; the
+              // portal would refuse each payment one by one.
+              if (zapMessage.length > MAX_ZAP_MEMO_LENGTH) {
+                throw new UserFacingError('zapMessageTooLong', {
+                  max: MAX_ZAP_MEMO_LENGTH,
+                });
+              }
+              newPayment = {
+                memo: zapMessage,
+                amount: validateZapSubmit(
+                  zapAmount,
+                  pendingReceiverIds.length,
+                  await allowanceBalanceSats(currentUser),
                   globalRewardName,
-                  idempotencyKeyFor(recId),
                 ),
-              onPaid: async receiver => {
-                paidReceivers.push(receiver);
-              },
-              request,
-            });
-
-            if (outcome.status !== 'skipped') {
-              recordZapOutcome(outcome.status, keyFor(recId), amount);
-            }
-            if (outcome.status === 'skipped') {
-              alreadyHandled.push(recId);
-            } else if (outcome.status === 'paid') {
-              successfulRecipients.push(outcome.label);
-            } else if (outcome.status === 'needs-checking') {
-              uncertainRecipients.push(outcome.label);
-            } else {
-              failedRecipients.push(failureLine(outcome, locale));
+              };
+            } catch (error) {
+              if (reasks.length === 0) {
+                throw error;
+              }
+              if (error instanceof UserFacingError) {
+                newPaymentRefusal = t(locale, 'userFacingError', {
+                  message: error.localized(locale),
+                });
+              } else {
+                console.error(
+                  'New payments were skipped after a re-ask; the re-ask outcome stands.',
+                  error,
+                );
+                newPaymentRefusal = genericErrorMessage(locale);
+              }
             }
           }
 
-          // Nothing new happened: every new recipient was skipped (a
-          // duplicate submit) and every re-ask is still unknown.
+          if (newPayment) {
+            const { amount, memo } = newPayment;
+            for (const recId of pendingReceiverIds) {
+              const request: ZapRequest = {
+                amountSats: amount,
+                memo,
+                senderDigest,
+              };
+              const paid: { receiver: ZapRecipient | null } = {
+                receiver: null,
+              };
+              const outcome = await processZapRecipient({
+                ledger: this.zapLedger,
+                entryKey: keyFor(recId),
+                recipientId: recId,
+                getReceiver: () => getPerson(recId),
+                validateReceiver: receiver =>
+                  validateSelfZap(currentUser, receiver),
+                pay: receiver =>
+                  SendZap(
+                    currentUser,
+                    receiver as User,
+                    memo,
+                    amount,
+                    context,
+                    false,
+                    globalRewardName,
+                    idempotencyKeyFor(recId),
+                  ),
+                onPaid: async receiver => {
+                  paid.receiver = receiver;
+                },
+                request,
+              });
+
+              if (outcome.status !== 'skipped') {
+                recordZapOutcome(outcome.status, keyFor(recId), amount);
+              }
+              if (outcome.status === 'skipped') {
+                alreadyHandled.push(recId);
+              } else if (outcome.status === 'paid') {
+                paidNow.push({
+                  label: outcome.label,
+                  receiver: paid.receiver,
+                  amountSats: amount,
+                  memo,
+                });
+              } else if (outcome.status === 'needs-checking') {
+                uncertainRecipients.push(outcome.label);
+                newUncertain.push(outcome.label);
+              } else {
+                failedRecipients.push(failureLine(outcome, locale));
+              }
+            }
+          }
+
+          const successfulRecipients = paidNow.map(payment => payment.label);
+
+          // Nothing new happened: every recipient was skipped or recorded by
+          // another turn, and every re-ask is still unknown.
           if (
-            alreadyHandled.length === pendingReceiverIds.length &&
             successfulRecipients.length === 0 &&
-            notSentRecipients.length === 0
+            notSentRecipients.length === 0 &&
+            failedRecipients.length === 0 &&
+            newUncertain.length === 0 &&
+            newPaymentRefusal === undefined
           ) {
-            await context.sendActivity(await handledSubmitMessage());
+            await context.sendActivity(
+              reaskedUnknown.length > 0
+                ? t(locale, 'reaskStillUnknown', {
+                    recipients: reaskedUnknown.join(', '),
+                  })
+                : await handledSubmitMessage(),
+            );
             return;
           }
 
@@ -403,11 +487,17 @@ export class TeamsBot extends TeamsActivityHandler {
                       recipients: notSentRecipients.join(', '),
                     })
                   : '',
-                uncertainRecipients.length > 0
-                  ? t(locale, 'outcomeUncertain', {
-                      recipients: uncertainRecipients.join(', '),
+                reaskedUnknown.length > 0
+                  ? t(locale, 'reaskStillUnknown', {
+                      recipients: reaskedUnknown.join(', '),
                     })
                   : '',
+                newUncertain.length > 0
+                  ? t(locale, 'outcomeUncertain', {
+                      recipients: newUncertain.join(', '),
+                    })
+                  : '',
+                newPaymentRefusal ?? '',
               ]
                 .filter(Boolean)
                 .join(' '),
@@ -421,60 +511,98 @@ export class TeamsBot extends TeamsActivityHandler {
               }),
             );
           }
+          const [firstPaid] = paidNow;
+          const sameAmount = paidNow.every(
+            payment => payment.amountSats === firstPaid.amountSats,
+          );
+          const sentAmount = sameAmount
+            ? firstPaid.amountSats
+            : paidNow.reduce((sum, payment) => sum + payment.amountSats, 0);
+          // While anything on the card is unresolved (failed, not sent,
+          // refused, or still uncertain) the original card stays, so a
+          // resubmit keeps the same card id and keys and can recover the
+          // rest; the receipt is posted as a new message. Paid recipients are
+          // skipped by the ledger on that resubmit. Only when nothing is left
+          // does the card itself become the receipt.
+          const cardStillNeeded =
+            failedRecipients.length > 0 ||
+            newPaymentRefusal !== undefined ||
+            (await hasUncertainRecipientOutcome(
+              this.zapLedger,
+              receiverIds,
+              keyFor,
+            ));
           // Past this point the money has moved. Everything that follows is
           // presentation — a balance read and a card update — so a failure in
           // it must not reach the handler's catch and tell the user the zap
           // did not work. sendZapCommand isolates its post-settlement work the
           // same way, for the same reason.
-          const updateReceiptCard = async (): Promise<void> => {
+          const sendReceipt = async (): Promise<void> => {
             //fetch remainingBalance
             const remainingBalance = await allowanceBalanceSats(currentUser);
             console.log('Remaining Balance:', remainingBalance);
 
-            // Update the adaptive card to a read-only receipt for the
-            // recipients this submit processed. Recipients already settled by
-            // an earlier submit of the same card were skipped and are not
-            // relisted.
-            const updatedCard = buildZapReceiptCard(
+            // A read-only receipt for the recipients this submit processed.
+            // Recipients already settled by an earlier submit of the same card
+            // were skipped and are not relisted.
+            const receiptCard = buildZapReceiptCard(
               {
                 recipients: successfulRecipients,
                 failedRecipients,
                 uncertainRecipients,
-                message: receiptMessage,
-                amount,
+                message: firstPaid.memo,
+                amount: firstPaid.amountSats,
                 remainingBalance,
                 rewardName: globalRewardName,
+                payments: paidNow.map(payment => ({
+                  name: payment.label,
+                  amount: payment.amountSats,
+                  message: payment.memo,
+                })),
               },
               locale,
             );
 
-            const updatedMessage = MessageFactory.attachment(
-              CardFactory.adaptiveCard(updatedCard),
+            const receiptMessage = MessageFactory.attachment(
+              CardFactory.adaptiveCard(receiptCard),
             );
-            updatedMessage.id = context.activity.replyToId;
-            await context.updateActivity(updatedMessage);
+            if (cardStillNeeded) {
+              await context.sendActivity(receiptMessage);
+              return;
+            }
+            receiptMessage.id = context.activity.replyToId;
+            await context.updateActivity(receiptMessage);
           };
 
           try {
-            await updateReceiptCard();
+            await sendReceipt();
           } catch (error) {
             console.error(
-              'The zaps settled but the receipt card could not be updated; ' +
+              'The zaps settled but the receipt card could not be sent; ' +
                 'the payments stand and the ledger keeps them recorded as paid.',
               error,
             );
           }
 
-          // Sent whether or not the card could be rewritten: the zaps really
-          // were sent, and saying otherwise would be the wrong answer.
+          // Sent whether or not the receipt could be shown: the zaps really
+          // were sent, and saying otherwise would be the wrong answer. A
+          // refusal of this card's new payments follows the recovery outcome.
           await context.sendActivity(
-            t(locale, 'zapSent', { amount, rewardName: globalRewardName }),
+            [
+              t(locale, 'zapSent', {
+                amount: sentAmount,
+                rewardName: globalRewardName,
+              }),
+              newPaymentRefusal ?? '',
+            ]
+              .filter(Boolean)
+              .join(' '),
           );
 
           // Last, so a slow or refused Teams call never delays the receipt
           // above, and after markPaid by construction. Best effort: a few
           // recipients at a time, each bounded by a timeout, each with its
-          // own outcome.
+          // own outcome. Each recipient is told their own amount and message.
           //
           // Not awaited: Teams must get this turn's HTTP response within 15 s,
           // and a notification is bounded by NOTIFY_TIMEOUT_MS per recipient
@@ -486,13 +614,19 @@ export class TeamsBot extends TeamsActivityHandler {
           this.trackBackgroundWork(
             notifyZapRecipients(
               context,
-              paidReceivers.map(receiver => ({
-                recipient: receiver,
-                senderName: currentUser.displayName,
-                amount,
-                rewardName: globalRewardName,
-                message: receiptMessage,
-              })),
+              paidNow.flatMap(payment =>
+                payment.receiver
+                  ? [
+                      {
+                        recipient: payment.receiver,
+                        senderName: currentUser.displayName,
+                        amount: payment.amountSats,
+                        rewardName: globalRewardName,
+                        message: payment.memo,
+                      },
+                    ]
+                  : [],
+              ),
             ).catch(error => {
               console.error(
                 'Recipient notifications failed after the turn ended; the payments stand.',
@@ -614,8 +748,11 @@ export class TeamsBot extends TeamsActivityHandler {
   /**
    * Asks the portal again about a zap an earlier submit left `unknown`: the
    * stored request and the same idempotency key, so the portal replays what
-   * happened and never pays twice. Paid moves the entry to paid; not paid
-   * releases it for a new submit; anything else leaves it unknown.
+   * happened and never pays twice. Paid moves the entry to paid (`already`
+   * when another turn recorded it first: only one turn reports a payment);
+   * not paid releases it for a new submit; anything else leaves it unknown.
+   * A local refusal before the request (a plain error, never
+   * PaymentNotSentError) leaves it unknown too.
    */
   private async reaskUnknownZap(
     sender: User,
@@ -625,7 +762,7 @@ export class TeamsBot extends TeamsActivityHandler {
     idempotencyKey: string,
   ): Promise<
     | { status: 'paid'; label: string; receiver: User | null }
-    | { status: 'not-sent' | 'unknown'; label: string }
+    | { status: 'not-sent' | 'unknown' | 'already'; label: string }
   > {
     let receiver: User | null = null;
     try {
@@ -652,8 +789,13 @@ export class TeamsBot extends TeamsActivityHandler {
       console.error(`Re-ask for ${recipientId} is still unknown.`, error);
       return { status: 'unknown', label };
     }
-    await this.zapLedger.resolveUnknownPaid(entryKey, paymentHash);
-    return { status: 'paid', label, receiver };
+    const recorded = await this.zapLedger.resolveUnknownPaid(
+      entryKey,
+      paymentHash,
+    );
+    return recorded
+      ? { status: 'paid', label, receiver }
+      : { status: 'already', label };
   }
 
   private trackBackgroundWork(work: Promise<unknown>): void {

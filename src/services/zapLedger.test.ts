@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import {
+  REASK_WINDOW_MS,
   resolveZapLedgerStorePath,
   ZapLedger,
   ZapLedgerError,
@@ -727,7 +728,7 @@ describe('ZapLedger startup lock recovery', () => {
 
   const writeStore = (
     storePath: string,
-    records: Record<string, { state: string; at: number }>,
+    records: Record<string, { state: string; at: number; request?: unknown }>,
   ): void => {
     fs.writeFileSync(
       storePath,
@@ -819,11 +820,16 @@ describe('ZapLedger startup lock recovery', () => {
     await expect(ledger.tryAcquire(key('bob'))).resolves.toBe(true);
   });
 
-  test('the startup log names processing and unknown records', () => {
+  test('the startup log counts records to reconcile apart from those a resubmit can re-ask', () => {
     const storePath = newStorePath();
     writeStore(storePath, {
       [key('alice')]: { state: 'processing', at: 1 },
       [key('bob')]: { state: 'unknown', at: 2 },
+      [key('carol')]: {
+        state: 'unknown',
+        at: 3,
+        request: { amountSats: 5, memo: 'hi', senderDigest: 'd'.repeat(64) },
+      },
     });
     const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -831,7 +837,12 @@ describe('ZapLedger startup lock recovery', () => {
 
     expect(errors).toHaveBeenCalledTimes(1);
     const [line] = errorLines(errors);
-    expect(line).toContain('holds 2 `processing` or `unknown`');
+    expect(line).toContain(
+      'holds 2 `processing` or `unknown` record(s) to reconcile by hand with LNbits',
+    );
+    expect(line).toContain(
+      '1 `unknown` record(s) with a stored request, which the sender can resubmit within 24 hours',
+    );
     expect(line).toContain('docs/DEPLOYMENT.adoc');
     // One line, no keys: the record keys are digests of Teams identifiers.
     expect(line).not.toContain(key('alice'));
@@ -918,6 +929,22 @@ describe("ZapLedger keeps an unknown zap's request for a re-ask", () => {
       state: 'unknown',
       at: expect.any(Number),
     });
+
+    // The rollback step (docs/DEPLOYMENT.adoc, "Rolling the bot back"):
+    // a record written with a request and stripped to { state, at } loads as
+    // a plain unknown record, still blocking its recipient.
+    const raw = JSON.parse(fs.readFileSync(storePath, 'utf8')) as {
+      records: Record<string, Record<string, unknown>>;
+    };
+    const { state, at } = raw.records[key('alice')];
+    raw.records[key('alice')] = { state, at };
+    fs.writeFileSync(storePath, JSON.stringify(raw));
+    const stripped = new ZapLedger({ storePath });
+    await expect(stripped.get(key('alice'))).resolves.toEqual({
+      state: 'unknown',
+      at,
+    });
+    await expect(stripped.tryAcquire(key('alice'))).resolves.toBe(false);
   });
 
   test('a malformed stored request is refused like any invalid entry', () => {
@@ -946,10 +973,30 @@ describe("ZapLedger keeps an unknown zap's request for a re-ask", () => {
     const ledger = new ZapLedger({ storePath: newStorePath() });
     await ledger.tryAcquire(key('alice'));
     await ledger.markUnknown(key('alice'), request);
-    await ledger.resolveUnknownPaid(key('alice'), 'ab'.repeat(32));
+    await expect(
+      ledger.resolveUnknownPaid(key('alice'), 'ab'.repeat(32)),
+    ).resolves.toBe(true);
     await expect(ledger.get(key('alice'))).resolves.toMatchObject({
       state: 'paid',
       paymentHash: 'ab'.repeat(32),
+    });
+    // Only the call that wrote the record reports it.
+    await expect(
+      ledger.resolveUnknownPaid(key('alice'), 'ab'.repeat(32)),
+    ).resolves.toBe(false);
+    // A different hash for a paid entry is a contradiction, never a rewrite.
+    await expect(
+      ledger.resolveUnknownPaid(key('alice'), 'ef'.repeat(32)),
+    ).rejects.toThrow(ZapLedgerError);
+
+    // Released by another turn meanwhile: the portal confirmed this key, so
+    // the payment is recorded rather than lost.
+    await expect(
+      ledger.resolveUnknownPaid(key('dave'), '12'.repeat(32)),
+    ).resolves.toBe(true);
+    await expect(ledger.get(key('dave'))).resolves.toMatchObject({
+      state: 'paid',
+      paymentHash: '12'.repeat(32),
     });
 
     await ledger.tryAcquire(key('bob'));
@@ -957,11 +1004,12 @@ describe("ZapLedger keeps an unknown zap's request for a re-ask", () => {
     await ledger.releaseUnknown(key('bob'));
     await expect(ledger.get(key('bob'))).resolves.toBeUndefined();
 
-    // A processing or paid entry is not touched by either.
+    // A processing or paid entry is not touched by either: a new submit that
+    // holds the key records the same replay itself.
     await ledger.tryAcquire(key('carol'));
     await expect(
       ledger.resolveUnknownPaid(key('carol'), 'cd'.repeat(32)),
-    ).rejects.toThrow(ZapLedgerError);
+    ).resolves.toBe(false);
     await ledger.releaseUnknown(key('carol'));
     await expect(ledger.get(key('carol'))).resolves.toMatchObject({
       state: 'processing',
@@ -971,5 +1019,11 @@ describe("ZapLedger keeps an unknown zap's request for a re-ask", () => {
       state: 'paid',
     });
     jest.restoreAllMocks();
+  });
+});
+
+describe('the re-ask window', () => {
+  test('is 24 hours', () => {
+    expect(REASK_WINDOW_MS).toBe(24 * 60 * 60 * 1000);
   });
 });

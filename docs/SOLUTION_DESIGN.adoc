@@ -651,11 +651,9 @@ writer depends on the `Wallet` type for metadata.
 automation summary, transaction log) already use only those fields.
 Payments written before this decision cannot be rewritten through the
 LNbits API; rotating the affected wallet keys is an operator decision.
-The one exception is the automation reward: the bot holds only the treasury
-wallet's admin key (`REWARDS_TREASURY_ADMINKEY`), not its wallet object, so
-its `extra.from` carries `displayName` (`Automation`) alone; a lookup to fill
-the other fields would add an LNbits round trip to the payment path for fields
-no reader uses.
+The one exception is the automation reward: the bot holds no wallet
+credential; the portal pays rewards from the Treasury and records `from` as
+`Automation` (`tabs/backend/walletGateway.js`, `createPayReward`).
 
 === LNbits as the wallet backend
 
@@ -779,12 +777,13 @@ step, run from `tabs/backend/scripts/allowance-sync.js`:
   kept in `allowance-sync.json`): reported as drift or paused, never
   overwritten unless the admin opts in;
 * leaver: deleted. A person an admin removed (Settings, People) is a leaver
-  at once. Anyone else missing from the people directory counts as a leaver
-  only once an admin has marked the list complete; until then their schedule
-  is deferred and apply is blocked (`people-incomplete`). People in
-  `excludedOids` are deleted too. More leaver deletes than max(5, 10% of
-  Zaplie's schedules) block apply unless the admin confirms them
-  (`mass-delete`);
+  at once, even when they were the last person in the list. Anyone else
+  missing from the people directory counts as a leaver only once an admin
+  has marked the list complete; until then their schedule is left as it is
+  and the preview warns (`people-incomplete`), while everything else
+  applies. People in `excludedOids` are deleted too. More leaver deletes
+  than max(5, 10% of Zaplie's schedules) block apply unless the admin
+  confirms them (`mass-delete`);
 * a payment in flight (on the schedule or on a duplicate): deferred to the
   next run;
 * a schedule Zaplie paused, reactivated: updated in place while its

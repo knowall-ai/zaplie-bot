@@ -249,8 +249,11 @@ recycle) that kills the bot mid-transition. The rule is:
 * *Records are never cleared automatically.* Recovery frees the lock, not the
   payment: a `processing`, `unknown` or `uncertain` record left by the same
   crash keeps blocking that payment. At startup the zap ledger logs how many
-  `processing` or `unknown` records it holds (a count, never the keys); each
-  one needs reconciling with LNbits.
+  `processing` or `unknown` records it holds (counts, never the keys): those
+  to reconcile with LNbits by hand, and apart from them the `unknown`
+  records that kept their request. For those the sender can resubmit the
+  card for 24 hours after the first attempt and the bot asks the portal again
+  with the same key; after that, the record is reconciled by hand.
 
 Manual recovery, when the startup rule did not apply (the lock was younger
 than the threshold at boot, recovery is turned off, or a lock appeared while
@@ -265,6 +268,36 @@ Each ledger sweeps its own `.tmp` files older than an hour once, when the bot
 starts, so a crash between writing a temporary and renaming it cannot
 accumulate ledger snapshots on the share; nothing younger is touched, because
 it may belong to a write in flight.
+
+==== Rolling the bot back
+
+From this release an `unknown` zap record also keeps what it asked the portal
+for (`request`: the amount, the message and a digest of the sender), so the
+sender can resubmit the card and the bot asks again with the same key. An
+older bot build does not know that field and refuses to start on such a file
+(`Zap ledger unsettled entry is invalid`). Nothing is paid while it refuses.
+
+To roll back:
+
+. Stop every bot process sharing the data directory.
+. Copy `bot-zap-ledger.json` aside.
+. Remove only the `request` field from each `unknown` record, leaving the
+  record itself (`state`, `at`) in place:
++
+[source,bash]
+----
+jq '.records |= with_entries(if .value.state == "unknown" then .value |= {state, at} else . end)' \
+  bot-zap-ledger.json > bot-zap-ledger.rollback.json
+----
++
+Check the result, then put it in place as `bot-zap-ledger.json` with the
+same restrictive permissions.
+. Start the older build.
+
+Those records keep blocking their recipients and are reconciled by hand, as
+before; they can no longer be re-asked from the card. Never delete an
+`unknown` record, and never restore an older copy of the ledger to get past
+this: both remove the evidence that stops a second payment.
 
 ==== Reconciling the reward ledger
 
@@ -396,7 +429,7 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 | Most people one zap card may pay (default `3`). A whole number of `1` or
   more; anything else makes the bot refuse to start. The card shows the limit
   and the submit refuses more before reading the ledger or LNbits. Each
-  recipient costs four LNbits calls and two ledger writes on the sender's
+  recipient costs one portal zap request and two ledger writes on the sender's
   turn, which Teams ends after 15 seconds, so raise it only after measuring a
   submit in your tenant; from `4` up the estimated slow case crosses the
   limit. Not declared in `infra/azure.bicep`, whose `appsettings` resource
@@ -471,6 +504,13 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
   1000000 only when neither is set. Set it to give zaps a ceiling of their own.
   A malformed value fails closed: the gateway rejects the request with a 503
   rather than falling back to a wider ceiling
+| Portal backend
+
+| `ZAP_IDEMPOTENCY_TTL_DAYS`
+| How long the portal remembers a paid zap's idempotency key, in days
+  (default 30, minimum 2). A replayed key answers the stored payment; a
+  forgotten key is new work. The bot asks again about an unconfirmed zap for
+  24 hours, so a value below 2 is refused with a 503
 | Portal backend
 
 | `ALLOWANCE_FUND_ADMINKEY`

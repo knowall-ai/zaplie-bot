@@ -374,6 +374,80 @@ describe('payments', () => {
     });
   });
 
+  test('payZap refuses an amount that is not a whole number above zero, before any request', async () => {
+    for (const amountSats of [1.5, -1, 0, Number.NaN]) {
+      const error = await payZap({ ...zapInput, amountSats }).catch(
+        (caught: unknown) => caught,
+      );
+      // Never "not sent": on a re-ask that would release a hold on a payment
+      // that may have settled.
+      expect(error).toBeInstanceOf(RangeError);
+      expect(error).not.toBeInstanceOf(PaymentNotSentError);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('payZap sends only the named fields, in a fixed order', async () => {
+    fetchMock.mockResolvedValueOnce(
+      json({ paymentHash: 'ab'.repeat(32), outcome: 'paid' }),
+    );
+    await payZap({
+      ...zapInput,
+      extra: 'never on the wire',
+    } as unknown as Parameters<typeof payZap>[0]);
+    expect(String(lastCall().init.body)).toBe(
+      JSON.stringify({
+        senderOid: OID,
+        recipientOid: PEER,
+        amountSats: 21,
+        memo: 'thanks',
+        idempotencyKey: 'k'.repeat(64),
+      }),
+    );
+  });
+
+  describe('payReward checks its body the same way', () => {
+    const rewardInput = {
+      recipientOid: PEER,
+      recipientLabel: 'octocat',
+      amountSats: 50,
+      memo: 'GitHub: PR #7 merged',
+      reward: { eventType: 'githubPrMerged', baseSats: 50 },
+      idempotencyKey: 'r'.repeat(64),
+    };
+
+    test('an amount that is not a whole number above zero is a RangeError, with no request', async () => {
+      for (const amountSats of [1.5, -1, 0]) {
+        const error = await payReward({ ...rewardInput, amountSats }).catch(
+          (caught: unknown) => caught,
+        );
+        expect(error).toBeInstanceOf(RangeError);
+        expect(error).not.toBeInstanceOf(PaymentNotSentError);
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    test('only the named fields reach the wire, in a fixed order', async () => {
+      fetchMock.mockResolvedValueOnce(
+        json({ paymentHash: 'cd'.repeat(32), outcome: 'paid' }),
+      );
+      await payReward({
+        ...rewardInput,
+        walletKey: 'never on the wire',
+      } as unknown as Parameters<typeof payReward>[0]);
+      expect(String(lastCall().init.body)).toBe(
+        JSON.stringify({
+          recipientOid: PEER,
+          recipientLabel: 'octocat',
+          amountSats: 50,
+          memo: 'GitHub: PR #7 merged',
+          reward: { eventType: 'githubPrMerged', baseSats: 50 },
+          idempotencyKey: 'r'.repeat(64),
+        }),
+      );
+    });
+  });
+
   test('payReward posts the reward details to the rewards route', async () => {
     fetchMock.mockResolvedValueOnce(
       json({ paymentHash: 'cd'.repeat(32), outcome: 'paid' }),
@@ -427,7 +501,7 @@ describe('reads', () => {
       }),
     );
 
-    const zaps = await listZaps(1700000000.9);
+    const zaps = await listZaps(1700000000);
 
     expect(lastCall().url).toBe(
       `${API}/directory/internal/zaps?since=1700000000`,
@@ -469,10 +543,19 @@ describe('reads', () => {
     expect(zaps.map(zap => zap.kind)).toEqual(['zap', 'reward', 'zap']);
   });
 
-  test('a window under one second asks for everything rather than since=0', async () => {
+  test('an invalid window is refused before any request', async () => {
+    for (const since of [-1, Number.NaN, 0.5, 0, 1700000000.9, 1e12]) {
+      await expect(listZaps(since)).rejects.toBeInstanceOf(RangeError);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
     fetchMock.mockResolvedValueOnce(json({ zaps: [] }));
-    await listZaps(0.5);
+    await listZaps();
     expect(lastCall().url).toBe(`${API}/directory/internal/zaps`);
+    fetchMock.mockResolvedValueOnce(json({ zaps: [] }));
+    await listZaps(1700000000);
+    expect(lastCall().url).toBe(
+      `${API}/directory/internal/zaps?since=1700000000`,
+    );
   });
 
   test('an error status from the portal is an error, not an empty answer', async () => {

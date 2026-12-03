@@ -30,6 +30,12 @@ const DEFAULT_SETTLE_LOCK_TIMEOUT_MS = 10 * 60 * 1000;
 // `unknown` are never pruned - they are the ones a human still has to settle.
 const DEFAULT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
+// How long after the first attempt a resubmitted card may ask the portal again
+// about an `unknown` zap (and, once the card holds any record, pay anyone new).
+// The portal must remember a paid key longer than this, or a late re-ask would
+// be new work: it refuses ZAP_IDEMPOTENCY_TTL_DAYS below 2
+// (tabs/backend/zapIdempotencyStore.js). After the window an admin reconciles.
+export const REASK_WINDOW_MS = 24 * 60 * 60 * 1000;
 const IDENTIFIER_PATTERN = /^\S{1,256}$/;
 const KEY_PART_MAX_LENGTH = 1_024;
 
@@ -321,13 +327,23 @@ export class ZapLedger {
     const store = readStore(this.storePath);
     const unsettled = Object.values(store.records).filter(
       entry => entry.state !== 'paid',
+    );
+    // An `unknown` record that kept its request can be re-asked by the sender
+    // resubmitting the card (for REASK_WINDOW_MS); the rest only by hand.
+    const reaskable = unsettled.filter(
+      entry => entry.state === 'unknown' && entry.request !== undefined,
     ).length;
-    if (unsettled > 0) {
+    const byHand = unsettled.length - reaskable;
+    if (unsettled.length > 0) {
       // A count only: the keys are digests of Teams identifiers.
       console.error(
-        `Zap ledger ${this.storePath} holds ${unsettled} \`processing\` or ` +
-          '`unknown` record(s); each blocks its recipient until an operator ' +
-          'reconciles it with LNbits (docs/DEPLOYMENT.adoc).',
+        `Zap ledger ${this.storePath} holds ${byHand} \`processing\` or ` +
+          '`unknown` record(s) to reconcile by hand with LNbits and ' +
+          `${reaskable} \`unknown\` record(s) with a stored request, which ` +
+          'the sender can resubmit within 24 hours of the first attempt (the ' +
+          'bot asks the portal again with the same key; after that, reconcile ' +
+          'by hand); each blocks its recipient until it is resolved ' +
+          '(docs/DEPLOYMENT.adoc).',
       );
     }
   }
@@ -374,9 +390,12 @@ export class ZapLedger {
   }
 
   // A payment whose outcome could not be determined must not be retried
-  // automatically: it may have settled. Nothing in this store expires — an
-  // `unknown` record stays until a human reconciles it against LNbits and
-  // edits or removes it deliberately.
+  // blind: it may have settled. Nothing in this store expires. With its
+  // request kept, the sender can resubmit the card within REASK_WINDOW_MS and
+  // the bot asks the portal again with the same key (paid or not paid then
+  // settles the record). Without a request, or after the window, an `unknown`
+  // record stays until a human reconciles it against LNbits and edits or
+  // removes it deliberately.
   async markUnknown(key: string, request?: ZapRequest): Promise<void> {
     this.validateKey(key);
     const kept = request === undefined ? undefined : validateRequest(request);
@@ -403,25 +422,37 @@ export class ZapLedger {
   }
 
   // The portal, asked again with the same key, confirmed an `unknown` zap was
-  // paid. Only an `unknown` entry moves; a repeat with the same hash is a no-op.
-  async resolveUnknownPaid(key: string, paymentHash: string): Promise<void> {
+  // paid. Resolves true only when this call wrote the record, so only that
+  // turn reports the payment and notifies the recipient:
+  // - unknown: recorded as paid, true;
+  // - none (another turn released it meanwhile): the portal confirmed this
+  //   key, so the payment is recorded rather than lost, true;
+  // - paid with the same hash: false (another turn recorded it);
+  // - processing: false (a new submit holds the same portal key and records
+  //   the same replay itself);
+  // - paid with another hash: a contradiction, ZapLedgerError.
+  async resolveUnknownPaid(key: string, paymentHash: string): Promise<boolean> {
     this.validateKey(key);
     if (!IDENTIFIER_PATTERN.test(paymentHash)) {
       throw new ZapLedgerError('Zap ledger payment hash is invalid');
     }
-    await this.withStoreLock(async () => {
+    return this.withStoreLock(async () => {
       const store = readStore(this.storePath);
       const existing = store.records[key];
-      if (existing?.state === 'paid' && existing.paymentHash === paymentHash) {
-        return;
-      }
-      if (existing?.state !== 'unknown') {
+      if (existing?.state === 'paid') {
+        if (existing.paymentHash === paymentHash) {
+          return false;
+        }
         throw new ZapLedgerError(
-          'Zap ledger entry is not unknown and cannot be resolved as paid',
+          'Zap ledger entry is paid with another payment hash',
         );
+      }
+      if (existing?.state === 'processing') {
+        return false;
       }
       store.records[key] = { state: 'paid', paymentHash, at: this.timestamp() };
       await this.writeStore(store);
+      return true;
     }, this.settleLockTimeoutMs);
   }
 

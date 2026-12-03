@@ -130,6 +130,29 @@ test('a malformed TTL fails the request instead of sweeping the wrong records', 
   );
 });
 
+test('a TTL shorter than two days is refused: the bot re-asks for 24 hours', async (t) => {
+  const storePath = tempStore(t, 'zaplie-zap-ttl-floor-');
+  const original = process.env.ZAP_IDEMPOTENCY_TTL_DAYS;
+  t.after(() => {
+    if (original === undefined) delete process.env.ZAP_IDEMPOTENCY_TTL_DAYS;
+    else process.env.ZAP_IDEMPOTENCY_TTL_DAYS = original;
+  });
+  const store = createZapIdempotencyStore({ storePath });
+  for (const days of ['1', '1.5', '0.5']) {
+    process.env.ZAP_IDEMPOTENCY_TTL_DAYS = days;
+    await assert.rejects(
+      store.begin({ scope: scopeFor('floor-key-0000001'), requestHash: hashFor(1) }),
+      (error) =>
+        error.status === 503 &&
+        error.message ===
+          'ZAP_IDEMPOTENCY_TTL_DAYS must be at least 2 days: the bot asks again about an unconfirmed zap for 24 hours',
+    );
+  }
+  process.env.ZAP_IDEMPOTENCY_TTL_DAYS = '2';
+  const started = await store.begin({ scope: scopeFor('floor-key-0000001'), requestHash: hashFor(1) });
+  assert.equal(started.state, 'started');
+});
+
 test('payment identifiers recorded before paying survive a poisoned key', async (t) => {
   const storePath = tempStore(t, 'zaplie-zap-attach-');
   const store = createZapIdempotencyStore({ storePath });

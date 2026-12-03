@@ -461,6 +461,122 @@ test('duplicate idempotency keys pay once and replay after restart', async (t) =
   assert.equal(stored.includes(validZap.memo), false);
 });
 
+// The key is consulted before anything that can change between the first
+// attempt and a re-ask (the ceiling, the directory): a `not_paid` answer to a
+// re-ask must prove that nothing was paid.
+const withZapCeiling = (t, value) => {
+  const original = process.env.ZAP_MAX_AMOUNT_SATS;
+  t.after(() => {
+    if (original === undefined) delete process.env.ZAP_MAX_AMOUNT_SATS;
+    else process.env.ZAP_MAX_AMOUNT_SATS = original;
+  });
+  if (value === undefined) delete process.env.ZAP_MAX_AMOUNT_SATS;
+  else process.env.ZAP_MAX_AMOUNT_SATS = value;
+};
+
+const tempZapStorePath = (t, prefix) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  return path.join(tempDir, 'zaps.json');
+};
+
+test('a replayed key answers paid after the zap ceiling was lowered', async (t) => {
+  const storePath = tempZapStorePath(t, 'zaplie-zap-ceiling-replay-');
+  withZapCeiling(t, undefined);
+  let paymentCalls = 0;
+  const pay = async () => {
+    paymentCalls += 1;
+    return { payment_hash: 'payment-500', checking_id: 'payment-500' };
+  };
+  const sendZap = createSendZap(
+    createTestZapDependencies(createZapIdempotencyStore({ storePath }), pay, { balance: () => 1000 }),
+  );
+  const big = { ...validZap, amount: 500 };
+  const first = await sendZap(big);
+  assert.equal(first.payment_hash, 'payment-500');
+
+  process.env.ZAP_MAX_AMOUNT_SATS = '100';
+  const again = await sendZap(big);
+  assert.equal(again.payment_hash, 'payment-500');
+  assert.equal(paymentCalls, 1);
+});
+
+test('a poisoned key stays unknown after the ceiling was lowered', async (t) => {
+  const storePath = tempZapStorePath(t, 'zaplie-zap-ceiling-poison-');
+  withZapCeiling(t, undefined);
+  let paymentCalls = 0;
+  const sendZap = createSendZap(
+    createTestZapDependencies(
+      createZapIdempotencyStore({ storePath }),
+      async () => {
+        paymentCalls += 1;
+        throw new Error('LNbits timed out mid-payment');
+      },
+      { balance: () => 1000 },
+    ),
+  );
+  const big = { ...validZap, amount: 500 };
+  await assert.rejects(sendZap(big), /timed out/);
+
+  process.env.ZAP_MAX_AMOUNT_SATS = '100';
+  await assert.rejects(
+    sendZap(big),
+    (error) => error.paymentOutcome === 'unknown' && error.code === 'OUTCOME_UNKNOWN',
+  );
+  assert.equal(paymentCalls, 1);
+});
+
+test('an over-ceiling first request is refused, pays nothing and leaves no key', async (t) => {
+  const storePath = tempZapStorePath(t, 'zaplie-zap-ceiling-first-');
+  withZapCeiling(t, '100');
+  let paymentCalls = 0;
+  const store = createZapIdempotencyStore({ storePath });
+  const sendZap = createSendZap(
+    createTestZapDependencies(
+      store,
+      async () => {
+        paymentCalls += 1;
+        return { payment_hash: 'payment-1', checking_id: 'payment-1' };
+      },
+      { balance: () => 1000 },
+    ),
+  );
+  await assert.rejects(
+    sendZap({ ...validZap, amount: 500 }),
+    (error) => error.status === 400 && error.message === 'Invalid zap request' && error.paymentOutcome === 'not_paid',
+  );
+  assert.equal(paymentCalls, 0);
+  const records = fs.existsSync(storePath) ? JSON.parse(fs.readFileSync(storePath, 'utf8')).records : {};
+  assert.equal(records[store.scopeDigest(validZap)], undefined);
+});
+
+test('a sender no longer in the directory still gets a stored success replayed', async (t) => {
+  const storePath = tempZapStorePath(t, 'zaplie-zap-sender-gone-');
+  withZapCeiling(t, undefined);
+  let paymentCalls = 0;
+  let senderPresent = true;
+  const sendZap = createSendZap({
+    ...createTestZapDependencies(createZapIdempotencyStore({ storePath }), async () => {
+      paymentCalls += 1;
+      return { payment_hash: 'payment-1', checking_id: 'payment-1' };
+    }),
+    findCallerForZap: async () => {
+      if (!senderPresent) throw new Error('caller is not in the directory');
+      return SENDER;
+    },
+  });
+  const first = await sendZap(validZap);
+  senderPresent = false;
+  assert.deepEqual(await sendZap(validZap), first);
+  assert.equal(paymentCalls, 1);
+  // A new key from the same caller is still refused as not paid.
+  await assert.rejects(
+    sendZap({ ...validZap, idempotencyKey: 'zap-request-00000002' }),
+    (error) => error.paymentOutcome === 'not_paid',
+  );
+  assert.equal(paymentCalls, 1);
+});
+
 test('independent gateway instances cannot pay the same key twice', async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-zap-race-'));
   const storePath = path.join(tempDir, 'zaps.json');

@@ -72,8 +72,19 @@ export interface ZapReceipt {
   uncertainRecipients?: string[];
   message: string;
   amount: number;
+  // NaN when the balance could not be read: the row is left out.
   remainingBalance: number;
   rewardName: string;
+  // Each confirmed payment with its own amount and message. A re-asked zap
+  // keeps what it first asked for, so one receipt can mix amounts. Absent, or
+  // all alike, the card is the same as with `amount` and `message` alone.
+  payments?: ZapReceiptPayment[];
+}
+
+export interface ZapReceiptPayment {
+  name: string;
+  amount: number;
+  message: string;
 }
 
 // One key/value row of the receipt: bold label on the left, value on the
@@ -121,15 +132,43 @@ export function buildZapReceiptCard(
     amount,
     remainingBalance,
     rewardName,
+    payments = [],
   } = receipt;
 
   const receiverLabel =
     recipients.length > 1
       ? t(locale, 'receiptReceivers')
       : t(locale, 'receiptReceiver');
-  const totalAmountSent = recipients.length * amount;
+  // Payments that differ in amount or message are listed one line each, and
+  // the total is their sum; otherwise the shared amount and message rows.
+  const mixed = payments.some(
+    payment => payment.amount !== amount || payment.message !== message,
+  );
+  const totalAmountSent = mixed
+    ? payments.reduce((sum, payment) => sum + payment.amount, 0)
+    : recipients.length * amount;
   const bulletList = (names: string[]): string =>
     names.map(name => `- ${name}`).join('\n');
+  const amountRows = mixed
+    ? [
+        {
+          type: 'TextBlock',
+          text: payments
+            .map(
+              payment =>
+                `- ${payment.name}: ${formatNumber(payment.amount, locale)} - ${payment.message}`,
+            )
+            .join('\n'),
+          wrap: true,
+        },
+      ]
+    : [
+        receiptRow(t(locale, 'receiptMessage'), message),
+        receiptRow(
+          t(locale, 'receiptAmount', { rewardName }),
+          formatNumber(amount, locale),
+        ),
+      ];
 
   return {
     type: 'AdaptiveCard',
@@ -169,12 +208,8 @@ export function buildZapReceiptCard(
             },
           ]
         : []),
-      receiptRow(t(locale, 'receiptMessage'), message),
-      receiptRow(
-        t(locale, 'receiptAmount', { rewardName }),
-        formatNumber(amount, locale),
-      ),
-      ...(recipients.length > 1
+      ...amountRows,
+      ...(recipients.length > 1 || mixed
         ? [
             receiptRow(
               t(locale, 'receiptTotal', { rewardName }),
@@ -182,10 +217,15 @@ export function buildZapReceiptCard(
             ),
           ]
         : []),
-      receiptRow(
-        t(locale, 'receiptRemaining', { rewardName }),
-        formatNumber(remainingBalance, locale),
-      ),
+      // An unreadable balance is left out rather than shown as NaN.
+      ...(Number.isFinite(remainingBalance)
+        ? [
+            receiptRow(
+              t(locale, 'receiptRemaining', { rewardName }),
+              formatNumber(remainingBalance, locale),
+            ),
+          ]
+        : []),
     ],
     $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
     version: '1.5',
@@ -230,6 +270,17 @@ export async function SendZap(
 
     if (!sender.allowanceWallet) {
       throw new Error('Cannot send a zap: sender Allowance wallet is missing');
+    }
+    // Refused before the portal is asked, as a plain error: nothing left this
+    // process, so the caller frees the slot (never an uncertain outcome).
+    if (
+      !Number.isSafeInteger(zapAmount) ||
+      zapAmount < 1 ||
+      zapAmount > MAX_ZAP_SATS
+    ) {
+      throw new Error(
+        `Cannot send a zap: the amount must be a whole number from 1 to ${MAX_ZAP_SATS}`,
+      );
     }
 
     // The portal pays from the sender's Allowance wallet to the receiver's

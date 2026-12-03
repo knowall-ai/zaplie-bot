@@ -148,6 +148,29 @@ test('an Allowance wallet set only if unset refuses to overwrite a newer link', 
   assert.equal(store.get(OID).allowance.walletId, 'nwc_b');
 });
 
+test('an unknown wallet-link option is refused before anything is written', (t) => {
+  const { store } = tempStore(t);
+  store.upsertProfile({ oid: OID });
+  store.setAllowanceWallet(OID, { walletId: 'nwc_b', nwc: NWC, source: 'operator' });
+  // A misspelt guard must never read as "replace".
+  assert.throws(
+    () => store.setAllowanceWallet(OID, { walletId: 'nwc_c', nwc: NWC, source: 'operator' }, { onlyIfUnSet: true }),
+    (error) => error.status === 400 && /unknown wallet-link option/.test(error.message),
+  );
+  assert.equal(store.get(OID).allowance.walletId, 'nwc_b');
+  assert.throws(
+    () => store.setAllowanceWallet(OID, { walletId: 'nwc_c', nwc: NWC, source: 'operator' }, { onlyIfUnset: 'yes' }),
+    (error) => error.status === 400,
+  );
+  assert.equal(store.get(OID).allowance.walletId, 'nwc_b');
+  assert.throws(
+    () => store.setAllowanceWallet(OID, { walletId: 'nwc_c', nwc: NWC, source: 'operator' }, { onlyIfUnset: true }),
+    (error) => error.status === 409,
+  );
+  store.setAllowanceWallet(OID, { walletId: 'nwc_c', nwc: NWC, source: 'operator' }, { onlyIfUnset: false });
+  assert.equal(store.get(OID).allowance.walletId, 'nwc_c');
+});
+
 test('the store can tell whether it is able to seal before anything is created', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-people-seal-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

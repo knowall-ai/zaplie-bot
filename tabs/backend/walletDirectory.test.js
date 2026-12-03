@@ -28,23 +28,16 @@ const resolveOk = async (address) => {
   return { address: parseLightningAddress(address, ENV).address };
 };
 
-const harness = (t, { env = ENV, request } = {}) => {
+const harness = (t, { env = ENV } = {}) => {
   const fake = createFakeNwc({ env });
   const store = tempStore(t);
-  const lnbitsCalls = [];
   const directory = createWalletDirectory({
     store,
     env,
     nwc: fake.factory,
     resolvePayRequest: resolveOk,
-    request:
-      request ||
-      (async (route) => {
-        lnbitsCalls.push(route);
-        throw new Error(`unexpected LNbits call ${route}`);
-      }),
   });
-  return { directory, fake, store, lnbitsCalls };
+  return { directory, fake, store };
 };
 
 test('an operator links a wallet by its NWC connection after it answers', async (t) => {
@@ -333,4 +326,37 @@ test('provisioning never overwrites an Allowance wallet linked while LNbits was 
   assert.equal(result.status, 'failed');
   assert.equal(result.message, 'an Allowance wallet was linked meanwhile; the new LNbits wallet is unused, delete it in LNbits');
   assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-b@bank.example');
+});
+
+test('provisioning never undoes a removal made while LNbits was working', async (t) => {
+  const { directory, fake, store } = harness(t);
+  fake.add(nwcUrlFor(1));
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async (person) => {
+      // An admin removes the person while the provisioner is busy.
+      store.remove(person.oid, { by: 'admin-oid' });
+      return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+    },
+  };
+  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.message, 'this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits');
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.get(OID), null);
+});
+
+test('provisioning a person who was already removed re-adds them', async (t) => {
+  const { directory, fake, store } = harness(t);
+  fake.add(nwcUrlFor(1));
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.remove(OID, { by: 'admin-oid' });
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async () => ({ nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' }),
+  };
+  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+  assert.equal(result.status, 'provisioned');
+  assert.equal(store.isRemoved(OID), false);
 });
