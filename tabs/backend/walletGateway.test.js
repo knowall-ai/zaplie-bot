@@ -447,7 +447,11 @@ test('duplicate idempotency keys pay once and replay after restart', async (t) =
 
   await assert.rejects(
     restartedSendZap({ ...validZap, amount: 21 }),
-    (error) => error.status === 409 && /another zap/.test(error.message),
+    (error) =>
+      error.status === 409 &&
+      error.code === 'IDEMPOTENCY_KEY_REUSED' &&
+      error.paymentOutcome === 'not_paid' &&
+      /already used for another zap/.test(error.message),
   );
   assert.equal(paymentCalls, 1);
 
@@ -515,7 +519,11 @@ test('a persisted pending key is blocked after a process restart', async (t) => 
 
   await assert.rejects(
     sendZap(validZap),
-    (error) => error.status === 409 && /in progress/.test(error.message),
+    (error) =>
+      error.status === 409 &&
+      /in progress/.test(error.message) &&
+      error.code === 'PAYMENT_IN_PROGRESS' &&
+      error.paymentOutcome === 'unknown',
   );
   assert.equal(paymentCalls, 0);
 });
@@ -588,9 +596,14 @@ test('failures after a payment attempt poison the key', async (t) => {
   await assert.rejects(sendZap(validZap), /timed out/);
   assert.equal(paymentCalls, 1);
 
+  // Asked again (the bot's re-ask): the same unknown answer, never a payment.
   await assert.rejects(
     sendZap(validZap),
-    (error) => error.status === 409 && /cannot be retried safely/.test(error.message),
+    (error) =>
+      error.status === 503 &&
+      error.code === 'OUTCOME_UNKNOWN' &&
+      error.paymentOutcome === 'unknown' &&
+      /contact support/.test(error.message),
   );
   assert.equal(paymentCalls, 1);
 });
@@ -967,4 +980,139 @@ test('a reward is paid from the Treasury only to a directory member, and recorde
     (error) => error.status === 400,
   );
   assert.equal(paidFrom.length, 1);
+});
+
+test('wallet history reads states one way: accepted is pending, settled_at alone is settled', () => {
+  const { nwcTransactionToPayment } = require('./walletGateway');
+  const hash = 'ab'.repeat(32);
+  const records = new Map();
+  assert.equal(nwcTransactionToPayment({ state: 'accepted', payment_hash: hash, amount: 1000 }, 'w', records).status, 'pending');
+  assert.equal(nwcTransactionToPayment({ settled_at: 1700000000, payment_hash: hash, amount: 1000 }, 'w', records).status, 'success');
+  assert.equal(nwcTransactionToPayment({ state: 'SETTLED', payment_hash: hash, amount: 1000 }, 'w', records).status, 'success');
+  assert.equal(nwcTransactionToPayment({ payment_hash: hash, amount: 1000 }, 'w', records).status, 'pending');
+});
+
+test('an invoice whose lookup answers settled_at without state reads as paid', async () => {
+  const { getInvoicePayment } = require('./walletGateway');
+  const { fake } = installLnbitsStub();
+  fake.wallets.get(nwcUrlFor(1)).lookup = async () => ({ settled_at: 1700000000, amount: 21000, description: 'top up' });
+  assert.deepEqual(await getInvoicePayment('wallet-1', 'ab'.repeat(32), OID_1), {
+    paid: true,
+    pending: false,
+    amount: 21000,
+    memo: 'top up',
+  });
+  fake.wallets.get(nwcUrlFor(1)).lookup = async () => ({ state: 'accepted', amount: 21000 });
+  const accepted = await getInvoicePayment('wallet-1', 'ab'.repeat(32), OID_1);
+  assert.deepEqual([accepted.paid, accepted.pending], [false, true]);
+});
+
+const withRewardCap = (value) => {
+  const saved = process.env.REWARDS_MAX_AMOUNT_SATS;
+  if (value === undefined) delete process.env.REWARDS_MAX_AMOUNT_SATS;
+  else process.env.REWARDS_MAX_AMOUNT_SATS = value;
+  return () => {
+    if (saved === undefined) delete process.env.REWARDS_MAX_AMOUNT_SATS;
+    else process.env.REWARDS_MAX_AMOUNT_SATS = saved;
+  };
+};
+
+test('a reward above REWARDS_MAX_AMOUNT_SATS is refused before the key is reserved', async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-reward-cap-'));
+  const storePath = path.join(tempDir, 'zaps.json');
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  t.after(withRewardCap('100'));
+  let invoices = 0;
+  const payReward = createPayReward({
+    findRecipient: async () => RECIPIENT,
+    treasuryWallet: () => ({ payInvoice: async () => ({ paymentHash: 'ee'.repeat(32) }) }),
+    createInvoiceForReward: async () => {
+      invoices += 1;
+      return { paymentRequest: 'lnbc1reward' };
+    },
+    recordReward: () => {},
+    idempotencyStore: createZapIdempotencyStore({ storePath }),
+  });
+  const reward = { recipientOid: RECIPIENT.oid, amountSats: 101, memo: 'GitHub: PR merged', idempotencyKey: 'reward-cap-000000001' };
+  await assert.rejects(payReward(reward), (error) => error.status === 400 && error.paymentOutcome === 'not_paid');
+  assert.equal(invoices, 0);
+  assert.equal(fs.existsSync(storePath), false, 'no idempotency record was written');
+
+  assert.equal((await payReward({ ...reward, amountSats: 100 })).payment_hash, 'ee'.repeat(32));
+  assert.equal(invoices, 1);
+});
+
+test('a malformed REWARDS_MAX_AMOUNT_SATS refuses rewards as a 503, not paid', async (t) => {
+  t.after(withRewardCap('ten'));
+  let invoices = 0;
+  const payReward = createPayReward({
+    findRecipient: async () => RECIPIENT,
+    treasuryWallet: () => ({ payInvoice: async () => ({ paymentHash: 'ee'.repeat(32) }) }),
+    createInvoiceForReward: async () => {
+      invoices += 1;
+      return { paymentRequest: 'lnbc1reward' };
+    },
+    recordReward: () => {},
+    idempotencyStore: createZapIdempotencyStore({ storePath: path.join(os.tmpdir(), `zaplie-reward-badcap-${process.pid}.json`) }),
+  });
+  await assert.rejects(
+    payReward({ recipientOid: RECIPIENT.oid, amountSats: 5, memo: 'x', idempotencyKey: 'reward-badcap-00001' }),
+    (error) => error.status === 503 && error.paymentOutcome === 'not_paid',
+  );
+  assert.equal(invoices, 0);
+});
+
+test('a directory-invoice payment that ends unknown keeps the whole invoice and no truncated id', async (t) => {
+  const { NwcPaymentUnknown } = require('./nwcWallet');
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-zap-fullinvoice-'));
+  const storePath = path.join(tempDir, 'zaps.json');
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const invoice = `lnbc200n1p${'q'.repeat(400)}`;
+  const sendZap = createSendZap({
+    ...createTestZapDependencies(createZapIdempotencyStore({ storePath })),
+    createInvoiceForZap: async () => ({ paymentRequest: invoice, via: 'lightning-address' }),
+    walletForZap: () => ({
+      getBalanceSats: async () => 100,
+      payInvoice: async () => {
+        throw new NwcPaymentUnknown('The wallet did not confirm the payment');
+      },
+    }),
+  });
+  await assert.rejects(sendZap(validZap), (error) => error.status === 503 && error.paymentOutcome === 'unknown');
+  const record = Object.values(JSON.parse(fs.readFileSync(storePath, 'utf8')).records)[0];
+  assert.equal(record.payment.paymentRequest, invoice);
+  assert.equal(record.payment.invoiceId, undefined);
+});
+
+test('the sender\'s cached balance is dropped once a zap was attempted', async (t) => {
+  const { fake } = installLnbitsStub();
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-zap-cache-'));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const wallet = fake.wallets.get(nwcUrlFor(1));
+  wallet.balanceMsat = 100_000;
+  wallet.pay = async (_params, self) => {
+    self.balanceMsat -= 20_000;
+    return { preimage: 'ab'.repeat(32), fees_paid: 0 };
+  };
+  assert.equal((await listUserWallets(OID_1))[0].balance_msat, 100_000);
+  const sendZap = createSendZap({
+    findRecipientForZap: async () => ({ oid: OID_2, displayName: 'Bea' }),
+    createInvoiceForZap: async () => ({ paymentRequest: 'lnbc200n1pcache' }),
+    // The record cannot be written: the cache must still be dropped.
+    recordZap: () => {
+      throw new Error('disk full');
+    },
+    idempotencyStore: createZapIdempotencyStore({ storePath: path.join(tempDir, 'zaps.json') }),
+  });
+  await assert.rejects(sendZap({ ...validZap, recipientUserId: OID_2, aadObjectId: OID_1, idempotencyKey: 'zap-cache-000000001' }));
+  assert.equal((await listUserWallets(OID_1))[0].balance_msat, 80_000);
+});
+
+test('the allowance sync is told who was removed, without marking the list complete', async () => {
+  installLnbitsStub();
+  peopleStore().remove(OID_2, { by: 'admin' });
+  const listed = await listDirectoryUsers();
+  assert.deepEqual(listed.users.map((user) => user.external_id), [OID_1]);
+  assert.deepEqual(listed.removed, [OID_2]);
+  assert.equal(listed.complete, false);
 });

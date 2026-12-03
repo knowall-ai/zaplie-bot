@@ -8,11 +8,12 @@ const { rewardsStoreInkey } = require('./lnbitsConfig');
 // lnbitsClient only for the optional rewards store (nostrmarket is LNbits).
 const { lnbitsRequest, maskKeys, redactSensitive } = require('./lnbitsClient');
 const { WalletGatewayError } = require('./walletErrors');
-const { positiveIntFromEnv } = require('./rewardAmounts');
+const { maxRewardSats, positiveIntFromEnv } = require('./rewardAmounts');
 const { createZapIdempotencyStore } = require('./zapIdempotencyStore');
 const { walletDirectory } = require('./walletDirectory');
 const { normalizeOid } = require('./peopleStore');
-const { NwcPaymentRefused, NwcPaymentUnknown } = require('./nwcWallet');
+const { NwcPaymentRefused, NwcPaymentUnknown, transactionState } = require('./nwcWallet');
+const { ZapIdempotencyError } = require('./zapIdempotencyStore');
 const { toPayment, zapRecords } = require('./zapRecordStore');
 
 const BALANCE_CACHE_MS = 30 * 1000;
@@ -265,7 +266,9 @@ const nwcTransactionToPayment = (tx, walletId, records) => {
   return {
     checking_id: tx.payment_hash,
     payment_hash: tx.payment_hash,
-    status: tx.state === 'pending' ? 'pending' : 'success',
+    // Only a settled transaction is a success; pending, accepted or a state
+    // the wallet does not report stays pending.
+    status: transactionState(tx) === 'settled' ? 'success' : 'pending',
     amount: (tx.type === 'outgoing' ? -1 : 1) * Math.abs(Number(tx.amount) || 0),
     fee: Number(tx.fees_paid) || 0,
     memo: record?.memo || tx.description || '',
@@ -283,7 +286,7 @@ const listWalletPayments = async (walletId, limit = 100) => {
   const records = zapRecords().byPaymentHash();
   return sanitizePaymentPage(
     transactions
-      .filter((tx) => tx && tx.state !== 'failed')
+      .filter((tx) => tx && transactionState(tx) !== 'failed')
       .map((tx) => nwcTransactionToPayment(tx, walletId, records)),
     `wallet ${walletId}`,
   );
@@ -292,9 +295,10 @@ const listWalletPayments = async (walletId, limit = 100) => {
 const getInvoicePayment = async (walletId, invoiceId, aadObjectId) => {
   const person = requireOwnedWallet(walletId, aadObjectId);
   const tx = await allowanceOf(person).lookupInvoice({ payment_hash: invoiceId });
+  const state = transactionState(tx);
   return {
-    paid: tx?.state === 'settled',
-    pending: tx?.state === 'pending',
+    paid: state === 'settled',
+    pending: state === 'pending',
     amount: Number(tx?.amount) || 0,
     memo: tx?.description || '',
   };
@@ -310,22 +314,25 @@ const getWalletPayLinks = async (walletId, aadObjectId) => {
 
 /**
  * The allowance sync's view of the directory, in the shape it has always
- * read: `{ users, total, complete }`, one entry per person keyed by Entra id.
- * The local directory only ever grows (people register on first sign-in and
- * are never removed), so it is complete only once marked so: a missing or
- * part-filled people.json is "unknown", not "everyone else has left", and the
- * sync cannot read every other schedule as a leaver's. An
- * unreadable file makes listPeople throw, which refuses the sync outright.
+ * read: `{ users, total, complete, removed }`, one entry per person keyed by
+ * Entra id. People register on first sign-in, so absence from the directory
+ * proves nothing until an admin marks the list complete (Settings, People): a
+ * missing or part-filled people.json is "unknown", not "everyone else has
+ * left", and the sync cannot read every other schedule as a leaver's.
+ * `removed` lists the people an admin removed: each of those is a proven
+ * leaver whether or not the list is complete. An unreadable file makes
+ * listPeople throw, which refuses the sync outright.
  */
 const listDirectoryUsers = async () => {
   const directory = walletDirectory().store();
   const complete = directory.isComplete ? directory.isComplete() : true;
+  const removed = directory.removedOids ? directory.removedOids() : [];
   const users = listPeople().map((person) => ({
     id: person.oid,
     external_id: person.oid,
     extra: { display_name: person.displayName || person.oid },
   }));
-  return { users, total: users.length, complete };
+  return { users, total: users.length, complete, removed };
 };
 
 /**
@@ -374,34 +381,46 @@ const OUTCOME_UNKNOWN_MESSAGE =
  * carries `paymentOutcome`: 'not_paid' (safe to retry, the key is released)
  * or 'unknown' (the payment may have left; never retry blind).
  */
+// A re-ask with the same key and the same request replays the stored outcome
+// (decision of 3 Dec 2026: the bot asks again rather than give up). The same
+// key for a different request is refused with a code the bot recognises.
+const keyReused = () =>
+  Object.assign(new WalletGatewayError('Idempotency key was already used for another zap', 409), {
+    code: 'IDEMPOTENCY_KEY_REUSED',
+    paymentOutcome: 'not_paid',
+  });
+
 const createIdempotentPayer = (idempotencyStore) => {
   const inFlight = new Map();
 
-  return async ({ scope, requestHash, prepare }) => {
+  return async ({ scope, requestHash, prepare, onAttempted = () => {} }) => {
     const active = inFlight.get(scope);
     if (active) {
-      if (active.requestHash !== requestHash) {
-        throw Object.assign(
-          new WalletGatewayError('Idempotency key was already used for another payment', 409),
-          { paymentOutcome: 'not_paid' },
-        );
-      }
+      if (active.requestHash !== requestHash) throw keyReused();
       return active.promise;
     }
 
     const operation = (async () => {
-      const idempotency = await idempotencyStore.begin({ scope, requestHash });
+      let idempotency;
+      try {
+        idempotency = await idempotencyStore.begin({ scope, requestHash });
+      } catch (error) {
+        if (error instanceof ZapIdempotencyError && error.code === 'IDEMPOTENCY_KEY_REUSED') throw keyReused();
+        throw error;
+      }
       if (idempotency.state === 'replay') return idempotency.result;
       if (idempotency.state === 'pending') {
-        throw new WalletGatewayError('Payment is already in progress', 409);
-      }
-      if (idempotency.state === 'failed') {
-        throw Object.assign(new WalletGatewayError('Idempotency key cannot be retried safely', 409), {
+        // Another process holds the key mid-payment: it may still pay.
+        throw Object.assign(new WalletGatewayError('Payment is already in progress', 409), {
+          code: 'PAYMENT_IN_PROGRESS',
           paymentOutcome: 'unknown',
         });
       }
-      if (idempotency.state === 'outcome_unknown') {
+      if (idempotency.state === 'failed' || idempotency.state === 'outcome_unknown') {
+        // A payment was attempted and never confirmed either way: the same
+        // answer as the first time, never a second payment.
         throw Object.assign(new WalletGatewayError(OUTCOME_UNKNOWN_MESSAGE, 503, { expose: true }), {
+          code: 'OUTCOME_UNKNOWN',
           paymentOutcome: 'unknown',
         });
       }
@@ -411,15 +430,22 @@ const createIdempotentPayer = (idempotencyStore) => {
       try {
         const { invoice, payFrom, record } = await prepare();
         // Recorded before the payment so a payment that dies mid-way still
-        // leaves its invoice behind to reconcile.
+        // leaves its invoice behind to reconcile: the whole invoice, which a
+        // lookup by invoice needs, and the wallet's own id only when it gave one.
         await idempotencyStore.attachPayment({
           scope,
           requestHash,
-          invoiceId: invoice.invoiceId || invoice.paymentRequest.slice(0, 256),
+          ...(invoice.invoiceId ? { invoiceId: invoice.invoiceId } : {}),
           paymentRequest: invoice.paymentRequest,
         });
         paymentAttempted = true;
-        const paid = await payFrom.payInvoice(invoice.paymentRequest);
+        let paid;
+        try {
+          paid = await payFrom.payInvoice(invoice.paymentRequest);
+        } finally {
+          // Paid, refused or unknown, the balance read before may be stale.
+          onAttempted();
+        }
         const result = { payment_hash: paid.paymentHash, checking_id: paid.paymentHash };
         try {
           try {
@@ -523,6 +549,10 @@ const createSendZap = ({
     return pay({
       scope: idempotencyStore.scopeDigest({ aadObjectId, idempotencyKey }),
       requestHash: idempotencyStore.requestDigest({ recipientUserId: recipientOid, amount, memo }),
+      // The next balance read asks the wallet, not a cache from before the zap.
+      onAttempted: () => {
+        if (sender.allowance?.walletId) balanceCache.delete(sender.allowance.walletId);
+      },
       prepare: async () => {
         const senderWallet = walletForZap(sender);
         if (!senderWallet) {
@@ -578,6 +608,22 @@ const createPayReward = ({
 
   return async ({ recipientOid: oidInput, recipientLabel, amountSats, memo, reward = {}, idempotencyKey }) => {
     const recipientOid = normalizeOid(oidInput);
+    let maxAmount;
+    try {
+      // The bot enforces the same ceiling (src/services/rewardsService.ts,
+      // default 10000); a malformed value fails closed.
+      maxAmount = maxRewardSats();
+    } catch (error) {
+      throw Object.assign(new WalletGatewayError(error.message, 503), { paymentOutcome: 'not_paid' });
+    }
+    if (Number.isSafeInteger(amountSats) && amountSats > maxAmount) {
+      throw Object.assign(
+        new WalletGatewayError(`A reward cannot be more than ${maxAmount} sats (REWARDS_MAX_AMOUNT_SATS)`, 400, {
+          expose: true,
+        }),
+        { paymentOutcome: 'not_paid' },
+      );
+    }
     if (
       !recipientOid ||
       !Number.isSafeInteger(amountSats) ||
@@ -684,6 +730,11 @@ const resetCachesForTests = () => {
   balanceCache.clear();
 };
 
+/** Drops one wallet's cached balance (a removed person's, say). */
+const forgetBalance = (walletId) => {
+  balanceCache.delete(walletId);
+};
+
 module.exports = {
   ALLOWANCE_WALLET_NAME,
   WalletGatewayError,
@@ -694,6 +745,7 @@ module.exports = {
   createPayReward,
   createSendZap,
   ensureCaller,
+  forgetBalance,
   getAllPayments,
   getInvoicePayment,
   getNostrRewards,
