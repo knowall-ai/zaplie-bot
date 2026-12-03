@@ -11,9 +11,22 @@ export const tabBackendAuthHeader = (): string => {
   return token;
 };
 
+// In production every request carries TAB_BACKEND_TOKEN, which can make the
+// portal pay: it only ever goes over https.
+const isHttps = (value: string): boolean => {
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
 export const tabBackendApiUrl = (): string => {
   const url = process.env.WEBSITE_API_URL;
   if (url) {
+    if (process.env.NODE_ENV === 'production' && !isHttps(url)) {
+      throw new Error('WEBSITE_API_URL must use https in production.');
+    }
     return url.replace(/\/$/, '');
   }
   if (process.env.NODE_ENV === 'production') {

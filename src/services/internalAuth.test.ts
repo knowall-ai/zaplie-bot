@@ -62,3 +62,36 @@ describe('tabBackendAuthHeader', () => {
     expect(tabBackendApiUrl()).toBe('https://portal.example.test/api');
   });
 });
+
+describe('tabBackendApiUrl in production', () => {
+  const saved = {
+    url: process.env.WEBSITE_API_URL,
+    nodeEnv: process.env.NODE_ENV,
+  };
+  afterAll(() => {
+    if (saved.url === undefined) delete process.env.WEBSITE_API_URL;
+    else process.env.WEBSITE_API_URL = saved.url;
+    if (saved.nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = saved.nodeEnv;
+  });
+
+  test('production refuses a URL that is not https', () => {
+    process.env.NODE_ENV = 'production';
+    for (const url of [
+      'http://portal.example/api',
+      'not a url',
+      'ftp://portal.example',
+    ]) {
+      process.env.WEBSITE_API_URL = url;
+      expect(tabBackendApiUrl).toThrow(/WEBSITE_API_URL must use https/);
+    }
+    process.env.WEBSITE_API_URL = 'https://portal.example/api/';
+    expect(tabBackendApiUrl()).toBe('https://portal.example/api');
+  });
+
+  test('outside production a local http URL still works', () => {
+    process.env.NODE_ENV = 'development';
+    process.env.WEBSITE_API_URL = 'http://localhost:3978/api';
+    expect(tabBackendApiUrl()).toBe('http://localhost:3978/api');
+  });
+});
