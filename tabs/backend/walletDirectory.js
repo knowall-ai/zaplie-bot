@@ -191,8 +191,14 @@ const createWalletDirectory = ({
         results.push({ oid, displayName, status: 'already-linked', lightningAddress: current.allowance.lightningAddress });
         continue;
       }
+      // Someone already removed when the batch started is an admin re-adding
+      // them; a removal made while LNbits was working must stand.
+      const removedBefore = Boolean(store().isRemoved?.(oid));
       try {
         const made = await provisioner.provisionAllowance({ oid, displayName }, { budgetSats, refreshSeconds });
+        if (!removedBefore && store().isRemoved?.(oid)) {
+          throw fail('this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
+        }
         let linked;
         try {
           linked = await linkAllowanceWallet({
