@@ -54,8 +54,8 @@ const withSecret = (pairingUrl, secret) => {
   if (!match) throw new WalletGatewayError('LNbits did not return an NWC pairing URL', 502);
   const params = new URLSearchParams(match[2]);
   params.set('secret', secret);
-  // Relay URLs stay readable; URLSearchParams would percent-encode them,
-  // which every NWC client accepts as well.
+  // URLSearchParams percent-encodes the relay URLs; parseNwcUrl (and every
+  // NWC client) decodes them again.
   return `${match[1]}${params.toString()}`;
 };
 
@@ -88,9 +88,19 @@ const createLnbitsProvisioner = ({ token, request = lnbitsRequest, env = process
   const provisionAllowance = async (person, { budgetSats, refreshSeconds }) => {
     const name = allowanceWalletName(person);
     const existing = await lnbits('/api/v1/wallets', { bearer }, 'Listing zaplie.service wallets');
-    if (Array.isArray(existing) && existing.some((wallet) => wallet?.name === name && wallet.deleted !== true)) {
+    // Fail closed: without the list a rerun cannot tell it would duplicate.
+    if (!Array.isArray(existing)) {
+      throw new WalletGatewayError('Listing zaplie.service wallets: LNbits sent an unexpected answer', 502, { expose: true });
+    }
+    // Matched by the stable part, ` (zaplie-<oid prefix>)`: the display name
+    // in front of it may have changed since the earlier run.
+    const suffix = ` (${allowanceUsername(person.oid)})`;
+    const earlier = existing.find(
+      (wallet) => typeof wallet?.name === 'string' && wallet.name.endsWith(suffix) && wallet.deleted !== true,
+    );
+    if (earlier) {
       throw new WalletGatewayError(
-        `LNbits already has a wallet named "${name}" that is not linked: link it by hand, or delete it and retry`,
+        `LNbits already has a wallet named "${earlier.name}" that is not linked: link it by hand, or delete it and retry`,
         409,
         { expose: true },
       );

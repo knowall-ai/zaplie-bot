@@ -105,13 +105,25 @@ const assertPublicHost = async (domain, env, lookupImpl) => {
 
 const fetchJson = async (url, fetchImpl) => {
   let response;
+  let text;
   try {
     response = await fetchImpl(url, {
       headers: { accept: 'application/json' },
       redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-  } catch (_error) {
+    if (response.ok) {
+      // The cap is in bytes: refused from the declared length before the
+      // body is read, and measured again once it is.
+      const declared = Number(response.headers?.get?.('content-length'));
+      if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+        throw new LnurlPayError('The Lightning address sent an oversized response.');
+      }
+      // Read inside the handler: a body that stalls or breaks is a 502 too.
+      text = await response.text();
+    }
+  } catch (error) {
+    if (error instanceof LnurlPayError) throw error;
     throw new LnurlPayError('The Lightning address could not be reached.');
   }
   if (!response.ok) {
@@ -120,8 +132,7 @@ const fetchJson = async (url, fetchImpl) => {
       response.status === 404 ? 404 : 502,
     );
   }
-  const text = await response.text();
-  if (text.length > MAX_BODY_BYTES) {
+  if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_BODY_BYTES) {
     throw new LnurlPayError('The Lightning address sent an oversized response.');
   }
   let body;
@@ -203,6 +214,9 @@ const bolt11AmountMsat = (invoice) => {
  * is for anything other than what was asked.
  */
 const requestInvoice = async (value, amountSats, comment, { env = process.env, fetchImpl = fetch, lookupImpl = dns.lookup } = {}) => {
+  if (!Number.isSafeInteger(amountSats) || amountSats <= 0) {
+    throw new LnurlPayError('The amount must be a whole number of sats above zero.', 400);
+  }
   const params = await fetchPayRequest(value, { env, fetchImpl, lookupImpl });
   const amountMsat = amountSats * 1000;
   if (!Number.isSafeInteger(amountMsat) || amountMsat < params.minSendable || amountMsat > params.maxSendable) {
