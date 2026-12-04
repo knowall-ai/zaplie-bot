@@ -484,6 +484,9 @@ describe('reads', () => {
   });
 
   test('listZaps passes the window and drops malformed records', async () => {
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
     fetchMock.mockResolvedValueOnce(
       json({
         zaps: [
@@ -507,6 +510,12 @@ describe('reads', () => {
       `${API}/directory/internal/zaps?since=1700000000`,
     );
     expect(zaps).toHaveLength(1);
+    // One good and one malformed row: the drop is logged once, with its count.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      'listZaps: dropped 1 unreadable zap record(s).',
+    );
+    warn.mockRestore();
   });
 
   test('history rows with a bad kind, id or memo are dropped; the rest loads', async () => {
