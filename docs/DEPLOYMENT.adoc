@@ -300,11 +300,18 @@ GitHub webhook. `paid`
 and `pending` entries hold the response a repeat replays and are pruned after
 90 days. Two states never expire and always need a person:
 
-* `uncertain`: the payment call to LNbits failed or returned no payment hash,
+* `uncertain`: the portal did not confirm the reward payment either way,
   so the reward may have been paid. Every redelivery gets a `409`. Search the
   treasury wallet's outgoing payments in LNbits around the entry's `at` time
   (milliseconds since the epoch) for the recipient and amount. If it settled,
-  the entry can stay as it is, since the reward is paid. If it did not, stop
+  the entry can stay as it is, since the reward is paid. If it did not, note
+  first that the portal holds its own key for this reward in
+  `lnbits-zap-idempotency.json` (under the portal's `ZAPLIE_DATA_DIR`): one
+  entry under `records`, keyed by a digest, whose `payment.paymentRequest`
+  is the invoice (find it by amount and memo) and whose `createdAt` is the
+  time. While its `state` is `pending`, `failed` or `outcome_unknown` the
+  portal refuses a redelivery. Once non-settlement is established, stop the
+  portal, remove that one entry and start the portal again. Then stop
   the bot, delete that one entry from `records`, delete the reservation with
   the same digest from `bot-reward-budget.json` (under the period that holds
   it), start the bot, and redeliver the delivery from GitHub (*Settings →
