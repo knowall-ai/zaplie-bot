@@ -119,7 +119,9 @@ id alone.
 The members of the Zaplie Admins group, read from Microsoft Graph with the
 signed-in admin's own delegated token:
 
-* Reading needs *GroupMember.Read.All*.
+* Reading needs *GroupMember.Read.All*. Names appear when
+  *User.ReadBasic.All* is granted too; without it a member is shown by
+  object id.
 * Adding and removing appear only if the tenant granted the optional
   *GroupMember.ReadWrite.All* (plus *User.ReadBasic.All* to find the person)
   and Graph lets this admin manage the group.
