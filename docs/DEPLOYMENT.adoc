@@ -480,6 +480,10 @@ Edit the file only with every bot process stopped, keep the JSON valid, and
 keep a copy of the file you started from. The bot refuses to start on a store
 it cannot validate rather than guessing.
 
+Reconcile every `processing` and `uncertain` record first when a period's
+total in `bot-reward-budget.json` has to be corrected by hand
+(<<The reward budget ledger>>): one that is still open counts there in full.
+
 ==== The reward budget ledger
 
 `bot-reward-budget.json` holds, per budget period (`week:2026-W44` or
@@ -500,9 +504,20 @@ period's total lacks every reward paid since the backup, and the cap admits
 those sats again. Only the current period decides what is admitted. With the
 bot stopped, and before it accepts submissions, make that period's
 reservations add up to at least what the Treasury wallet has paid in rewards
-since the period began (in the budget's time zone): add one reservation, under
+since the period began (in the budget's time zone), plus the amount of every
+reward of the period that is still open: add one reservation, under
 any unused key of 64 lowercase hexadecimal characters, for the sats that are
-missing. If the paid total cannot be established, make that reservation the
+missing. A reward is still open while `bot-reward-ledger.json` (the copy kept
+from before the restore, when that file went backward too) holds it as
+`processing` or `uncertain`, with an `at` in the period, and
+<<Reconciling the reward ledger>> has neither found its payment settled nor
+established that nothing settled. The wallet's paid total leaves it out, and
+the portal, not the bot, makes the payment: it can still settle after the
+total is read, with the bot stopped. Its record holds no amount: take the
+reservation under the same key in the budget file kept from before the
+restore, or the amount its reconciliation searches the wallet for. If an
+amount is not known, the reward ledger of the period is gone, or the paid
+total cannot be established, make that reservation the
 whole cap: every reward is then refused (`402`, nothing paid) until the next
 period. A total that is too high only refuses rewards; one that is too low
 overspends the cap.
