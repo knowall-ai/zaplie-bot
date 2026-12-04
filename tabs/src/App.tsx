@@ -66,8 +66,12 @@ function RouteBoundary({ children }: { children: ReactElement }) {
 }
 
 function App({ pca }: AppProps) {
+  // App renders inside the router (index.tsx), so the outer boundary, which
+  // catches errors above the routes (providers, layout), also clears when
+  // the address changes: its Sign in and Back to Feed links are router links.
+  const location = useLocation();
   return (
-    <ErrorBoundary>
+    <ErrorBoundary resetKey={location.pathname}>
       <MsalProvider instance={pca}>
         <RewardNameProvider>
           <TitleUpdater />

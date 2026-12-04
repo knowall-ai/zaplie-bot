@@ -1,6 +1,6 @@
 import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import ErrorBoundary from './ErrorBoundary';
 import { ErrorState, NotFound } from './StatusPage';
 import { ApiError } from '../utils/appErrors';
@@ -145,6 +145,44 @@ describe('ErrorBoundary', () => {
       </MemoryRouter>,
     );
     expect(container.textContent).toContain('Feed page');
+  });
+
+  test('an error above the routes clears when its page link changes the address', async () => {
+    // As App: the outer boundary is reset by the pathname, and the part
+    // that breaks (a provider or the layout) sits above the routes.
+    const Layout = () => {
+      const location = useLocation();
+      if (location.pathname === '/a') throw new Error('layout broke');
+      return <p>Feed page</p>;
+    };
+    const Outer = () => {
+      const location = useLocation();
+      return (
+        <ErrorBoundary resetKey={location.pathname}>
+          <Layout />
+        </ErrorBoundary>
+      );
+    };
+    await render(
+      <MemoryRouter initialEntries={['/a']}>
+        <Outer />
+      </MemoryRouter>,
+    );
+    expect(container.querySelector('h1')?.textContent).toBe(
+      'Something went wrong',
+    );
+
+    const back = Array.from(container.querySelectorAll('a')).find(
+      link => link.textContent === 'Back to Feed',
+    )!;
+    await act(async () => {
+      back.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }),
+      );
+    });
+
+    expect(container.textContent).toContain('Feed page');
+    expect(container.textContent).not.toContain('Something went wrong');
   });
 });
 
