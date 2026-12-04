@@ -28,6 +28,14 @@ const {
   createProvisioner: defaultCreateProvisioner,
 } = require('./walletProvisioner');
 const { zapRecords: defaultZapRecords } = require('./zapRecordStore');
+const { allowedAddressDomains } = require('./lnurlPay');
+
+// Public domain names only (for the Wallet page's hint). With '*' any public
+// domain is accepted, so no list is given (empty means any).
+const receiveDomains = () => {
+  const allowed = allowedAddressDomains();
+  return allowed.has('*') ? [] : [...allowed];
+};
 
 const RECEIVE_BODY_KEYS = new Set(['lightningAddress']);
 const LINK_BODY_KEYS = new Set(['nwcUrl', 'lightningAddress', 'displayName']);
@@ -109,7 +117,7 @@ const createDirectoryRouter = ({
         // A balance read failing must not hide the registration form.
         console.warn('Directory balances unavailable:', error.message);
       }
-      res.json({ ...toPublicPerson(person), ...balances });
+      res.json({ ...toPublicPerson(person), ...balances, receiveDomains: receiveDomains() });
     }),
   );
 

@@ -3,24 +3,24 @@ import { createRoot, Root } from 'react-dom/client';
 import {
   getAllPayments,
   getWalletTransactionsSince,
-} from '../services/lnbits/payments';
-import { getUsers } from '../services/lnbits/users';
-import { getUserWallets } from '../services/lnbits/wallets';
+} from '../services/wallet/payments';
+import { getUsers } from '../services/wallet/users';
+import { getUserWallets } from '../services/wallet/wallets';
 import { PAYMENT_PAGE_SIZE } from '../utils/walletUtilities';
 import FeedList from './FeedList';
 
 // The service layer is mocked, not walletUtilities, so the real pairing rule
 // decides what the feed shows.
-jest.mock('../services/lnbits/payments', () => ({
+jest.mock('../services/wallet/payments', () => ({
   getAllPayments: jest.fn(),
   getWalletTransactionsSince: jest.fn(),
 }));
 
-jest.mock('../services/lnbits/users', () => ({
+jest.mock('../services/wallet/users', () => ({
   getUsers: jest.fn(),
 }));
 
-jest.mock('../services/lnbits/wallets', () => ({
+jest.mock('../services/wallet/wallets', () => ({
   getUserWallets: jest.fn(),
 }));
 
@@ -156,6 +156,34 @@ describe('FeedList', () => {
       1,
     );
     expect(container.textContent).toContain('20,000');
+  });
+
+  test('a single-leg zap record is one row; a self-zap record is none', async () => {
+    // The shape the portal's zap records take (zapRecordStore toPayment): the
+    // outgoing Allowance leg only, the recipient named by Entra id in extra.
+    const singleLeg = (
+      checkingId: string,
+      toUser: string,
+      memo: string,
+    ): Transaction => ({
+      ...payment(checkingId, 'alex-a', -7_000_000, memo),
+      extra: { tag: 'zap', to: { user: toUser } },
+    });
+    (getAllPayments as jest.Mock).mockResolvedValue([
+      singleLeg('record-to-sam', sam.id, 'Single leg'),
+      singleLeg('record-to-self', alex.id, 'To myself'),
+    ]);
+
+    await mount();
+    await eventually(() => {
+      expect(container.textContent).toContain('Single leg');
+    });
+
+    expect(container.querySelectorAll('[data-testid="feed-row"]')).toHaveLength(
+      1,
+    );
+    expect(container.textContent).toContain('Sam Chen');
+    expect(container.textContent).not.toContain('To myself');
   });
 
   test('reads the team feed through fetchZapActivity', async () => {

@@ -93,8 +93,9 @@ deployable components in one repository:
   `functions/services/lnbitsService.ts` is legacy (#438).
 - **Tabs app**: routes `/feed`, `/users`, `/rewards`, `/wallet`, `/settings`
   (MSAL-guarded via `RequireAuth`, which also adds the signed-in person to
-  Zaplie's people directory through `POST /api/lnbits/users/me` on
-  first use outside Teams), plus `/login`, `/auth-start`, `/auth-end`. A
+  the directory through `POST /api/wallet/users/me` on first use outside
+  Teams; the Wallet page registers where they receive, and Settings lets a
+  Zaplie.Admin link Allowance wallets), plus `/login`, `/auth-start`, `/auth-end`. A
   second build of the same source serves `https://getzapl.ie/portal/`
   (`PUBLIC_URL=/portal`).
   `tabs/backend/server.js` is a tiny Express API that persists the renamable

@@ -39,7 +39,7 @@ describe('lnbits gateway', () => {
 
     await expect(apiRequest('/wallets')).resolves.toEqual([{ id: 'wallet-1' }]);
 
-    expect(mockFetch).toHaveBeenCalledWith('/api/lnbits/wallets', {
+    expect(mockFetch).toHaveBeenCalledWith('/api/wallet/wallets', {
       signal: expect.any(AbortSignal),
       headers: { Authorization: 'Bearer entra-id-token' },
     });
@@ -111,5 +111,56 @@ describe('lnbits gateway', () => {
     await expect(apiRequest('/wallets')).rejects.toThrow(
       'Request failed with status 500',
     );
+  });
+});
+
+describe('the request timeout covers the body', () => {
+  let mockFetch: jest.MockedFunction<typeof fetch>;
+
+  beforeEach(() => {
+    mockFetch = installFetchMock();
+    mockMsal.getActiveAccount.mockReturnValue({ localAccountId: 'aad-1' });
+    mockMsal.acquireTokenSilent.mockResolvedValue({
+      idToken: 'entra-id-token',
+    });
+  });
+
+  test('a response whose body never arrives rejects with the timeout error', async () => {
+    jest.useFakeTimers();
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      // The headers came back; the body stalls past the deadline.
+      json: () =>
+        new Promise(() => {
+          jest.advanceTimersByTime(30_000);
+        }),
+    } as unknown as Response);
+    try {
+      await expect(apiRequest('/wallets')).rejects.toThrow(
+        'Request timed out after 30000ms',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('an error response whose body never arrives rejects with the timeout error', async () => {
+    jest.useFakeTimers();
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      json: () =>
+        new Promise(() => {
+          jest.advanceTimersByTime(30_000);
+        }),
+    } as unknown as Response);
+    try {
+      await expect(apiRequest('/wallets')).rejects.toThrow(
+        'Request timed out after 30000ms',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

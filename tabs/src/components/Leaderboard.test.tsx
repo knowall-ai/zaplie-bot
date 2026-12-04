@@ -1,21 +1,21 @@
 import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
-import { getAllPayments } from '../services/lnbits/payments';
-import { getUsers } from '../services/lnbits/users';
-import { getUserWallets } from '../services/lnbits/wallets';
+import { getAllPayments } from '../services/wallet/payments';
+import { getUsers } from '../services/wallet/users';
+import { getUserWallets } from '../services/wallet/wallets';
 import Leaderboard from './Leaderboard';
 
 // The service layer is mocked, not walletUtilities, so the real pairing rule
 // decides who is on the board.
-jest.mock('../services/lnbits/payments', () => ({
+jest.mock('../services/wallet/payments', () => ({
   getAllPayments: jest.fn(),
 }));
 
-jest.mock('../services/lnbits/users', () => ({
+jest.mock('../services/wallet/users', () => ({
   getUsers: jest.fn(),
 }));
 
-jest.mock('../services/lnbits/wallets', () => ({
+jest.mock('../services/wallet/wallets', () => ({
   getUserWallets: jest.fn(),
 }));
 

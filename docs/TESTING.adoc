@@ -140,9 +140,10 @@ npm run coverage:ratchet
 === Unit Tests — Web Tabs (`tabs/`)
 
 - Framework: Jest via react-scripts, with React Testing Library and jest-dom
-- Test files: `tabs/src/services/lnbits/*.test.ts` (mock global `fetch` and
-  localStorage; cover `getAccessToken`, `getWallets`, `getWalletBalance`,
-  `getUserWallets`, `createInvoice`, `payInvoice`),
+- Test files: `tabs/src/services/wallet/*.test.ts` (mock global `fetch`;
+  cover the same-origin wallet gateway client), the *Add people* dialog
+  (`DirectoryAdminSetting.test.tsx`: provisioner and manual modes, the token
+  cleared after use) and the receive card (`ReceiveTargetCard.test.tsx`),
   `tabs/src/setupTests.test.tsx` (environment smoke test) and the component
   suites under `tabs/src/components/`. Among them,
   `AutomationsComponent.test.tsx` covers the GitHub App setup block (create

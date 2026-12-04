@@ -521,7 +521,7 @@ signed out locally, because MSAL clears its cache before opening the popup, but
 `inProgress` stays `logout`, so Sign In is disabled until then. MSAL's
 `auth.popupRelayUri` is the designed remedy and is not part of this change.
 
-`RequireAuth` also calls `POST /api/lnbits/users/me` before rendering a guarded
+`RequireAuth` also calls `POST /api/wallet/users/me` before rendering a guarded
 route. The call is shared by every guarded route and keyed to the signed-in
 account: a different person signing in without a reload is set up afresh, and
 a failed call is retried on the next guarded route instead of being remembered.
@@ -690,12 +690,10 @@ Lightning address they register.
 
 *Rationale:* Cleanly separates "money to give" from "money earned". The
 Private wallet is private: its balance is never surfaced or ranked.
-Leaderboards measure zaps sent out of Allowance wallets, excluding the
-`Weekly Allowance cleared` sweep, so they reward giving rather than receiving
-or hoarding. Self-zaps do not count. The bot ranks from Zaplie's zap records
-(below). The portal pages in this tree are still the old ones: they count
-only a zap with both of its legs in view, so none paid through the directory
-(see the end of this section).
+Leaderboards measure zaps sent out of Allowance wallets that carry Zaplie's
+zap metadata (the receiving side is no longer visible), excluding the
+`Weekly Allowance cleared` sweep, so they
+reward giving rather than receiving or hoarding. Self-zaps do not count.
 
 In the bot, the leaderboard reads Zaplie's zap records from the portal
 (`listZaps` in `src/services/peopleDirectory.ts`, `/api/directory/internal/zaps`)
@@ -714,20 +712,20 @@ ceiling is rejected like a malformed one: the command replies "unavailable"
 and logs the variable name. A treasury wallet must not be named `Allowance`,
 or its automation payouts would rank as a person's zaps.
 
-In the portal, the pages in this tree (`tabs/src`: the feed, the leaderboard
-and the Wallet page's transaction log) are still the old ones. The feed and
-the leaderboard both read `fetchZapActivity`
-(`tabs/src/utils/walletUtilities.ts`), which pages the portal gateway's
-`GET /api/lnbits/payments` (`PAYMENT_PAGE_SIZE` 1000 rows, at most
-`PAYMENT_FETCH_CAP` 10,000) and emits a transfer only for a verified
-Allowance -> Private pair of legs between two different people. The gateway
-now serves that route from Zaplie's zap records, one sending leg per zap, so
-these old pages show no zap paid through the directory. The pages that read
-a single leg arrive with https://github.com/knowall-ai/zaplie-bot/pull/561,
-and the three PRs are deployed together (`docs/LNBITS_MIGRATION.adoc`,
-"Before you start"). The transaction log reads `fetchZapActivity` only to
-name the counterparty on a row; its rows are the signed-in user's own wallet
-history from `getWalletTransactionsSince`.
+In the portal the feed and the leaderboard both read `fetchZapActivity`
+(`tabs/src/utils/walletUtilities.ts`), which pages the portal's `/payments`
+(Zaplie's zap records, `PAYMENT_PAGE_SIZE` 1000 rows, at most
+`PAYMENT_FETCH_CAP` 10,000). A record is the sending Allowance leg only, and
+its recipient is the directory person named in its metadata (`extra.to.user`,
+an Entra object id). A zap paid before the migration has no record, so it is
+in neither the feed nor the leaderboard: their history starts at the
+migration (`docs/LNBITS_MIGRATION.adoc`, *Records*). `fetchZapActivity` still
+accepts a matched two-leg pair, but `/payments` never returns one. The sender
+and the recipient must be two different people, so a self-zap is left out of
+the feed and the leaderboard by the same rule as the bot's leaderboard, and
+each says when the history was truncated. The transaction log reads
+`fetchZapActivity` only to name the counterparty on a row; its rows are the
+signed-in user's own Allowance wallet history.
 
 === Scheduled top-ups are not bot code
 
