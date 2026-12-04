@@ -758,3 +758,140 @@ describe('DirectoryAdminSetting wave 1', () => {
     expect(button('Add people')).toBeTruthy();
   });
 });
+
+describe('DirectoryAdminSetting and a change of account', () => {
+  const accountA = { homeAccountId: 'a.home', tenantId: 'tenant-a' };
+  const accountB = { homeAccountId: 'b.home', tenantId: 'tenant-b' };
+  const BEA = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+  const bea = { ...person, oid: BEA, displayName: 'Bea' };
+  const linked = {
+    ...person,
+    allowanceWalletId: 'nwc_ada',
+    allowanceSource: 'operator',
+    allowanceLightningAddress: 'zaplie-ada@bank.example',
+  };
+
+  const rowOf = (oid: string) =>
+    container.querySelector(`[data-testid="person-row-${oid}"]`);
+  const confirmButton = (label: string) =>
+    Array.from(dialog()?.querySelectorAll('button') || []).find(
+      candidate => candidate.textContent === label,
+    )!;
+  const alertText = () =>
+    dialog()?.querySelector('[role="alert"]')?.textContent || '';
+
+  // Two cached admin accounts; `switchTo` changes the active one the way
+  // another tab does: MSAL's cache changes, nothing here renders.
+  let active: object;
+  const twoAccounts = () => {
+    active = accountA;
+    mockMsal.instance = { getActiveAccount: () => active };
+    mockMsal.accounts = [accountA, accountB];
+  };
+  const switchTo = (account: object) => {
+    active = account;
+  };
+
+  test("another account sees its own organisation's directory", async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: [], people: [person] });
+    await render();
+    expect(rowOf(OID)).not.toBe(null);
+
+    switchTo(accountB);
+    mockList.mockResolvedValue({ provisioners: [], people: [bea] });
+    await act(async () => {
+      mount();
+    });
+    await settle();
+
+    expect(rowOf(OID)).toBe(null);
+    expect(rowOf(BEA)).not.toBe(null);
+  });
+
+  test('Mark complete is refused when the active account changed', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({
+      provisioners: [],
+      people: [linked],
+      complete: false,
+    });
+    mockMarkComplete.mockResolvedValue({ complete: true });
+    await render();
+    await act(async () => {
+      button('Mark the people list complete').click();
+    });
+
+    switchTo(accountB);
+    await act(async () => {
+      confirmButton('Mark complete').click();
+    });
+    await settle();
+    expect(mockMarkComplete).not.toHaveBeenCalled();
+    expect(alertText()).toContain('account changed');
+  });
+
+  test('Remove is refused when the active account changed', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: [], people: [linked, bea] });
+    mockRemove.mockResolvedValue({ removed: true });
+    await render();
+    await act(async () => {
+      rowOf(OID)!
+        .querySelector<HTMLButtonElement>('[data-testid="remove-person"]')!
+        .click();
+    });
+
+    switchTo(accountB);
+    await act(async () => {
+      confirmButton('Remove from Zaplie').click();
+    });
+    await settle();
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(alertText()).toContain('account changed');
+  });
+
+  test('Create wallets is refused when the active account changed', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    mockProvision.mockResolvedValue({ results: [] });
+    await render();
+    await openDialog();
+    await setInput('provision-token', TOKEN);
+
+    switchTo(accountB);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+    expect(mockProvision).not.toHaveBeenCalled();
+    expect(alertText()).toContain('account changed');
+  });
+
+  test('Link wallets is refused when the active account changed', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: [], people: [person] });
+    mockLink.mockResolvedValue({ person, balanceSats: 0 });
+    await render();
+    await openDialog();
+    await setValue(
+      document.querySelector<HTMLInputElement>(
+        'input[aria-label="NWC connection for Ada"]',
+      )!,
+      NWC,
+    );
+
+    switchTo(accountB);
+    await act(async () => {
+      button('Link wallets').click();
+    });
+    await settle();
+    expect(mockLink).not.toHaveBeenCalled();
+    expect(alertText()).toContain('account changed');
+  });
+});
