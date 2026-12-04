@@ -34,6 +34,10 @@ export const parseBudget = (text: string): number | null => {
 };
 export const RUNBOOK_ONBOARDING_URL =
   'https://github.com/knowall-ai/zaplie-bot/blob/main/docs/LNBITS_MIGRATION.adoc#onboarding';
+// Shown when a directory write is refused because another account became
+// active (DirectoryAdminSetting and this dialog).
+export const ACCOUNT_CHANGED =
+  'The signed-in account changed. Reload the page before changing the directory.';
 
 type Mode = 'provisioner' | 'manual';
 
@@ -64,11 +68,16 @@ const statusPill: Record<
 //   * manual mode - paste each wallet's NWC connection and Lightning
 //     address, for any wallet backend.
 // Connections and tokens are sent once and never shown back.
+//
+// accountChanged: true once the active account is no longer the one the
+// directory was loaded with (DirectoryAdminSetting). Checked at the click,
+// since the request would go out with the new account's token.
 const AddPeopleDialog: FunctionComponent<{
   pending: DirectoryPerson[];
   provisioners: string[];
+  accountChanged: () => boolean;
   onClose: () => void;
-}> = ({ pending, provisioners, onClose }) => {
+}> = ({ pending, provisioners, accountChanged, onClose }) => {
   const ids = useId();
   const canProvision = provisioners.includes('lnbits');
   const [mode, setMode] = useState<Mode>(
@@ -175,6 +184,10 @@ const AddPeopleDialog: FunctionComponent<{
 
   const runProvisioner = async () => {
     if (budget === null || !defaultsSettled) return;
+    if (accountChanged()) {
+      setError(ACCOUNT_CHANGED);
+      return;
+    }
     started.current = true;
     setBusy(true);
     setError(null);
@@ -199,6 +212,10 @@ const AddPeopleDialog: FunctionComponent<{
   };
 
   const runManual = async () => {
+    if (accountChanged()) {
+      setError(ACCOUNT_CHANGED);
+      return;
+    }
     setBusy(true);
     setError(null);
     const outcome: ProvisionResult[] = [];

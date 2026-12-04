@@ -466,3 +466,36 @@ test('sign-in provisioning answers an error when the settings file is unreadable
   });
   assert.equal((await call('POST', '/wallet/users/me', await token(HOME))).status, 200);
 });
+
+test('the platform operator acting as the home organisation cannot start the GitHub App setup', async () => {
+  // KnowAll runs the platform from another tenant than the deployment's home.
+  const saved = process.env.ZAPLIE_PLATFORM_TENANT_ID;
+  process.env.ZAPLIE_PLATFORM_TENANT_ID = CUSTOMER;
+  try {
+    await withApp(
+      (app) => {
+        app.use('/api', testRateLimiter(), tenantMiddleware);
+        app.use('/api/setup', requireHomeTenant, require('./setupRoutes'));
+      },
+      async (at) => {
+        // The manifest carries signed admin state, and GitHub's token-less
+        // callback stores deployment-wide credentials with it: it is a write.
+        const operator = await token(CUSTOMER, { oid: OID(9), roles: ['Zaplie.PlatformOperator'] });
+        const acting = await call('GET', '/setup/github/manifest', operator, {
+          at,
+          headers: { 'X-Zaplie-Act-As-Tenant': HOME },
+        });
+        assert.equal(acting.status, 403);
+        assert.equal(acting.body.action, undefined);
+
+        const homeAdmin = await token(HOME, { roles: ['Zaplie.Admin'] });
+        const own = await call('GET', '/setup/github/manifest', homeAdmin, { at });
+        assert.equal(own.status, 200);
+        assert.match(own.body.action, /state=/);
+      },
+    );
+  } finally {
+    if (saved === undefined) delete process.env.ZAPLIE_PLATFORM_TENANT_ID;
+    else process.env.ZAPLIE_PLATFORM_TENANT_ID = saved;
+  }
+});
