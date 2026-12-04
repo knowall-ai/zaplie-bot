@@ -437,7 +437,9 @@ app.use(express.static(path.join(__dirname, '../build')));
 // Only a browser asking for a page gets the app (which shows its own Not
 // found page for an unknown route); anything else unmatched is a JSON 404.
 app.get(/.*/, (req, res, next) => {
-  if (!req.accepts('html')) {
+  // A file that is not there (an address with an extension) is never the app.
+  const ext = path.extname(req.path);
+  if ((ext && ext !== '.html') || !req.accepts('html')) {
     notFoundJson(req, res);
     return;
   }

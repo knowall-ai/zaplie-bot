@@ -115,3 +115,11 @@ test('the scrubber removes tokens and credential values', () => {
     assert.equal(scrubbed.includes(secret), false, `${secret} in ${scrubbed}`);
   }
 });
+
+test('a missing file is a JSON 404 even when the client accepts anything', async () => {
+  for (const accept of ['text/*, application/json', '*/*']) {
+    const response = await fetch(`${base}/missing.js`, { headers: { accept } });
+    assert.equal(response.status, 404, accept);
+    assert.deepEqual(await response.json(), { error: 'not_found' });
+  }
+});
