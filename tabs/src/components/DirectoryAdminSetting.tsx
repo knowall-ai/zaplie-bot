@@ -2,6 +2,7 @@ import React, {
   FunctionComponent,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import { useMsal } from '@azure/msal-react';
@@ -158,13 +159,20 @@ const DirectoryAdminSetting: FunctionComponent = () => {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [removing, setRemoving] = useState<DirectoryPerson | null>(null);
   const [marking, setMarking] = useState(false);
+  // Only the latest refresh writes its result: an older one that returns
+  // last would put a removed person back on screen.
+  const latestLoad = useRef(0);
 
   const load = useCallback(async () => {
+    const call = ++latestLoad.current;
     setLoadError(null);
     try {
-      setView(await listDirectoryPeople());
+      const next = await listDirectoryPeople();
+      if (call === latestLoad.current) setView(next);
     } catch (error) {
-      setLoadError(errorText(error, 'The directory is unavailable.'));
+      if (call === latestLoad.current) {
+        setLoadError(errorText(error, 'The directory is unavailable.'));
+      }
     }
   }, []);
 

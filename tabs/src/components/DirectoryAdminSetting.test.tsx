@@ -528,6 +528,48 @@ describe('DirectoryAdminSetting wave 1', () => {
     expect(mockList).toHaveBeenCalledTimes(1);
   });
 
+  test('only the latest directory refresh is shown', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    let answerStale: (view: unknown) => void = () => undefined;
+    mockList
+      .mockResolvedValueOnce({ provisioners: [], people: [linked, bea] })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            answerStale = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ provisioners: [], people: [bea] });
+    mockRemove.mockResolvedValue({ removed: true });
+
+    await render();
+    // Closing Add people starts a refresh that answers late, with Ada in it.
+    await act(async () => {
+      button('Add people').click();
+    });
+    await keyDown('Escape');
+    await settle();
+    // Removing Ada starts a newer refresh, which answers first.
+    await act(async () => {
+      rowOf(OID)!
+        .querySelector<HTMLButtonElement>('[data-testid="remove-person"]')!
+        .click();
+    });
+    await act(async () => {
+      confirmButton('Remove from Zaplie').click();
+    });
+    await settle();
+    expect(rowOf(OID)).toBe(null);
+
+    await act(async () => {
+      answerStale({ provisioners: [], people: [linked, bea] });
+    });
+    await settle();
+    expect(mockList).toHaveBeenCalledTimes(3);
+    expect(rowOf(OID)).toBe(null);
+    expect(rowOf(BEA)).not.toBe(null);
+  });
+
   test('marking the list complete is its own action, explained before it is sent', async () => {
     mockIsZaplieAdmin.mockReturnValue(true);
     mockList
