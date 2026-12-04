@@ -5,6 +5,7 @@ import React, {
   useState,
 } from 'react';
 import { useMsal } from '@azure/msal-react';
+import { Link } from 'react-router-dom';
 import styles from './setting.module.css';
 import { isZaplieAdmin, signedInAccount } from '../services/adminRole';
 import {
@@ -132,9 +133,10 @@ const AdminsSetting: FunctionComponent = () => {
             <span className={styles.calloutTitle}>
               No Zaplie Admins group yet
             </span>
-            <a className={styles.link} href="/setup">
+            {/* The router's Link keeps the portal's base path (/portal). */}
+            <Link className={styles.link} to="/setup">
               Set up your organisation
-            </a>{' '}
+            </Link>{' '}
             to choose the Entra group whose members are Zaplie admins.
           </p>
         ) : null}
