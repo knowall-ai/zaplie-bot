@@ -1064,6 +1064,17 @@ test('planner: a removed person\'s schedule still waits for a payment in flight 
     result.actions.filter((action) => action.oid === OID_B).map((action) => `${action.kind}:${action.reason}`),
     ['drift:leaver-edited'],
   );
+
+  const inFlight = plan({
+    allowances: [rowFor(OID_A), rowFor(OID_B, { id: 'r-bbbb', pending_payment_hash: 'h' })],
+    state: { byPerson: { [OID_A]: written(rowFor(OID_A)), [OID_B]: written(rowFor(OID_B, { id: 'r-bbbb' })) } },
+    peopleComplete: false,
+    removedOids: [OID_B],
+  });
+  assert.deepEqual(
+    inFlight.actions.filter((action) => action.oid === OID_B).map((action) => `${action.kind}:${action.reason}`),
+    ['defer:payment-in-flight'],
+  );
 });
 
 test('run: the tombstones the directory reports reach the planner', async () => {
