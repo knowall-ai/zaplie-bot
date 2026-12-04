@@ -550,17 +550,20 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     const one = submit('card-w2-race');
     const two = submit('card-w2-race');
     const first = bot.run(one.context);
+    let second: Promise<unknown> | undefined;
     try {
       await within(arrival, 'the re-ask to reach the portal');
       // While that re-ask is still held at the portal, a second submit of the
       // card runs to the end: it asks the portal nothing and claims nothing.
-      await within(bot.run(two.context), 'the second submit');
+      second = bot.run(two.context);
+      await within(second, 'the second submit');
       expect(payZap).toHaveBeenCalledTimes(2);
       expect(replies(two)).not.toContain('Awesome! You sent 10');
       expect(replies(two)).not.toContain('Something went wrong');
     } finally {
       release('hash-race');
       await joinTurn(first);
+      if (second) await joinTurn(second);
     }
     await first;
     await bot.settleBackgroundWork();
@@ -924,23 +927,30 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     );
   });
 
-  test('an expired card with a payment still to check does not say nothing was sent', async () => {
-    const bot = new TeamsBot();
-    jest
-      .mocked(payZap)
-      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
-    await bot.run(submit('card-b5-expired').context);
-    const at = (await ledgerEntry('card-b5-expired'))!.at;
+  // Bob is left unknown; a day later the card is pressed again for Bob and
+  // Carol, or for Carol only, when the bot cannot see Bob's entry.
+  test.each([
+    ['with a payment to check', 'card-b5-expired', 'recipient-1,recipient-2'],
+    ['pressed for someone else', 'card-r8-other', 'recipient-2'],
+  ])(
+    'an expired card %s does not say nothing was sent',
+    async (_case, card, zapReceiverId) => {
+      const bot = new TeamsBot();
+      jest
+        .mocked(payZap)
+        .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+      await bot.run(submit(card).context);
+      const at = (await ledgerEntry(card))!.at;
 
-    jest.spyOn(Date, 'now').mockReturnValue(at + REASK_WINDOW_MS + 1);
-    const late = submit('card-b5-expired', {
-      zapReceiverId: 'recipient-1,recipient-2',
-    });
-    await bot.run(late.context);
-    expect(payZap).toHaveBeenCalledTimes(1);
-    expect(replies(late)).not.toContain('nothing was sent. Start a new zap');
-    expect(replies(late)).toContain('no new zaps were sent');
-  });
+      jest.spyOn(Date, 'now').mockReturnValue(at + REASK_WINDOW_MS + 1);
+      const late = submit(card, { zapReceiverId, issuedAt: at });
+      await bot.run(late.context);
+      expect(payZap).toHaveBeenCalledTimes(1);
+      expect(replies(late)).not.toContain('so nothing was sent');
+      expect(replies(late)).toContain('no new zaps were sent');
+      expect((await ledgerEntry(card))!.state).toBe('unknown');
+    },
+  );
 
   test('a refusal after a recovered payment is about the rest of the card', async () => {
     const bot = new TeamsBot();
@@ -985,7 +995,7 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     await new TeamsBot().run(mock.context);
     expect(payZap).not.toHaveBeenCalled();
     expect(mock.sendActivity).toHaveBeenCalledWith(
-      "D'oh! This zap card has expired (it is more than 24 hours old), so nothing was sent. Start a new zap.",
+      "D'oh! This zap card has expired (it is more than 24 hours old), so no new zaps were sent from it. Start a new zap, unless an earlier payment from this card still needs checking: for that one, ask a Zaplie admin.",
     );
     await expect(ledgerEntry('card-b9-old')).resolves.toBeUndefined();
 
@@ -1057,7 +1067,7 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     await bot.run(late.context);
     expect(payZap).toHaveBeenCalledTimes(1);
     expect(late.sendActivity).toHaveBeenCalledWith(
-      "D'oh! This zap card has expired (it is more than 24 hours old), so nothing was sent. Start a new zap.",
+      "D'oh! This zap card has expired (it is more than 24 hours old), so no new zaps were sent from it. Start a new zap, unless an earlier payment from this card still needs checking: for that one, ask a Zaplie admin.",
     );
   });
 

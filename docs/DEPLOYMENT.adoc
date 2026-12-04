@@ -64,6 +64,12 @@ teamsapp deploy --env dev      # npm install + build, then zipDeploy to the App 
 teamsapp preview --env dev
 ----
 
+After `teamsapp provision`, set `WEBSITE_API_URL` and `TAB_BACKEND_TOKEN` on
+the bot's App Service (`az webapp config appsettings set`).
+`infra/azure.bicep` does not declare them and its `appsettings` resource
+replaces the whole collection, so set them again after every provision;
+without them every turn fails.
+
 The bot runs under iisnode on Windows App Service; `web.config` rewrites
 static content to `public/` and everything else to `lib/src/index.js`.
 
@@ -315,11 +321,24 @@ and `pending` entries hold the response a repeat replays and are pruned after
   the entry can stay as it is, since the reward is paid. If it did not, note
   first that the portal holds its own key for this reward in
   `lnbits-zap-idempotency.json` (under the portal's `ZAPLIE_DATA_DIR`): one
-  entry under `records`, keyed by a digest, whose `payment.paymentRequest`
-  is the invoice (find it by amount and memo) and whose `createdAt` is the
-  time. While its `state` is `pending`, `failed` or `outcome_unknown` the
-  portal refuses a redelivery. Once non-settlement is established, stop the
-  portal, remove that one entry and start the portal again. Then stop
+  entry under `records`. Find it by its key, never by the invoice. With `B`
+  the key of the entry in `bot-reward-ledger.json` (64 hexadecimal
+  characters), the portal's key is the output of:
++
+[source,bash]
+----
+K=$(printf '%s' "$B" | sha256sum | cut -d' ' -f1)
+printf 'treasury\0%s' "$K" | sha256sum | cut -d' ' -f1
+----
++
+The entry is there even when the portal stopped before it made an invoice
+(it then has no `payment`). When it has one, `payment.paymentRequest` is the
+invoice to check for settlement and `createdAt` is the time. If no entry has
+that key, the portal holds nothing for this reward. If you cannot establish
+that nothing settled, change nothing: the hold stays. While its `state` is
+`pending`, `failed` or `outcome_unknown` the portal refuses a redelivery.
+Once non-settlement is established, stop the portal, remove that one entry
+and start the portal again. Then stop
   the bot, delete that one entry from `records`, delete the reservation with
   the same digest from `bot-reward-budget.json` (under the period that holds
   it), start the bot, and redeliver the delivery from GitHub (*Settings →
@@ -441,10 +460,11 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
   recipient costs a directory lookup, one portal zap request (asked a second
   time when the first ends uncertain (no answer, or an answer that says
   neither paid nor not paid), up to 25 seconds each) and two ledger
-  writes on the sender's turn, which Teams ends after 15 seconds, so raise it
-  only after measuring a
-  submit in your tenant; from `4` up the estimated slow case crosses the
-  limit. Not declared in `infra/azure.bicep`, whose `appsettings` resource
+  writes on the sender's turn. Teams shows its own error on the card after 15
+  seconds, and one slow payment can already take longer than that
+  (https://github.com/knowall-ai/zaplie-bot/issues/573); every further
+  recipient adds to it, so raise it only after measuring a submit in your
+  tenant. Not declared in `infra/azure.bicep`, whose `appsettings` resource
   replaces the whole collection, so a value set by hand with `az webapp
   config appsettings set` is lost on the next `teamsapp provision`; set it
   again afterwards
