@@ -18,6 +18,17 @@ const { peopleStore } = require('./peopleStore');
 const createTenantRouter = ({ verifyClaims = verifyMsalClaims } = {}) => {
   const router = express.Router();
 
+  // Express 4 does not catch a rejected async handler: a store that cannot
+  // be read would stop the process for every organisation. Each handler
+  // forwards its failure to the error handler at the end instead.
+  const route = (handler) => async (req, res, next) => {
+    try {
+      await handler(req, res);
+    } catch (error) {
+      next(error);
+    }
+  };
+
   const claimsOf = async (req, res) => {
     const token = extractBearerToken(req);
     if (!token) {
@@ -40,7 +51,7 @@ const createTenantRouter = ({ verifyClaims = verifyMsalClaims } = {}) => {
     return claims;
   };
 
-  router.get('/me', async (req, res) => {
+  router.get('/me', route(async (req, res) => {
     const claims = await claimsOf(req, res);
     if (!claims) return;
     const tid = currentTenant();
@@ -56,9 +67,9 @@ const createTenantRouter = ({ verifyClaims = verifyMsalClaims } = {}) => {
       clientId: process.env.AAD_CLIENT_ID || null,
       settings: readTenantSettings(),
     });
-  });
+  }));
 
-  router.put('/setup', async (req, res) => {
+  router.put('/setup', route(async (req, res) => {
     const claims = await claimsOf(req, res);
     if (!claims) return;
     if (req.zaplie?.actingAsPlatform || !isSetupAdmin(claims)) {
@@ -70,9 +81,9 @@ const createTenantRouter = ({ verifyClaims = verifyMsalClaims } = {}) => {
     } catch (error) {
       res.status(error.status || 500).json({ error: error.expose ? error.message : 'settings could not be saved' });
     }
-  });
+  }));
 
-  router.get('/platform/tenants', async (req, res) => {
+  router.get('/platform/tenants', route(async (req, res) => {
     const claims = await claimsOf(req, res);
     if (!claims) return;
     if (!isPlatformOperator(claims)) {
@@ -97,6 +108,11 @@ const createTenantRouter = ({ verifyClaims = verifyMsalClaims } = {}) => {
       );
     }
     res.json({ tenants });
+  }));
+
+  router.use((error, req, res, _next) => {
+    console.error('Tenant request failed:', `${req.method} ${req.path}`, error.message);
+    res.status(500).json({ error: 'the organisation settings are unavailable' });
   });
 
   return router;

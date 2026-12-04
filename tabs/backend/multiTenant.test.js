@@ -352,3 +352,37 @@ test("KnowAll's guest allow-list does not admit guests into another organisation
     delete process.env.ZAPLIE_GUEST_ALLOWLIST;
   }
 });
+
+// Replaces the customer's settings file with one that does not parse for
+// the length of `run`, then puts the old one back.
+const withUnreadableCustomerSettings = async (run) => {
+  const file = path.join(dataDir, 'tenants', CUSTOMER, 'tenant-config.json');
+  const saved = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{ nope');
+  try {
+    await run();
+  } finally {
+    if (saved) fs.writeFileSync(file, saved);
+    else fs.rmSync(file, { force: true });
+  }
+};
+
+test('an unreadable settings file is an error answer, not a crash', async () => {
+  await withUnreadableCustomerSettings(async () => {
+    const response = await call('GET', '/tenant/me', await token(CUSTOMER, { oid: OID(2) }));
+    assert.equal(response.status, 500);
+    assert.equal(response.body.error, 'the organisation settings are unavailable');
+  });
+  // The process is alive and still serves the home organisation.
+  assert.equal((await call('GET', '/tenant/me', await token(HOME))).status, 200);
+});
+
+test('sign-in provisioning answers an error when the settings file is unreadable', async () => {
+  await withUnreadableCustomerSettings(async () => {
+    const response = await call('POST', '/wallet/users/me', await token(CUSTOMER, { oid: OID(2) }));
+    assert.ok(response.status >= 500, `status ${response.status}`);
+    assert.equal(typeof response.body.error, 'string');
+  });
+  assert.equal((await call('POST', '/wallet/users/me', await token(HOME))).status, 200);
+});
