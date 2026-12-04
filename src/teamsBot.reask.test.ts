@@ -20,7 +20,12 @@ import * as os from 'os';
 import * as path from 'path';
 import { TurnContext } from 'botbuilder';
 import { notifyZapRecipients } from './services/recipientNotifier';
-import { REASK_WINDOW_MS, ZapLedger, zapKey } from './services/zapLedger';
+import {
+  REASK_WINDOW_MS,
+  ZapLedger,
+  ZapLedgerError,
+  zapKey,
+} from './services/zapLedger';
 import { MAX_ZAP_MEMO_LENGTH } from './commands/sendZapCommand';
 import {
   getBalances,
@@ -636,6 +641,67 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     await expect(ledgerEntry('card-b1-window')).resolves.toMatchObject({
       state: 'unknown',
     });
+  });
+
+  test('a failed lookup for a later recipient does not hide a recovered payment', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-b3-reask').context);
+
+    jest.mocked(getPerson).mockImplementation(async (id: string) => {
+      if (id === 'recipient-2') throw new Error('directory timed out');
+      return receiver;
+    });
+    const again = submit('card-b3-reask', {
+      zapReceiverId: 'recipient-1,recipient-2',
+    });
+    await bot.run(again.context);
+    await bot.settleBackgroundWork();
+
+    expect(replies(again)).toContain('Awesome! You sent 10');
+    expect(replies(again)).not.toContain('Something went wrong');
+    expect(cardSent(again)).toContain('Bob');
+    expect(notified().map(({ recipient }) => recipient.displayName)).toEqual([
+      'Bob',
+    ]);
+  });
+
+  test('a ledger failure on a later recipient does not hide a new payment', async () => {
+    const bot = new TeamsBot();
+    const original = ZapLedger.prototype.tryAcquire;
+    const carolKey = keyOf('card-b3-new', 'recipient-2');
+    jest
+      .spyOn(ZapLedger.prototype, 'tryAcquire')
+      .mockImplementation(async function (this: ZapLedger, key: string) {
+        if (key === carolKey) {
+          throw new ZapLedgerError('Zap ledger lock timed out');
+        }
+        return original.call(this, key);
+      });
+    const mock = submit('card-b3-new', {
+      zapReceiverId: 'recipient-1,recipient-2',
+    });
+    await bot.run(mock.context);
+    await bot.settleBackgroundWork();
+
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(replies(mock)).toContain('Awesome! You sent 10');
+    expect(replies(mock)).not.toContain('Something went wrong');
+    expect(cardSent(mock)).toContain('Bob');
+    expect(notified().map(({ recipient }) => recipient.displayName)).toEqual([
+      'Bob',
+    ]);
+  });
+
+  test('a single recipient whose lookup fails still gets the generic error', async () => {
+    jest.mocked(getPerson).mockRejectedValue(new Error('directory down'));
+    const mock = submit('card-b3-single');
+    await new TeamsBot().run(mock.context);
+    expect(payZap).not.toHaveBeenCalled();
+    expect(replies(mock)).toContain('Something went wrong');
+    expect(replies(mock)).not.toContain('Awesome!');
   });
 
   test('an unconfirmed zap is asked about again for 24 hours only', async () => {

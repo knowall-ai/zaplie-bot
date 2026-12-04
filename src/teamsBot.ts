@@ -90,6 +90,16 @@ const failureLine = (
       ? t(locale, 'recipientSelfZap', { name: outcome.label })
       : outcome.label;
 
+// What asking the portal again about an `unknown` zap came to.
+type ReaskOutcome =
+  | {
+      status: 'paid';
+      label: string;
+      receiver: User | null;
+      request: ZapRequest;
+    }
+  | { status: 'not-sent' | 'unknown' | 'already'; label: string };
+
 const upstreamIdOf = (context: TurnContext): string =>
   context.activity.id ?? `${context.activity.conversation?.id}:no-id`;
 
@@ -318,18 +328,34 @@ export class TeamsBot extends TeamsActivityHandler {
           const reaskedUnknown: string[] = [];
           // New payments this turn that ended uncertain.
           const newUncertain: string[] = [];
+          // A throw on one recipient must not hide what this turn already
+          // confirmed for others: it is reported for that recipient, and
+          // rethrown only when the turn has nothing else to say.
+          let firstError: unknown;
+          let outcomes = 0;
 
           // Recovery first: it uses neither this card's memo nor the balance.
           // Each re-ask decides on its own fresh read of the ledger; the read
           // above only picks the candidates.
           for (const { id: recId } of reasks) {
-            const outcome = await this.reaskUnknownZap(
-              currentUser,
-              recId,
-              keyFor(recId),
-              idempotencyKeyFor(recId),
-              senderDigest,
-            );
+            let outcome: ReaskOutcome;
+            try {
+              outcome = await this.reaskUnknownZap(
+                currentUser,
+                recId,
+                keyFor(recId),
+                idempotencyKeyFor(recId),
+                senderDigest,
+              );
+            } catch (error) {
+              // The entry stays as the ledger has it: still to be checked.
+              console.error(`Re-ask for ${recId} failed.`, error);
+              firstError ??= error;
+              uncertainRecipients.push(`User ID: ${recId}`);
+              reaskedUnknown.push(`User ID: ${recId}`);
+              continue;
+            }
+            if (outcome.status !== 'already') outcomes += 1;
             if (outcome.status === 'paid') {
               const { request } = outcome;
               recordZapOutcome('paid', keyFor(recId), request.amountSats);
@@ -413,29 +439,50 @@ export class TeamsBot extends TeamsActivityHandler {
               const paid: { receiver: ZapRecipient | null } = {
                 receiver: null,
               };
-              const outcome = await processZapRecipient({
-                ledger: this.zapLedger,
-                entryKey: keyFor(recId),
-                recipientId: recId,
-                getReceiver: () => getPerson(recId),
-                validateReceiver: receiver =>
-                  validateSelfZap(currentUser, receiver),
-                pay: receiver =>
-                  SendZap(
-                    currentUser,
-                    receiver as User,
-                    memo,
-                    amount,
-                    context,
-                    false,
-                    globalRewardName,
-                    idempotencyKeyFor(recId),
-                  ),
-                onPaid: async receiver => {
-                  paid.receiver = receiver;
-                },
-                request,
-              });
+              let outcome: RecipientOutcome;
+              try {
+                outcome = await processZapRecipient({
+                  ledger: this.zapLedger,
+                  entryKey: keyFor(recId),
+                  recipientId: recId,
+                  getReceiver: () => getPerson(recId),
+                  validateReceiver: receiver =>
+                    validateSelfZap(currentUser, receiver),
+                  pay: receiver =>
+                    SendZap(
+                      currentUser,
+                      receiver as User,
+                      memo,
+                      amount,
+                      context,
+                      false,
+                      globalRewardName,
+                      idempotencyKeyFor(recId),
+                    ),
+                  onPaid: async receiver => {
+                    paid.receiver = receiver;
+                  },
+                  request,
+                });
+              } catch (error) {
+                console.error(`Zap to ${recId} failed.`, error);
+                firstError ??= error;
+                const label = `User ID: ${recId}`;
+                // A record left behind (or a ledger that cannot be read) may
+                // stand for a payment: it needs checking, never a retry.
+                const left = await this.zapLedger
+                  .get(keyFor(recId))
+                  .catch(() => 'unreadable' as const);
+                if (left === undefined) {
+                  failedRecipients.push(label);
+                } else {
+                  recordZapOutcome('needs-checking', keyFor(recId), amount);
+                  uncertainRecipients.push(label);
+                  newUncertain.push(label);
+                }
+                continue;
+              }
+              if (outcome.status !== 'skipped') outcomes += 1;
 
               if (outcome.status !== 'skipped') {
                 recordZapOutcome(outcome.status, keyFor(recId), amount);
@@ -456,6 +503,16 @@ export class TeamsBot extends TeamsActivityHandler {
                 failedRecipients.push(failureLine(outcome, locale));
               }
             }
+          }
+
+          // Nothing confirmed, released or left uncertain besides the failure:
+          // a plain failure answers exactly as before.
+          if (
+            firstError !== undefined &&
+            outcomes === 0 &&
+            newPaymentRefusal === undefined
+          ) {
+            throw firstError;
           }
 
           const successfulRecipients = paidNow.map(payment => payment.label);
@@ -773,15 +830,7 @@ export class TeamsBot extends TeamsActivityHandler {
     entryKey: string,
     idempotencyKey: string,
     senderDigest: string,
-  ): Promise<
-    | {
-        status: 'paid';
-        label: string;
-        receiver: User | null;
-        request: ZapRequest;
-      }
-    | { status: 'not-sent' | 'unknown' | 'already'; label: string }
-  > {
+  ): Promise<ReaskOutcome> {
     let receiver: User | null = null;
     try {
       receiver = await getPerson(recipientId);
