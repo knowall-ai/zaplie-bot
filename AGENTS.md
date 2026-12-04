@@ -96,9 +96,11 @@ deployable components in one repository:
   `tenantContext.js`). Stores resolve their files per tenant through
   `dataPath` (home tenant: the data root; others: `tenants/<tid>/`); use
   `globalDataPath` only for deployment-wide files. Tokens are accepted only
-  from `ZAPLIE_ALLOWED_TENANTS` (default the home tenant). Admin checks are
-  tenant-scoped (`adminRoles.js`: Zaplie.Admin or Global Administrator;
-  Zaplie.PlatformOperator only from KnowAll's tenant, read-only).
+  from the home tenant (`AAD_TENANT_ID`) and the tenants in
+  `ZAPLIE_ALLOWED_TENANTS`. Admin checks are tenant-scoped (`adminRoles.js`:
+  Zaplie.Admin or Global Administrator; Zaplie.PlatformOperator only from the
+  platform tenant, `ZAPLIE_PLATFORM_TENANT_ID`, default the home tenant,
+  read-only).
 - **Tabs app**: routes `/feed`, `/users`, `/rewards`, `/wallet`, `/settings`
   (MSAL-guarded via `RequireAuth`, which also adds the signed-in person to
   the directory through `POST /api/wallet/users/me` on first use outside
