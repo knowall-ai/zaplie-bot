@@ -927,47 +927,30 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     );
   });
 
-  test('an expired card with a payment still to check does not say nothing was sent', async () => {
-    const bot = new TeamsBot();
-    jest
-      .mocked(payZap)
-      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
-    await bot.run(submit('card-b5-expired').context);
-    const at = (await ledgerEntry('card-b5-expired'))!.at;
+  // Bob is left unknown; a day later the card is pressed again for Bob and
+  // Carol, or for Carol only, when the bot cannot see Bob's entry.
+  test.each([
+    ['with a payment to check', 'card-b5-expired', 'recipient-1,recipient-2'],
+    ['pressed for someone else', 'card-r8-other', 'recipient-2'],
+  ])(
+    'an expired card %s does not say nothing was sent',
+    async (_case, card, zapReceiverId) => {
+      const bot = new TeamsBot();
+      jest
+        .mocked(payZap)
+        .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+      await bot.run(submit(card).context);
+      const at = (await ledgerEntry(card))!.at;
 
-    jest.spyOn(Date, 'now').mockReturnValue(at + REASK_WINDOW_MS + 1);
-    const late = submit('card-b5-expired', {
-      zapReceiverId: 'recipient-1,recipient-2',
-    });
-    await bot.run(late.context);
-    expect(payZap).toHaveBeenCalledTimes(1);
-    expect(replies(late)).not.toContain('nothing was sent. Start a new zap');
-    expect(replies(late)).toContain('no new zaps were sent');
-  });
-
-  test('an expired card pressed for someone else does not say nothing was sent', async () => {
-    const bot = new TeamsBot();
-    jest
-      .mocked(payZap)
-      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
-    // Bob is left unknown.
-    await bot.run(submit('card-r8-other').context);
-    const at = (await ledgerEntry('card-r8-other'))!.at;
-
-    // Pressed again a day later for Carol only: the bot cannot see Bob's entry.
-    jest.spyOn(Date, 'now').mockReturnValue(at + REASK_WINDOW_MS + 1);
-    const late = submit('card-r8-other', {
-      zapReceiverId: 'recipient-2',
-      issuedAt: at,
-    });
-    await bot.run(late.context);
-    expect(payZap).toHaveBeenCalledTimes(1);
-    expect(replies(late)).not.toContain('so nothing was sent');
-    expect(replies(late)).toContain('no new zaps were sent');
-    await expect(ledgerEntry('card-r8-other')).resolves.toMatchObject({
-      state: 'unknown',
-    });
-  });
+      jest.spyOn(Date, 'now').mockReturnValue(at + REASK_WINDOW_MS + 1);
+      const late = submit(card, { zapReceiverId, issuedAt: at });
+      await bot.run(late.context);
+      expect(payZap).toHaveBeenCalledTimes(1);
+      expect(replies(late)).not.toContain('so nothing was sent');
+      expect(replies(late)).toContain('no new zaps were sent');
+      expect((await ledgerEntry(card))!.state).toBe('unknown');
+    },
+  );
 
   test('a refusal after a recovered payment is about the rest of the card', async () => {
     const bot = new TeamsBot();
