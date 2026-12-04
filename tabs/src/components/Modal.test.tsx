@@ -62,4 +62,38 @@ describe('Modal focus trap', () => {
     await tab(true);
     expect(document.activeElement).toBe(byText('First'));
   });
+
+  test('Shift+Tab from the panel stays inside the dialog', async () => {
+    // eslint-disable-next-line testing-library/no-unnecessary-act
+    await act(async () => {
+      root.render(
+        <Modal
+          title="Mark complete"
+          onClose={() => undefined}
+          footer={
+            <>
+              <button type="button">Cancel</button>
+              <button type="button">Confirm</button>
+            </>
+          }
+        >
+          <p>Nothing focusable in the body.</p>
+        </Modal>,
+      );
+    });
+    const panel = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(document.activeElement).toBe(panel);
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      panel.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(byText('Confirm'));
+  });
 });

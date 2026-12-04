@@ -70,7 +70,14 @@ const Modal: FunctionComponent<ModalProps> = ({
       }
       const firstEl = focusable[0];
       const lastEl = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === firstEl) {
+      // Backwards from the first control, from the panel itself (focused
+      // when the body has nothing focusable) or from outside: the last one.
+      if (
+        event.shiftKey &&
+        (document.activeElement === firstEl ||
+          document.activeElement === panel ||
+          !panel.contains(document.activeElement))
+      ) {
         event.preventDefault();
         lastEl.focus();
       } else if (
