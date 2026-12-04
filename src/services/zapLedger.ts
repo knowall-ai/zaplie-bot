@@ -393,7 +393,8 @@ export class ZapLedger {
   }
 
   // A payment whose outcome could not be determined must not be retried
-  // blind: it may have settled. Nothing in this store expires. With its
+  // blind: it may have settled. `processing` and `unknown` records are never
+  // pruned; only `paid` ones are, after the retention period. With its
   // request kept, the sender can resubmit the card within REASK_WINDOW_MS and
   // the bot asks the portal again with the same key (paid or not paid then
   // settles the record). Without a request, or after the window, an `unknown`

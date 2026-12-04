@@ -696,17 +696,25 @@ export class TeamsBot extends TeamsActivityHandler {
           // Sent whether or not the receipt could be shown: the zaps really
           // were sent, and saying otherwise would be the wrong answer. A
           // refusal of this card's new payments follows the recovery outcome.
-          await context.sendActivity(
-            [
-              t(locale, 'zapSent', {
-                amount: sentAmount,
-                rewardName: globalRewardName,
-              }),
-              newPaymentRefusal ?? '',
-            ]
-              .filter(Boolean)
-              .join(' '),
-          );
+          // A failure to send it is logged: the recipients are still told.
+          try {
+            await context.sendActivity(
+              [
+                t(locale, 'zapSent', {
+                  amount: sentAmount,
+                  rewardName: globalRewardName,
+                }),
+                newPaymentRefusal ?? '',
+              ]
+                .filter(Boolean)
+                .join(' '),
+            );
+          } catch (error) {
+            console.error(
+              'The zaps settled but the success message could not be sent; the recipients are still told.',
+              error,
+            );
+          }
 
           // Last, so a slow or refused Teams call never delays the receipt
           // above, and after markPaid by construction. Best effort: a few

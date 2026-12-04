@@ -806,6 +806,29 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     ]);
   });
 
+  test('a success message Teams refuses still leaves the recipients notified', async () => {
+    const bot = new TeamsBot();
+    const mock = submit('card-r7-success-line');
+    mock.sendActivity.mockImplementation(async (...args: unknown[]) => {
+      const [line] = args;
+      if (typeof line === 'string' && line.includes('Awesome! You sent')) {
+        throw new Error('Teams refused the message');
+      }
+      return undefined;
+    });
+    await bot.run(mock.context);
+    await bot.settleBackgroundWork();
+
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(notified().map(({ recipient }) => recipient.displayName)).toEqual([
+      'Bob',
+    ]);
+    await expect(ledgerEntry('card-r7-success-line')).resolves.toMatchObject({
+      state: 'paid',
+    });
+    expect(replies(mock)).not.toContain('Something went wrong');
+  });
+
   test('the card stays when a selected recipient was released by another turn', async () => {
     const bot = new TeamsBot();
     const ledger = testLedger();

@@ -250,6 +250,24 @@ describe('POST /api/v1/rewards idempotency', () => {
     expect(fs.existsSync(storePath)).toBe(false);
   });
 
+  test('a reason over 500 characters is a 400 and neither ledger is written', async () => {
+    const url = await startServer();
+
+    const response = await post(url, {
+      body: { ...validBody, reason: 'x'.repeat(501) },
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.text).toContain('reason must be at most 500 characters');
+    expect(fs.existsSync(storePath)).toBe(false);
+    expect(
+      fs.existsSync(
+        path.join(path.dirname(storePath), 'bot-reward-budget.json'),
+      ),
+    ).toBe(false);
+    expect(mockedPayInvoice).not.toHaveBeenCalled();
+  });
+
   test('the first request pays once and returns 200', async () => {
     const url = await startServer();
 

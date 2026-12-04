@@ -202,7 +202,7 @@ curl -s -X POST https://<bot-domain>/api/v1/rewards \
 | `recipientId` | GitHub's stable numeric user id; the identity graph is keyed on it. |
 | `eventType` | `githubPrMerged`, `githubIssueClosed` or `githubReviewSubmitted`. |
 | `repo` | `owner/repo`, exactly as connected under Automations. |
-| `reason` | Invoice memo. |
+| `reason` | Invoice memo, at most 500 characters. |
 | `source` | `github`. |
 | `labels` | Optional: up to 50 printable ASCII strings of 1 to 50 characters. |
 
