@@ -94,10 +94,13 @@ const lnbitsRequest = async (path, options = {}) => {
   };
 
   let response;
+  const url = `${lnbitsUrl()}${path}`;
   try {
-    response = await fetch(`${lnbitsUrl()}${path}`, {
+    response = await fetch(url, {
       method: options.method || 'GET',
       headers,
+      // A redirect would carry the key or token to wherever it points.
+      redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
     });
@@ -105,7 +108,9 @@ const lnbitsRequest = async (path, options = {}) => {
     if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
       throw new WalletGatewayError('LNbits request timed out', 502);
     }
-    throw error;
+    // A refused redirect or a network failure: never the fetch's own text,
+    // which can name the URL.
+    throw new WalletGatewayError('LNbits request failed', 502);
   }
 
   if (!response.ok) {

@@ -49,7 +49,12 @@ const tabEndpoint =
 // Select specific variables to write
 const selectedVars = {
   // No wallet setting at all: the bot holds no LNbits login, key or NWC
-  // connection; the portal pays (docs/LNBITS_MIGRATION.adoc).
+  // connection; the portal pays (docs/LNBITS_MIGRATION.adoc). The bot
+  // reaches the portal's directory with these two (src/services/
+  // internalAuth.ts). The token is a secret: like everything here it lands in
+  // the gitignored env/.env.<TEAMSFX_ENV>.
+  TAB_BACKEND_TOKEN: envConfig.TAB_BACKEND_TOKEN,
+  WEBSITE_API_URL: envConfig.WEBSITE_API_URL,
   LNBITS_POINTS_LABEL: envConfig.LNBITS_POINTS_LABEL,
   LEADERBOARD_WINDOW_DAYS: envConfig.LEADERBOARD_WINDOW_DAYS,
   LEADERBOARD_TOP_N: envConfig.LEADERBOARD_TOP_N,
@@ -97,6 +102,8 @@ const appendEnvFile = (filePath, vars) => {
 
 // Append to .env.local
 appendEnvFile(envOutputPath, {
+  TAB_BACKEND_TOKEN: selectedVars.TAB_BACKEND_TOKEN,
+  WEBSITE_API_URL: selectedVars.WEBSITE_API_URL,
   LNBITS_POINTS_LABEL: selectedVars.LNBITS_POINTS_LABEL,
   LEADERBOARD_WINDOW_DAYS: selectedVars.LEADERBOARD_WINDOW_DAYS,
   LEADERBOARD_TOP_N: selectedVars.LEADERBOARD_TOP_N,

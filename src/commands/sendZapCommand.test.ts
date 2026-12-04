@@ -27,6 +27,7 @@ import {
   PaymentOutcomeUncertainError,
 } from '../services/peopleDirectory';
 import { GENERIC_ERROR_MESSAGE } from '../messages';
+import { UserService } from '../services/userService';
 import { parseSatsAmount } from '../utils/satsAmount';
 
 jest.mock('../services/peopleDirectory', () => {
@@ -102,6 +103,17 @@ const allText = (card: CardElement): string => {
   return texts.join('\n');
 };
 
+// Someone the sender can pick: with nobody to pick the command sends no card.
+const RECEIVER: User = {
+  id: 'receiver-1',
+  displayName: 'Bob',
+  profileImg: '',
+  aadObjectId: 'receiver-1',
+  email: 'bob@example.test',
+  canReceive: true,
+  allowanceWallet: null,
+};
+
 const baseReceipt = {
   recipients: ['Bob'],
   message: 'Thanks for the review!',
@@ -126,16 +138,16 @@ describe('SendZap after the payment settles', () => {
     jest.restoreAllMocks();
   });
 
-  test('a failed receipt card never turns a settled payment into a retryable error', async () => {
+  test('a failed balance read never turns a settled payment into a retryable error, and the receipt still goes', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
     const consoleError = jest
       .spyOn(console, 'error')
       .mockImplementation(() => undefined);
     jest.mocked(payZap).mockResolvedValue('hash-bob');
     // The balance read is presentation only, and it is the first thing the
-    // receipt update does. Before this fix its failure escaped as a plain
-    // Error, which zapRecipient reads as "never reached LNbits" and releases -
-    // letting a resubmit pay Bob a second time.
+    // receipt update does. Its failure once escaped as a plain Error, which
+    // zapRecipient reads as "never reached LNbits" and releases - letting a
+    // resubmit pay Bob a second time. Now the receipt goes without the row.
     jest
       .mocked(getBalances)
       .mockRejectedValue(new Error('LNbits balance read failed'));
@@ -149,18 +161,34 @@ describe('SendZap after the payment settles', () => {
     } as unknown as TurnContext;
 
     await expect(
-      SendZap(sender, receiver, 'nice work', 21, context, true, 'Sats'),
+      SendZap(
+        sender,
+        receiver,
+        'nice work',
+        21,
+        context,
+        true,
+        'Sats',
+        'k'.repeat(64),
+      ),
     ).resolves.toEqual({ paymentHash: 'hash-bob' });
-    expect(updateActivity).not.toHaveBeenCalled();
+    expect(updateActivity).toHaveBeenCalledTimes(1);
+    const receipt = JSON.stringify(
+      (updateActivity.mock.calls[0] as unknown[])[0],
+    );
+    expect(receipt).toContain('Bob');
+    expect(receipt).not.toContain('Remaining');
     expect(consoleError).toHaveBeenCalledWith(
-      expect.stringContaining('receipt card could not be updated'),
+      'The balance could not be read for the receipt.',
       expect.any(Error),
     );
   });
 
   test('a card update failure is logged, not thrown', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const consoleError = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
     jest.mocked(payZap).mockResolvedValue('hash-bob');
     jest
       .mocked(getBalances)
@@ -174,8 +202,21 @@ describe('SendZap after the payment settles', () => {
     } as unknown as TurnContext;
 
     await expect(
-      SendZap(sender, receiver, 'nice work', 21, context, true, 'Sats'),
+      SendZap(
+        sender,
+        receiver,
+        'nice work',
+        21,
+        context,
+        true,
+        'Sats',
+        'k'.repeat(64),
+      ),
     ).resolves.toEqual({ paymentHash: 'hash-bob' });
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining('receipt card could not be updated'),
+      expect.any(Error),
+    );
   });
 });
 
@@ -193,6 +234,70 @@ describe('SendZapCommand without an Allowance wallet', () => {
       expect.stringContaining('Allowance wallet has not been set up yet'),
     );
     expect(listPeople).not.toHaveBeenCalled();
+  });
+});
+
+describe('SendZapCommand when nobody else can receive yet', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('says so instead of sending a card nobody can be picked on', async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { context, sendActivity } = makeContext();
+    const sender = (context.turnState as Map<unknown, unknown>).get(
+      'user',
+    ) as User;
+    UserService.getInstance().setCurrentUser(sender);
+    jest
+      .mocked(listPeople)
+      .mockResolvedValue([sender, { ...RECEIVER, canReceive: false }]);
+    jest
+      .mocked(getBalances)
+      .mockResolvedValue({ allowanceSats: 1000, budgetRemainingSats: null });
+
+    await new SendZapCommand().execute(context);
+
+    expect(sendActivity).toHaveBeenCalledTimes(1);
+    expect(sendActivity).toHaveBeenCalledWith(
+      'Nobody else can receive zaps yet. Each person first sets where they receive zaps, on the Wallet page of the Zaplie tab.',
+    );
+  });
+});
+
+describe('the zap card picker', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('leaves out the sender of this turn, not whoever the shared service saw last', async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const alice: User = {
+      ...RECEIVER,
+      id: 'alice-1',
+      aadObjectId: 'alice-1',
+      displayName: 'Alice',
+      email: 'alice@example.test',
+      allowanceWallet: { id: 'w-alice' },
+    };
+    // Another turn (Bob's) set the shared current user last.
+    UserService.getInstance().setCurrentUser(RECEIVER);
+    jest.mocked(listPeople).mockResolvedValue([alice, RECEIVER]);
+    jest
+      .mocked(getBalances)
+      .mockResolvedValue({ allowanceSats: 1000, budgetRemainingSats: null });
+    const { context, sendActivity } = makeContext();
+    (context.turnState as Map<unknown, unknown>).set('user', alice);
+
+    await new SendZapCommand().execute(context);
+
+    const [activity] = sendActivity.mock.calls[0] as unknown as [
+      { attachments: { content: CardElement }[] },
+    ];
+    const picker = (activity.attachments[0].content.body ?? []).find(
+      element => (element as { id?: string }).id === 'zapReceiverId',
+    ) as { choices?: { title: string }[] } | undefined;
+    expect(picker?.choices?.map(choice => choice.title)).toEqual(['Bob']);
   });
 });
 
@@ -328,6 +433,56 @@ describe('buildZapReceiptCard', () => {
     expect(failed).not.toContain('Dave');
   });
 
+  test('leaves the remaining balance out when it could not be read', () => {
+    const unreadable = buildZapReceiptCard({
+      ...baseReceipt,
+      remainingBalance: Number.NaN,
+    }) as CardElement;
+    expect(allText(unreadable)).not.toContain('Remaining Amount');
+    expect(JSON.stringify(unreadable)).not.toContain('NaN');
+
+    const read = buildZapReceiptCard({
+      ...baseReceipt,
+      remainingBalance: 90,
+    }) as CardElement;
+    expect(allText(read)).toContain('Remaining Amount (Sats):');
+    expect(allText(read)).toContain('90');
+  });
+
+  test('payments with their own amounts list one line each and total the sum', () => {
+    const card = buildZapReceiptCard({
+      ...baseReceipt,
+      recipients: ['Bob', 'Carol'],
+      payments: [
+        { name: 'Bob', amount: 10, message: 'thanks!' },
+        { name: 'Carol', amount: 50, message: 'other text' },
+      ],
+    }) as CardElement;
+    const text = allText(card);
+    expect(text).toContain('- Bob: 10 - thanks!');
+    expect(text).toContain('- Carol: 50 - other text');
+    expect(text).toContain('Total Sent (Sats):');
+    expect(text).toContain('60');
+    expect(text.split('\n')).not.toContain('Amount (Sats):');
+    expect(text.split('\n')).not.toContain('Message:');
+  });
+
+  test('payments that all match leave the card exactly as before', () => {
+    const plain = buildZapReceiptCard({
+      ...baseReceipt,
+      recipients: ['Bob', 'Carol'],
+    });
+    const withPayments = buildZapReceiptCard({
+      ...baseReceipt,
+      recipients: ['Bob', 'Carol'],
+      payments: [
+        { name: 'Bob', amount: 21, message: 'Thanks for the review!' },
+        { name: 'Carol', amount: 21, message: 'Thanks for the review!' },
+      ],
+    });
+    expect(withPayments).toEqual(plain);
+  });
+
   test('groups large amounts for readability', () => {
     const text = allText(
       buildZapReceiptCard({
@@ -436,7 +591,7 @@ describe('the zap card caps the amount at the live balance', () => {
   // the card text, so the cap is tested where Teams reads it.
   const cardFor = async (balance: number) => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    jest.mocked(listPeople).mockResolvedValue([]);
+    jest.mocked(listPeople).mockResolvedValue([RECEIVER]);
     jest
       .mocked(getBalances)
       .mockResolvedValue({ allowanceSats: balance, budgetRemainingSats: null });
@@ -459,11 +614,28 @@ describe('the zap card caps the amount at the live balance', () => {
     if (!amount) {
       throw new Error('zapAmount input missing from the card');
     }
-    return { amount, text: allText(card) };
+    return {
+      amount,
+      text: allText(card),
+      actions: (card as { actions?: { data?: Record<string, unknown> }[] })
+        .actions,
+    };
   };
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  test('the submit carries the time the bot built the card', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    const { actions } = await cardFor(250);
+    const submitAction = actions?.find(
+      action => action.data?.action === 'submitZaps',
+    );
+    expect(submitAction?.data).toEqual({
+      action: 'submitZaps',
+      issuedAt: 1_700_000_000_000,
+    });
   });
 
   test('a balance below the ceiling caps the input at the balance', async () => {
@@ -500,7 +672,7 @@ describe('the zap card caps the amount at the live balance', () => {
   test('an unreadable balance builds no card at all: the generic error, as for a rejected read', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
-    jest.mocked(listPeople).mockResolvedValue([]);
+    jest.mocked(listPeople).mockResolvedValue([RECEIVER]);
     jest.mocked(getBalances).mockResolvedValue({
       allowanceSats: Number.NaN,
       budgetRemainingSats: null,
@@ -635,12 +807,13 @@ describe('SendZap asks the portal to pay a directory member', () => {
       context,
       false,
       'Sats',
+      'k'.repeat(64),
     ).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(PaymentNotSentError);
     expect(error).not.toBeInstanceOf(PaymentOutcomeUnknownError);
   });
 
-  test('an answer that does not say is an unknown outcome (never retried)', async () => {
+  test('an answer that does not say maps to PaymentOutcomeUnknownError', async () => {
     for (const failure of [
       new PaymentOutcomeUncertainError('relay timed out'),
       new Error('socket hang up'),
@@ -648,9 +821,39 @@ describe('SendZap asks the portal to pay a directory member', () => {
       jest.mocked(payZap).mockRejectedValueOnce(failure);
       const { context } = makeContext();
       await expect(
-        SendZap(sender, receiver, 'thanks', 21, context, false, 'Sats'),
+        SendZap(
+          sender,
+          receiver,
+          'thanks',
+          21,
+          context,
+          false,
+          'Sats',
+          'k'.repeat(64),
+        ),
       ).rejects.toBeInstanceOf(PaymentOutcomeUnknownError);
     }
+  });
+
+  test('an amount that is not a whole number from 1 to MAX_ZAP_SATS is refused before the portal', async () => {
+    const { context } = makeContext();
+    for (const amount of [1.5, 0, -1, MAX_ZAP_SATS + 1, Number.NaN]) {
+      const error = await SendZap(
+        sender,
+        receiver,
+        'thanks',
+        amount,
+        context,
+        false,
+        'Sats',
+        'k'.repeat(64),
+      ).catch((caught: unknown) => caught);
+      // A plain error: the slot is released, never kept as uncertain.
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(PaymentOutcomeUnknownError);
+      expect(error).not.toBeInstanceOf(PaymentNotSentError);
+    }
+    expect(payZap).not.toHaveBeenCalled();
   });
 
   test('does not ask the portal when the sender has no Allowance wallet', async () => {
@@ -666,6 +869,7 @@ describe('SendZap asks the portal to pay a directory member', () => {
         context,
         false,
         'Sats',
+        'k'.repeat(64),
       ),
     ).rejects.toThrow(/sender Allowance wallet is missing/);
     expect(payZap).not.toHaveBeenCalled();
@@ -683,7 +887,7 @@ describe('the zap card advertises the recipient cap', () => {
 
   const receiverInputFor = async (locale?: string) => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    jest.mocked(listPeople).mockResolvedValue([]);
+    jest.mocked(listPeople).mockResolvedValue([RECEIVER]);
     jest
       .mocked(getBalances)
       .mockResolvedValue({ allowanceSats: 1000, budgetRemainingSats: null });
@@ -787,11 +991,14 @@ describe('zap card and receipt in the user language', () => {
 
   test('sends the zap card in Spanish for a Spanish client', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    jest
-      .mocked(listPeople)
-      .mockResolvedValue([
-        { id: 'user-2', displayName: 'Bob', aadObjectId: 'aad-2' } as never,
-      ]);
+    jest.mocked(listPeople).mockResolvedValue([
+      {
+        id: 'user-2',
+        displayName: 'Bob',
+        aadObjectId: 'aad-2',
+        canReceive: true,
+      } as never,
+    ]);
     jest
       .mocked(getBalances)
       .mockResolvedValue({ allowanceSats: 15000, budgetRemainingSats: null });
@@ -840,7 +1047,7 @@ describe('zap card numbers follow the client region', () => {
 
   const cardFor = async (locale: string, balance: number) => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    jest.mocked(listPeople).mockResolvedValue([]);
+    jest.mocked(listPeople).mockResolvedValue([RECEIVER]);
     jest
       .mocked(getBalances)
       .mockResolvedValue({ allowanceSats: balance, budgetRemainingSats: null });

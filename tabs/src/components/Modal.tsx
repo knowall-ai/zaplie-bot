@@ -11,6 +11,16 @@ import styles from './Modal.module.css';
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 
+// A control inside a disabled fieldset is disabled too, though it carries no
+// disabled attribute of its own: leave it out, or Tab stops wrapping while a
+// form is busy.
+const focusableIn = (root: HTMLElement | null): HTMLElement[] =>
+  root
+    ? Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        element => !element.closest('fieldset:disabled'),
+      )
+    : [];
+
 interface ModalProps {
   title: string;
   onClose: () => void;
@@ -40,7 +50,7 @@ const Modal: FunctionComponent<ModalProps> = ({
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
-    const first = bodyRef.current?.querySelector<HTMLElement>(FOCUSABLE);
+    const first = focusableIn(bodyRef.current)[0];
     (first || panel)?.focus();
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -52,9 +62,7 @@ const Modal: FunctionComponent<ModalProps> = ({
         return;
       }
       if (event.key !== 'Tab' || !panel) return;
-      const focusable = Array.from(
-        panel.querySelectorAll<HTMLElement>(FOCUSABLE),
-      );
+      const focusable = focusableIn(panel);
       if (focusable.length === 0) {
         event.preventDefault();
         panel.focus();
@@ -62,7 +70,14 @@ const Modal: FunctionComponent<ModalProps> = ({
       }
       const firstEl = focusable[0];
       const lastEl = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === firstEl) {
+      // Backwards from the first control, from the panel itself (focused
+      // when the body has nothing focusable) or from outside: the last one.
+      if (
+        event.shiftKey &&
+        (document.activeElement === firstEl ||
+          document.activeElement === panel ||
+          !panel.contains(document.activeElement))
+      ) {
         event.preventDefault();
         lastEl.focus();
       } else if (

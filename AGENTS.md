@@ -70,8 +70,12 @@ deployable components in one repository:
   the sender's turn (Teams' 15-second response limit); tracked on the bot
   instance so tests can settle it (`settleBackgroundWork`).
 - **Wallets (least privilege, `docs/LNBITS_MIGRATION.adoc`)**: Zaplie never
-  logs in to the wallet backend (LNbits) and never calls its admin API; tests
-  in both packages fail if a source file does. It spends only over Nostr
+  logs in to the wallet backend (LNbits) and never calls its admin API. Two
+  source scans are tripwires for it: the bot's (`src/`, `.ts` and `.js`,
+  tests skipped; `src/services/peopleDirectory.test.ts`) and the portal
+  backend's (top-level `tabs/backend/*.js`; `lnbitsClient.test.js`). They
+  read file text only, so they do not cover `functions/` or a path built at
+  run time. It spends only over Nostr
   Wallet Connect: each person's Allowance wallet and the Treasury is an NWC
   connection with a budget (`tabs/backend/nwcWallet.js`), encrypted in
   `people.json` / `ZAPLIE_TREASURY_NWC`. The Fund keeps its admin key for the
@@ -182,10 +186,10 @@ table):
 
 - **Bot**: `BOT_ID`, `BOT_PASSWORD`, `BOT_DOMAIN`, `AAD_APP_CLIENT_ID`,
   `AAD_APP_TENANT_ID`, `TAB_BACKEND_TOKEN` + `WEBSITE_API_URL` (the people
-  directory, which also pays). No wallet setting at all: the portal backend
-  holds `ZAPLIE_TREASURY_NWC`, `ALLOWANCE_FUND_ADMINKEY`, `ZAPLIE_STORE_KEY`
-  and `LNBITS_URL`,
-  `LEADERBOARD_WINDOW_DAYS` (1 to 365; also the assistant's default window),
+  directory, which also pays; https in production). The bot has no wallet
+  setting at all (the portal backend holds `ZAPLIE_TREASURY_NWC`,
+  `ALLOWANCE_FUND_ADMINKEY`, `ZAPLIE_STORE_KEY` and `LNBITS_URL`). Also on
+  the bot: `LEADERBOARD_WINDOW_DAYS` (1 to 365; also the assistant's default window),
   `LEADERBOARD_TOP_N` (1 to 100; values outside either range fail closed),
   `ZAP_MAX_RECIPIENTS` (1 or more, default 3; a malformed value stops the
   bot at startup),
@@ -204,8 +208,6 @@ table):
 
 ## Known Gotchas (do not "fix" silently — raise or ticket them)
 
-- `src/setupProxy.js` references `NBITS_NODE_URL` (missing `L`) — likely dead
-  code.
 - The reward-name API has two halves with different access: `GET
   /api/reward-name` is open (the portal reads the label before sign-in) and
   `POST /api/reward-name` needs a verified MSAL ID token with the
@@ -246,10 +248,15 @@ table):
   deploy to the `zappie-dev` App Service (slot per PR / `testing`); the bot is
   deployed via `teamsapp deploy`, not CI.
 - People are Zaplie's, not LNbits': `people.json` under `ZAPLIE_DATA_DIR`
-  on the portal backend. Losing it (or `ZAPLIE_STORE_KEY`) loses the
-  Allowance NWC connections, not the sats: the wallets still exist under
-  `zaplie.service` and can be re-linked from Settings. Back it up with the
-  rest of the data directory.
+  on the portal backend. Losing it loses the Allowance NWC connections, not
+  the sats: the wallets still exist where they were made (provisioned ones
+  under `zaplie.service`, hand-linked ones on whatever backend their NWC
+  connection came from) and can be linked again from Settings. Losing
+  `ZAPLIE_STORE_KEY` is different: the stored
+  connections cannot be opened and linking fails too, because it reads every
+  record first; follow `docs/LNBITS_MIGRATION.adoc` (Rollback, *Store key*).
+  Back the file up with the rest of the data directory and keep the key in
+  Key Vault.
 
 ## Documentation
 
@@ -279,4 +286,5 @@ Those calls carry the portal's internal token or reach wallets, so a raw
 
 User-typed amounts are parsed with `parseSatsAmount`
 (`src/utils/satsAmount.ts`), never `Number()` or `parseInt` alone; env
-ceilings with `positiveIntFromEnv` (including `ZAP_MAX_RECIPIENTS`).
+ceilings with `positiveIntFromEnv`/`boundedPositiveIntFromEnv` (including
+`ZAP_MAX_RECIPIENTS` and the `LEADERBOARD_*` ranges).

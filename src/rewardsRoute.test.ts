@@ -25,6 +25,7 @@ import { RewardBudget } from './services/fetchRewardPolicy';
 import { RewardAmount, RewardError } from './services/rewardsService';
 import {
   payReward as payRewardThroughPortal,
+  PaymentNotAttemptedError,
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
 } from './services/peopleDirectory';
@@ -249,6 +250,24 @@ describe('POST /api/v1/rewards idempotency', () => {
     expect(fs.existsSync(storePath)).toBe(false);
   });
 
+  test('a reason over 500 characters is a 400 and neither ledger is written', async () => {
+    const url = await startServer();
+
+    const response = await post(url, {
+      body: { ...validBody, reason: 'x'.repeat(501) },
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.text).toContain('reason must be at most 500 characters');
+    expect(fs.existsSync(storePath)).toBe(false);
+    expect(
+      fs.existsSync(
+        path.join(path.dirname(storePath), 'bot-reward-budget.json'),
+      ),
+    ).toBe(false);
+    expect(mockedPayInvoice).not.toHaveBeenCalled();
+  });
+
   test('the first request pays once and returns 200', async () => {
     const url = await startServer();
 
@@ -397,6 +416,30 @@ describe('POST /api/v1/rewards idempotency', () => {
     expect(failed.status).toBe(500);
     expect(redelivered.status).toBe(409);
     expect(mockedPayInvoice).toHaveBeenCalledTimes(1);
+  });
+
+  test('a payment request that could not be built releases the key and the budget', async () => {
+    mockedPayInvoice.mockRejectedValueOnce(
+      new PaymentNotAttemptedError(
+        'The portal connection is not configured, so no payment was requested.',
+      ),
+    );
+    const url = await startServer({
+      now: () => Date.parse('2026-10-29T12:00:00Z'),
+    });
+
+    const failed = await post(url);
+
+    expect(failed.status).not.toBe(409);
+    expect(JSON.parse(failed.text)).not.toMatchObject({ status: 'uncertain' });
+    await expect(ledger.get(rewardKey('delivery-1'))).resolves.toBeUndefined();
+    await expect(budgetLedger.spent('week:2026-W44')).resolves.toBe(0);
+
+    // Once the setting is fixed, the same delivery pays.
+    const redelivered = await post(url);
+    expect(redelivered.status).toBe(200);
+    expect(mockedPayInvoice).toHaveBeenCalledTimes(2);
+    await expect(budgetLedger.spent('week:2026-W44')).resolves.toBe(21);
   });
 
   test('a pending reward returns 202 and replays 202 without queueing twice', async () => {

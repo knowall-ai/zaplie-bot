@@ -14,6 +14,7 @@ import type { TurnContext } from 'botbuilder';
 import { FetchUserMiddleware } from './fetchUserMiddleware';
 import { UserService } from './userService';
 import { memberVerdict, parseGuestAllowlist } from './memberGate';
+import { PersonRemovedError } from './peopleDirectory';
 
 const HOME = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const OTHER = '11111111-2222-3333-4444-555555555555';
@@ -240,5 +241,55 @@ describe('memberVerdict', () => {
 
   test('a lone "@" is not a domain that matches everyone', () => {
     expect([...parseGuestAllowlist('@').domains]).toEqual([]);
+  });
+});
+
+describe('FetchUserMiddleware and a person an admin removed', () => {
+  const removedTurn = async (activity: Record<string, unknown>) => {
+    jest.spyOn(TeamsInfo, 'getMember').mockResolvedValue({
+      id: '29:someone',
+      userRole: 'user',
+      tenantId: HOME,
+    } as never);
+    jest
+      .spyOn(UserService.prototype, 'ensureUserSetup')
+      .mockRejectedValue(
+        new PersonRemovedError(
+          'You were removed from Zaplie by an administrator.',
+        ),
+      );
+    const next = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const context = makeContext({
+      from: { id: '29:someone', aadObjectId: 'aad-someone' },
+      ...activity,
+    });
+    await new FetchUserMiddleware(UserService.getInstance()).onTurn(
+      context,
+      next,
+    );
+    return { next, context };
+  };
+
+  test("a message is answered once, in the turn's language, and goes no further", async () => {
+    const { next, context } = await removedTurn({
+      type: 'message',
+      locale: 'en-US',
+    });
+    expect(next).not.toHaveBeenCalled();
+    expect(context.sendActivity).toHaveBeenCalledWith(
+      'You are no longer set up in Zaplie. Ask a Zaplie admin.',
+    );
+
+    const spanish = await removedTurn({ type: 'message', locale: 'es-MX' });
+    expect(spanish.next).not.toHaveBeenCalled();
+    expect(spanish.context.sendActivity).toHaveBeenCalledWith(
+      'Ya no estás dado de alta en Zaplie. Pídele ayuda a un administrador de Zaplie.',
+    );
+  });
+
+  test('any other turn ends quietly', async () => {
+    const { next, context } = await removedTurn({ type: 'conversationUpdate' });
+    expect(next).not.toHaveBeenCalled();
+    expect(context.sendActivity).not.toHaveBeenCalled();
   });
 });

@@ -87,3 +87,51 @@ test('no backend module calls /api/v1/auth or /users/api/v1', () => {
     });
   assert.deepEqual(offenders, []);
 });
+
+test('LNbits requests never follow a redirect', async (t) => {
+  withEnv(t, { LNBITS_URL: 'https://lnbits.test' });
+  let seen;
+  global.fetch = async (_url, init) => {
+    seen = init;
+    return ok({});
+  };
+  await lnbitsRequest('/api/v1/wallet', { walletKey: 'k'.repeat(32) });
+  assert.equal(seen.redirect, 'error');
+
+  global.fetch = async () => {
+    throw Object.assign(new TypeError('fetch failed'), { cause: new Error('unexpected redirect') });
+  };
+  await assert.rejects(
+    lnbitsRequest('/api/v1/wallet', { walletKey: 'k'.repeat(32) }),
+    (error) =>
+      error.name === 'WalletGatewayError' &&
+      error.status === 502 &&
+      error.message === 'LNbits request failed' &&
+      !error.message.includes('k'.repeat(32)),
+  );
+});
+
+test('LNBITS_URL must use https; http only for localhost', () => {
+  const { lnbitsUrl, publicLnbitsHost } = require('./lnbitsConfig');
+  assert.throws(() => lnbitsUrl({ LNBITS_URL: 'http://bank.example' }), (error) => error.status === 503 && /must use https/.test(error.message));
+  assert.throws(() => lnbitsUrl({ LNBITS_URL: 'ftp://bank.example' }), /must use https/);
+  assert.throws(() => lnbitsUrl({ LNBITS_URL: 'not a url' }), /must use https/);
+  assert.equal(lnbitsUrl({ LNBITS_URL: 'https://bank.example/' }), 'https://bank.example');
+  assert.equal(lnbitsUrl({ LNBITS_URL: 'http://localhost:5000' }), 'http://localhost:5000');
+  assert.equal(lnbitsUrl({ LNBITS_URL: 'http://127.0.0.1:5000/' }), 'http://127.0.0.1:5000');
+  assert.equal(lnbitsUrl({ LNBITS_URL: 'http://[::1]:5000' }), 'http://[::1]:5000');
+  assert.equal(publicLnbitsHost({ LNBITS_URL: 'https://bank.example/' }), 'bank.example');
+  assert.equal(publicLnbitsHost({ LNBITS_URL: 'http://localhost:5000' }), 'localhost:5000');
+  assert.equal(publicLnbitsHost({ LNBITS_URL: 'http://bank.example' }), 'bank.example');
+});
+
+test('an http LNBITS_URL is refused before any request is sent', async (t) => {
+  withEnv(t, { LNBITS_URL: 'http://bank.example' });
+  let calls = 0;
+  global.fetch = async () => {
+    calls += 1;
+    return ok({});
+  };
+  await assert.rejects(lnbitsRequest('/api/v1/wallet', { walletKey: 'k'.repeat(32) }), /must use https/);
+  assert.equal(calls, 0);
+});

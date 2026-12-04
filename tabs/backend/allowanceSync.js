@@ -140,12 +140,15 @@ const oldestFirst = (a, b) =>
  * @param input.state the sync store (byPerson: what Zaplie last wrote)
  * @param input.peopleComplete false when the people directory is provably
  *   short of its announced total: nobody missing from it is a leaver then
+ * @param input.removedOids people an admin removed from the directory: each
+ *   is a leaver even while the directory is not complete
  * @param input.allowMassDelete the admin's explicit consent to delete more
  *   leavers than the mass-delete guard allows
  */
 const planAllowanceSync = ({
   people,
   peopleComplete = true,
+  removedOids = [],
   allowMassDelete = false,
   payLinks = {},
   allowances,
@@ -161,6 +164,7 @@ const planAllowanceSync = ({
   const enabled = isPolicyActive(policy);
   const overwrite = overwriteDrift || policy.overwriteDrift === true;
   const excluded = new Set(policy.excludedOids || []);
+  const removed = new Set(removedOids || []);
   const fundWallets = fund?.configured ? fund.wallets || [] : [];
   const fundIds = new Set(fundWallets.map((wallet) => wallet.id));
   const actions = [];
@@ -206,6 +210,18 @@ const planAllowanceSync = ({
     revision: row.revision,
   });
 
+  const peopleByOid = new Map();
+  for (const person of people || []) {
+    if (person && OID_PATTERN.test(person.oid || '')) {
+      peopleByOid.set(person.oid, person);
+    }
+  }
+  const inScope = [...peopleByOid.values()].filter((person) => !excluded.has(person.oid));
+
+  // Schedules left alone because their person is missing from a list that is
+  // short of its total (primaries and duplicates alike).
+  let incompleteLeavers = 0;
+
   // Duplicates: the oldest schedule stays, the rest go (paused while disabled).
   const primaryByOid = new Map();
   for (const [oid, list] of rowsByOid) {
@@ -219,6 +235,11 @@ const planAllowanceSync = ({
         // Deleting it would drop the claim the extension is reconciling.
         actions.push({ kind: 'defer', oid, reason: 'payment-in-flight', ...rowRef(extra) });
         keepLoad(extra);
+      } else if (enabled && peopleComplete === false && !peopleByOid.has(oid) && !removed.has(oid)) {
+        // Nobody knows who this is yet: leave all of their schedules alone.
+        actions.push({ kind: 'defer', oid, reason: 'people-incomplete', ...rowRef(extra) });
+        keepLoad(extra);
+        incompleteLeavers += 1;
       } else if (enabled) {
         actions.push({ kind: 'delete', oid, reason: 'duplicate', ...rowRef(extra) });
         walletCounts.set(extra.wallet, walletCounts.get(extra.wallet) - 1);
@@ -234,17 +255,8 @@ const planAllowanceSync = ({
     }
   }
 
-  const peopleByOid = new Map();
-  for (const person of people || []) {
-    if (person && OID_PATTERN.test(person.oid || '')) {
-      peopleByOid.set(person.oid, person);
-    }
-  }
-  const inScope = [...peopleByOid.values()].filter((person) => !excluded.has(person.oid));
-
   // Leavers: schedules for nobody in scope (gone from LNbits, or excluded).
   let leaverDeletes = 0;
-  let incompleteLeavers = 0;
   for (const [oid, row] of primaryByOid) {
     const person = peopleByOid.get(oid);
     if (person && !excluded.has(oid)) continue;
@@ -268,8 +280,9 @@ const planAllowanceSync = ({
       }
       continue;
     }
-    if (reason === 'leaver' && peopleComplete === false) {
-      // Missing from a list that is short of its total is not proof of leaving.
+    if (reason === 'leaver' && peopleComplete === false && !removed.has(oid)) {
+      // Missing from a list that is short of its total is not proof of
+      // leaving; an admin's removal is.
       actions.push({ kind: 'defer', oid, reason: 'people-incomplete', ...rowRef(row) });
       keepLoad(row);
       incompleteLeavers += 1;
@@ -291,10 +304,12 @@ const planAllowanceSync = ({
     if (reason === 'leaver') leaverDeletes += 1;
   }
 
+  // A warning, not a blocker: the uncertain rows are already deferred (left
+  // untouched), and blocking would also hold back an admin's explicit removal.
   if (incompleteLeavers > 0) {
-    blockers.push({
+    warnings.push({
       code: 'people-incomplete',
-      message: `LNbits returned fewer users than it announced; ${incompleteLeavers} schedule(s) would look like leavers, so nothing is deleted`,
+      message: `${incompleteLeavers} schedule(s) are for people who are not in the people list; they are left as they are until the list is marked complete (Settings, People)`,
     });
   }
   const massDeleteLimit = Math.max(
@@ -314,16 +329,23 @@ const planAllowanceSync = ({
       message: `${inScope.length} people exceed ALLOWANCE_MAX_PEOPLE (${maxPeople})`,
     });
   }
-  if (enabled && !publicHost) {
+  // The public host is needed only to build an address nobody recorded.
+  if (enabled && !publicHost && inScope.some((person) => person.walletId && !person.lightningAddress)) {
     blockers.push({
       code: 'no-public-host',
       message: 'LNBITS_PUBLIC_HOST (or LNBITS_NODE_URL) is needed for Lightning addresses',
     });
   }
-  if (inScope.length === 0 && primaryByOid.size > 0 && enabled) {
+  // A removed person's schedule is a proven leaver's, and a deferred schedule
+  // is left alone. The guard is for a delete nobody confirmed: an empty list
+  // must not plan those.
+  const unconfirmedDelete = actions.some(
+    (action) => action.kind === 'delete' && action.reason !== 'duplicate' && !removed.has(action.oid),
+  );
+  if (inScope.length === 0 && unconfirmedDelete && enabled) {
     blockers.push({
       code: 'no-people',
-      message: 'LNbits returned nobody while schedules exist; refusing to delete them all',
+      message: 'The people list is empty while schedules exist; refusing to delete them all',
     });
   }
 
@@ -856,6 +878,11 @@ const gatherSnapshot = async ({
   const peopleComplete =
     listed.complete === true && (announced === null || users.length >= announced);
   const people = peopleFromUsers(users);
+  // People an admin removed (the directory's tombstones): proven leavers.
+  const removedOids = (Array.isArray(listed.removed) ? listed.removed : [])
+    .filter((oid) => typeof oid === 'string')
+    .map((oid) => oid.toLowerCase())
+    .filter((oid) => OID_PATTERN.test(oid));
   const wallets = new Map();
   const payLinks = {};
   const fundIds = new Set(fundOrder);
@@ -921,6 +948,7 @@ const gatherSnapshot = async ({
         ...(lightningAddress ? { lightningAddress } : {}),
       })),
       peopleComplete,
+      removedOids,
       payLinks,
       allowances,
       fund: { configured: clients.size > 0, wallets: fundWallets },

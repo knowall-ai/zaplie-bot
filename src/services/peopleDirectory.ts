@@ -21,8 +21,24 @@ import { isRecord } from '../utils/typeGuards';
 
 const DIRECTORY_TIMEOUT_MS = 10000;
 // A payment waits for the wallet (NWC over a relay) and the recipient's
-// Lightning address; longer than a read, shorter than Teams' patience.
+// Lightning address, so it gets longer than a read. It is longer than the 15
+// seconds Teams gives a card submit: when a payment is that slow Teams shows
+// its own error while the turn carries on, records the payment and sends its
+// reply (issue 573).
 const PAYMENT_TIMEOUT_MS = 25000;
+// After an uncertain answer the same request (same key) is posted again this
+// many times: the portal replays its stored outcome or joins the payment still
+// in flight, and never pays twice. Further re-asks happen when the card is
+// submitted again.
+const REASK_ATTEMPTS = 1;
+
+// The person was removed from Zaplie by an admin: refused until re-added.
+export class PersonRemovedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PersonRemovedError';
+  }
+}
 
 interface DirectoryPerson {
   oid: string;
@@ -38,6 +54,19 @@ export class PaymentNotSentError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'PaymentNotSentError';
+  }
+}
+
+// The request could not be built (WEBSITE_API_URL or TAB_BACKEND_TOKEN):
+// nothing left this process. Never PaymentNotSentError: on a re-ask that
+// would release a hold on an earlier payment that may have settled.
+export class PaymentNotAttemptedError extends Error {
+  constructor(
+    message: string,
+    readonly cause?: unknown,
+  ) {
+    super(message);
+    this.name = 'PaymentNotAttemptedError';
   }
 }
 
@@ -77,17 +106,45 @@ const readJson = async (response: Response, what: string): Promise<unknown> => {
   return response.json();
 };
 
+const stringOrNull = (value: unknown): boolean =>
+  value === null || typeof value === 'string';
+
+// Every field the bot reads is checked here, so a malformed answer fails
+// loudly instead of reaching a card or a payment as the wrong type.
 const toPerson = (value: unknown, what: string): DirectoryPerson => {
   if (
     !isRecord(value) ||
     typeof value.oid !== 'string' ||
     value.oid === '' ||
     typeof value.displayName !== 'string' ||
-    !isRecord(value.receive)
+    !(value.email === undefined || stringOrNull(value.email)) ||
+    !(
+      value.allowanceWalletId === undefined ||
+      stringOrNull(value.allowanceWalletId)
+    ) ||
+    !isRecord(value.receive) ||
+    !(
+      value.receive.lightningAddress === undefined ||
+      stringOrNull(value.receive.lightningAddress)
+    )
   ) {
     throw new Error(`${what}: the directory returned an invalid person`);
   }
-  return value as unknown as DirectoryPerson;
+  return {
+    oid: value.oid,
+    displayName: value.displayName,
+    email: typeof value.email === 'string' ? value.email : '',
+    allowanceWalletId:
+      typeof value.allowanceWalletId === 'string'
+        ? value.allowanceWalletId
+        : null,
+    receive: {
+      lightningAddress:
+        typeof value.receive.lightningAddress === 'string'
+          ? value.receive.lightningAddress
+          : null,
+    },
+  };
 };
 
 const toUser = (person: DirectoryPerson): User => ({
@@ -116,17 +173,28 @@ export async function ensurePerson(input: {
   displayName?: string;
   email?: string;
 }): Promise<EnsuredPerson> {
-  const body = await readJson(
-    await directoryFetch('/people/ensure', {
-      method: 'POST',
-      body: JSON.stringify({
-        aadObjectId: input.aadObjectId,
-        ...(input.displayName ? { displayName: input.displayName } : {}),
-        ...(input.email ? { email: input.email } : {}),
-      }),
+  const response = await directoryFetch('/people/ensure', {
+    method: 'POST',
+    body: JSON.stringify({
+      aadObjectId: input.aadObjectId,
+      ...(input.displayName ? { displayName: input.displayName } : {}),
+      ...(input.email ? { email: input.email } : {}),
     }),
-    'ensurePerson',
-  );
+  });
+  if (response.status === 403) {
+    const refusal: unknown = await response
+      .clone()
+      .json()
+      .catch(() => null);
+    if (isRecord(refusal) && refusal.code === 'REMOVED') {
+      throw new PersonRemovedError(
+        typeof refusal.error === 'string'
+          ? refusal.error
+          : 'Removed from Zaplie by an administrator.',
+      );
+    }
+  }
+  const body = await readJson(response, 'ensurePerson');
   if (!isRecord(body)) {
     throw new Error('ensurePerson: the directory returned no body');
   }
@@ -158,55 +226,126 @@ export async function getPerson(oid: string): Promise<User | null> {
   return toUser(toPerson(body.person, 'getPerson'));
 }
 
-// Shared by both payment routes: the portal's `outcome` decides. Anything
+type PaymentAnswer =
+  | { kind: 'paid'; paymentHash: string }
+  | { kind: 'not_paid'; message: string }
+  | { kind: 'uncertain'; message: string; cause?: unknown };
+
+// One request to a payment route. The portal's `outcome` decides. Anything
 // without an explicit 'not_paid' (a timeout, a dropped connection, a body
-// that does not parse) may have paid, so it is uncertain.
-const pay = async (route: string, payload: object): Promise<string> => {
+// that does not parse, 'unknown') may have paid, so it is uncertain. A
+// 'not_paid' for a reused key is uncertain too: the key's first payment may
+// have paid, so "not sent" would invite a second one.
+const askToPay = async (
+  route: string,
+  body: string,
+): Promise<PaymentAnswer> => {
   let response: Response;
   try {
     response = await directoryFetch(
       route,
-      { method: 'POST', body: JSON.stringify(payload) },
+      { method: 'POST', body },
       PAYMENT_TIMEOUT_MS,
     );
   } catch (error) {
-    throw new PaymentOutcomeUncertainError(
-      'The payment request did not get an answer from the portal.',
+    return {
+      kind: 'uncertain',
+      message: 'The payment request did not get an answer from the portal.',
+      cause: error,
+    };
+  }
+  const answer: unknown = await response.json().catch(() => null);
+  if (
+    response.ok &&
+    isRecord(answer) &&
+    answer.outcome === 'paid' &&
+    typeof answer.paymentHash === 'string' &&
+    answer.paymentHash !== ''
+  ) {
+    return { kind: 'paid', paymentHash: answer.paymentHash };
+  }
+  const message =
+    isRecord(answer) && typeof answer.error === 'string'
+      ? answer.error
+      : `The payment failed (status: ${response.status}).`;
+  if (
+    isRecord(answer) &&
+    answer.outcome === 'not_paid' &&
+    answer.code !== 'IDEMPOTENCY_KEY_REUSED'
+  ) {
+    return { kind: 'not_paid', message };
+  }
+  return { kind: 'uncertain', message };
+};
+
+// Shared by both payment routes. The request body is built once: a re-ask
+// is byte-for-byte the first request, same idempotency key included.
+const pay = async (route: string, payload: object): Promise<string> => {
+  try {
+    tabBackendApiUrl();
+    tabBackendAuthHeader();
+  } catch (error) {
+    throw new PaymentNotAttemptedError(
+      'The portal connection is not configured, so no payment was requested.',
       error,
     );
   }
-  const body: unknown = await response.json().catch(() => null);
-  if (
-    response.ok &&
-    isRecord(body) &&
-    body.outcome === 'paid' &&
-    typeof body.paymentHash === 'string' &&
-    body.paymentHash !== ''
+  const body = JSON.stringify(payload);
+  let answer = await askToPay(route, body);
+  for (
+    let reask = 0;
+    reask < REASK_ATTEMPTS && answer.kind === 'uncertain';
+    reask += 1
   ) {
-    return body.paymentHash;
+    answer = await askToPay(route, body);
   }
-  const message =
-    isRecord(body) && typeof body.error === 'string'
-      ? body.error
-      : `The payment failed (status: ${response.status}).`;
-  if (isRecord(body) && body.outcome === 'not_paid') {
-    throw new PaymentNotSentError(message);
+  if (answer.kind === 'paid') {
+    return answer.paymentHash;
   }
-  throw new PaymentOutcomeUncertainError(message);
+  if (answer.kind === 'not_paid') {
+    throw new PaymentNotSentError(answer.message);
+  }
+  throw new PaymentOutcomeUncertainError(answer.message, answer.cause);
+};
+
+// A local refusal, before any request. Deliberately a plain RangeError and
+// never PaymentNotSentError: on a re-ask, "not sent" releases the hold on a
+// payment that may have settled, while any other error leaves it unknown.
+// The ceilings are not repeated here: the bot checks them before (zapBudget,
+// the rewards service) and the portal after, under its own setting.
+const requirePositiveWholeSats = (amountSats: unknown): number => {
+  if (
+    typeof amountSats !== 'number' ||
+    !Number.isSafeInteger(amountSats) ||
+    amountSats <= 0
+  ) {
+    throw new RangeError('The payment amount must be a whole number above 0.');
+  }
+  return amountSats;
 };
 
 /**
  * Pays a zap from the sender's Allowance wallet to another directory member.
  * `idempotencyKey` must stay the same for every retry of one zap, so the
- * portal pays it at most once. Resolves the payment hash.
+ * portal pays it at most once. Resolves the payment hash. The body is built
+ * from the named fields only, in a fixed order.
  */
-export const payZap = (input: {
+export const payZap = async (input: {
   senderOid: string;
   recipientOid: string;
   amountSats: number;
   memo: string;
   idempotencyKey: string;
-}): Promise<string> => pay('/zaps', input);
+}): Promise<string> => {
+  const amountSats = requirePositiveWholeSats(input.amountSats);
+  return pay('/zaps', {
+    senderOid: input.senderOid,
+    recipientOid: input.recipientOid,
+    amountSats,
+    memo: input.memo,
+    idempotencyKey: input.idempotencyKey,
+  });
+};
 
 export interface RewardDetails {
   eventType?: string;
@@ -217,15 +356,28 @@ export interface RewardDetails {
   level?: string;
 }
 
-/** Pays an automation reward from the Treasury to a directory member. */
-export const payReward = (input: {
+/**
+ * Pays an automation reward from the Treasury to a directory member. The body
+ * is built from the named fields only, in a fixed order.
+ */
+export const payReward = async (input: {
   recipientOid: string;
   recipientLabel: string;
   amountSats: number;
   memo: string;
   reward: RewardDetails;
   idempotencyKey: string;
-}): Promise<string> => pay('/rewards', input);
+}): Promise<string> => {
+  const amountSats = requirePositiveWholeSats(input.amountSats);
+  return pay('/rewards', {
+    recipientOid: input.recipientOid,
+    recipientLabel: input.recipientLabel,
+    amountSats,
+    memo: input.memo,
+    reward: input.reward,
+    idempotencyKey: input.idempotencyKey,
+  });
+};
 
 export interface PersonBalances {
   allowanceSats: number | null;
@@ -260,13 +412,29 @@ export interface ZapRecord {
   time: number; // Unix seconds
   amountSats: number;
   memo: string;
-  from: { oid: string | null; displayName: string };
-  to: { oid: string | null; displayName: string };
+  // displayName is not checked by listZaps (so it is whatever the portal
+  // sent) and nothing reads it.
+  from: { oid: string | null; displayName?: unknown };
+  to: { oid: string | null; displayName?: unknown };
 }
 
 /** Every zap and reward Zaplie paid, newest first, optionally since a time. */
+const MAX_SINCE_SECONDS = 999_999_999_999;
+
 export async function listZaps(sinceSeconds?: number): Promise<ZapRecord[]> {
-  const query = sinceSeconds ? `?since=${Math.floor(sinceSeconds)}` : '';
+  // Omitted means everything. Otherwise the portal's own rule
+  // (directoryRoutes.js): a whole number of seconds from 1 to 999999999999.
+  if (
+    sinceSeconds !== undefined &&
+    (!Number.isSafeInteger(sinceSeconds) ||
+      sinceSeconds < 1 ||
+      sinceSeconds > MAX_SINCE_SECONDS)
+  ) {
+    throw new RangeError(
+      'listZaps: since must be a whole number of seconds from 1 to 999999999999.',
+    );
+  }
+  const query = sinceSeconds === undefined ? '' : `?since=${sinceSeconds}`;
   const body = await readJson(
     await directoryFetch(`/zaps${query}`),
     'listZaps',
@@ -274,13 +442,28 @@ export async function listZaps(sinceSeconds?: number): Promise<ZapRecord[]> {
   if (!isRecord(body) || !Array.isArray(body.zaps)) {
     throw new Error('listZaps: the directory returned no zaps array');
   }
-  return body.zaps.filter(
+  const party = (value: unknown): boolean =>
+    isRecord(value) && (value.oid === null || typeof value.oid === 'string');
+  // A bad row is dropped, not thrown: one unreadable record must not blank
+  // the leaderboard or the history. The portal writes and validates these
+  // rows itself, so a dropped row is a portal defect: it is counted in the log.
+  const rows: unknown[] = body.zaps;
+  const zaps = rows.filter(
     (zap): zap is ZapRecord =>
       isRecord(zap) &&
       typeof zap.paymentHash === 'string' &&
+      (zap.kind === 'zap' || zap.kind === 'reward') &&
       typeof zap.amountSats === 'number' &&
       typeof zap.time === 'number' &&
-      isRecord(zap.from) &&
-      isRecord(zap.to),
+      (zap.memo === undefined || typeof zap.memo === 'string') &&
+      party(zap.from) &&
+      party(zap.to),
+  );
+  const dropped = rows.length - zaps.length;
+  if (dropped > 0) {
+    console.warn(`listZaps: dropped ${dropped} unreadable zap record(s).`);
+  }
+  return zaps.map(zap =>
+    typeof zap.memo === 'string' ? zap : { ...zap, memo: '' },
   );
 }

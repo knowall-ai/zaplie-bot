@@ -23,14 +23,14 @@ export interface GetRecentZapsOptions {
   userAadObjectId?: string; // matches zaps where the user is either sender or receiver
 }
 
-// What a team-wide read could not see. `partial` is the bit callers must act
-// on: it means the numbers below are a floor, not a total, so the assistant can
-// hedge instead of stating an incomplete ranking as fact.
+// What a team-wide read could not see. History now comes from one read of the
+// portal's own records, so these are fixed values (not partial, nothing
+// skipped or truncated), kept only for the callers' shape.
 export interface ZapReadCoverage {
-  partial: boolean;
-  skippedUsers: number; // users whose wallet list could not be read
-  skippedWallets: number; // wallets whose payments could not be read
-  truncated: boolean; // paging stopped at MAX_PAYMENT_PAGES
+  partial: boolean; // always false
+  skippedUsers: number; // always 0
+  skippedWallets: number; // always 0
+  truncated: boolean; // always false
 }
 
 export interface ZapActivityResult extends ZapReadCoverage {
@@ -46,7 +46,9 @@ export async function getZapActivity(
 
   const [users, records] = await Promise.all([
     listPeople(),
-    listZaps(sinceTimestamp),
+    // listZaps takes whole seconds; no window (or 0, as the filter below
+    // reads it) asks for everything.
+    listZaps(sinceTimestamp ? Math.floor(sinceTimestamp) : undefined),
   ]);
   const userById = new Map(users.map(user => [user.id.toLowerCase(), user]));
   const person = (oid: string | null): User | null =>
@@ -107,17 +109,11 @@ export interface ZapLeaderboard extends ZapReadCoverage {
 }
 
 // Ranks recognition given, not money held: a Private wallet is the owner's own
-// balance (Zaplie cannot read it), so only zaps sent out of Allowance wallets
-// count.
+// balance (Zaplie cannot read it), so only zaps count.
 //
-// This is the same *measure* as the portal leaderboard
-// (tabs/src/components/Leaderboard.tsx) — sats sent, ranked per user — but it is
-// stricter about what counts: the portal sums every outgoing payment from any
-// mapped wallet minus "Weekly Allowance cleared", while this reuses
-// getRecentZaps(), which additionally requires the payment to leave an Allowance
-// wallet and to carry Zaplie's zap metadata. The bot therefore excludes
-// outgoing payments the portal would still count, such as a withdrawal to an
-// external invoice. Expect small differences until the two converge.
+// It reads getZapActivity(), which counts the portal's own records of kind
+// `zap` (rewards from the Treasury are left out), ranked by sats sent per
+// person.
 export async function getZapLeaderboard(
   options: { sinceTimestamp?: number } = {},
 ): Promise<ZapLeaderboard> {

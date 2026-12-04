@@ -23,7 +23,7 @@
 | A ledger lock is still held. Check the bot's startup log: `Zap ledger lock ... was <n>s old at startup and has been removed as crash-left` means it recovered on its own (reconcile any `processing` or `unknown` record the next line counts); `Zap ledger lock ... is <n>s old and may belong to a live process; leaving it` means the lock was younger than `ZAPLIE_LEDGER_STALE_LOCK_MS` (default 30 s) at boot. Restart the bot once more after 30 seconds, or follow the lock recovery procedure in `docs/DEPLOYMENT.adoc` (Persistent application state). Never delete `bot-zap-ledger.json` or a record in it to make zaps work again
 
 | `send zap` card submits but payment fails
-| Check `LNBITS_ADMINKEY` and `LNBITS_NODE_URL`; confirm the sender's Allowance wallet has sufficient balance and the LNbits instance is reachable from the bot
+| The bot pays through the portal: check the bot's `WEBSITE_API_URL` and `TAB_BACKEND_TOKEN`, then the portal's `LNBITS_URL` and the sender's Allowance NWC connection (Settings, People and Allowance wallets; in LNbits, *NWC Provider*). Confirm the Allowance wallet has the balance and its NWC budget for the period is not used up
 
 | Tabs show a blank page or bounce to `/login`
 | `acquireTokenSilent` failed — verify `REACT_APP_AAD_CLIENT_ID` / `REACT_APP_TENANT_ID` and that the redirect URI `<origin>/auth-end` is registered on the AAD app
@@ -39,9 +39,6 @@
 
 | Reward name does not load / defaults to "Sats"
 | The Express backend (`tabs/backend/server.js`, port 5000) is not running, or `WEBSITE_API_URL` (bot side) points to the wrong host
-
-| Jest fails at the repo root
-| Expected — the root `test` script is unwired and `jest.config.ts` has no ts-jest transform; run `npx jest src/services/lnbitsService.test.ts` directly
 
 | PDF docs fail to build
 | Install the toolchain: `gem install asciidoctor-pdf asciidoctor-diagram` and `npm i -g @mermaid-js/mermaid-cli`; then run `bash docs/generate-docs.sh`

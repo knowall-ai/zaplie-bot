@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import {
   payReward as payRewardThroughPortal,
+  PaymentNotAttemptedError,
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
 } from './peopleDirectory';
@@ -15,6 +16,8 @@ import {
   PendingRewardWriteUncertainError,
 } from './pendingRewardsService';
 import { positiveIntFromEnv } from './envNumbers';
+
+const MAX_REASON_LENGTH = 500; // the portal's memo limit (tabs/backend/walletGateway.js)
 
 const GITHUB_REWARD_EVENT_TYPES = [
   'githubPrMerged',
@@ -150,6 +153,9 @@ export function parseRewardRequest(body: unknown): RewardRequest {
   }
   if (typeof reason !== 'string' || reason.trim().length === 0) {
     throw new RewardError('reason must be a non-empty string', 400);
+  }
+  if (reason.trim().length > MAX_REASON_LENGTH) {
+    throw new RewardError('reason must be at most 500 characters', 400);
   }
   if (source !== 'github') {
     throw new RewardError('source must be github', 400);
@@ -381,8 +387,13 @@ export async function payReward(
     return { paymentHash };
   } catch (error) {
     // A refusal before payment (no receive address, Treasury budget used
-    // up) is a plain error a retry may repeat; anything else may have paid.
-    if (error instanceof PaymentNotSentError) {
+    // up) or a request that could not be built (WEBSITE_API_URL or
+    // TAB_BACKEND_TOKEN) is a plain error a retry may repeat; anything else
+    // may have paid.
+    if (
+      error instanceof PaymentNotSentError ||
+      error instanceof PaymentNotAttemptedError
+    ) {
       throw error;
     }
     throw new RewardPaymentUncertainError(
