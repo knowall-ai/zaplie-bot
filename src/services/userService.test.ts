@@ -81,18 +81,27 @@ const newJoiner = {
   userPrincipalName: 'new@example.com',
 } as unknown as TeamsChannelAccount;
 
-// Construct the service the way src/index.ts does at startup, then (if that
-// succeeded) set up a brand-new user.
+// Construct the service the way src/index.ts does at startup, then set up a
+// brand-new user. Nothing is caught: a valid or blank value must get through
+// both steps.
 const startAndProvision = async (value: string | undefined) => {
   const { mod, lnbits } = load(value);
-  let startupError: Error | undefined;
-  try {
-    const service = mod.UserService.getInstance();
-    await service.ensureUserSetup(newJoiner);
-  } catch (error) {
-    startupError = error as Error;
+  const service = mod.UserService.getInstance();
+  await service.ensureUserSetup(newJoiner);
+  return { lnbits };
+};
+
+// A malformed value must be refused by getInstance() itself, the call
+// src/index.ts makes before it listens. ensureUserSetup is never reached here,
+// so a check that only ran while provisioning a user would fail these cases.
+const expectRefusedAtStartup = (value: string, message: RegExp) => {
+  const { mod, lnbits } = load(value);
+  expect(() => mod.UserService.getInstance()).toThrow(message);
+  const calls = Object.values(lnbits).filter(jest.isMockFunction);
+  expect(calls.length).toBeGreaterThanOrEqual(6);
+  for (const call of calls) {
+    expect(call).not.toHaveBeenCalled();
   }
-  return { lnbits, startupError };
 };
 
 beforeEach(() => {
@@ -162,27 +171,22 @@ describe('resolveInitialAllowance', () => {
 
 describe('UserService grants the configured allowance to a new user', () => {
   test('15000 tops up the new Allowance wallet with exactly 15000 sats', async () => {
-    const { lnbits, startupError } = await startAndProvision('15000');
-    expect(startupError).toBeUndefined();
+    const { lnbits } = await startAndProvision('15000');
     expect(lnbits.topUpWallet).toHaveBeenCalledTimes(1);
     expect(lnbits.topUpWallet).toHaveBeenCalledWith('w-allowance', 15000);
   });
 
   test('25000 tops up the new Allowance wallet with exactly 25000 sats', async () => {
-    const { lnbits, startupError } = await startAndProvision('25000');
-    expect(startupError).toBeUndefined();
+    const { lnbits } = await startAndProvision('25000');
     expect(lnbits.topUpWallet).toHaveBeenCalledTimes(1);
     expect(lnbits.topUpWallet).toHaveBeenCalledWith('w-allowance', 25000);
   });
 
   test.each(['25001', '1500000000'])(
-    '%p stops the service at startup and creates or funds nothing',
-    async value => {
-      const { lnbits, startupError } = await startAndProvision(value);
-      expect(lnbits.createUser).not.toHaveBeenCalled();
-      expect(lnbits.createWallet).not.toHaveBeenCalled();
-      expect(lnbits.topUpWallet).not.toHaveBeenCalled();
-      expect(startupError?.message).toMatch(
+    '%p stops the service at startup, before any LNbits call',
+    value => {
+      expectRefusedAtStartup(
+        value,
         /LNBITS_INITIAL_ALLOWANCE must be a whole number from 1 to 25000/,
       );
     },
@@ -192,21 +196,17 @@ describe('UserService grants the configured allowance to a new user', () => {
     ['unset', undefined],
     ['blank', '   '],
   ])('%s creates the user with no top-up', async (_label, value) => {
-    const { lnbits, startupError } = await startAndProvision(value);
-    expect(startupError).toBeUndefined();
+    const { lnbits } = await startAndProvision(value);
     expect(lnbits.createUser).toHaveBeenCalledTimes(1);
     expect(lnbits.createWallet.mock.calls[0]?.[2]).toBe('Allowance');
     expect(lnbits.topUpWallet).not.toHaveBeenCalled();
   });
 
   test.each(['1e3', '25,000', '+1', '0x10', '-5', '0'])(
-    '%p stops the service at startup and creates or funds nothing',
-    async value => {
-      const { lnbits, startupError } = await startAndProvision(value);
-      expect(lnbits.topUpWallet).not.toHaveBeenCalled();
-      expect(lnbits.createUser).not.toHaveBeenCalled();
-      expect(lnbits.createWallet).not.toHaveBeenCalled();
-      expect(startupError?.message).toMatch(
+    '%p stops the service at startup, before any LNbits call',
+    value => {
+      expectRefusedAtStartup(
+        value,
         /LNBITS_INITIAL_ALLOWANCE must be a positive integer/,
       );
     },
