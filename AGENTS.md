@@ -78,9 +78,28 @@ deployable components in one repository:
   `src/services/paymentExtra.ts`, never a `Wallet` object (which holds keys);
   the automation reward's `from` is `{ displayName }` only, because the bot
   holds the treasury wallet's admin key, not its wallet object.
+- **Portal wallets (least privilege, `docs/LNBITS_MIGRATION.adoc`)**: the
+  portal backend never logs in to the wallet backend (LNbits) and never calls
+  its admin API; a source scan is the tripwire (top-level
+  `tabs/backend/*.js`; `lnbitsClient.test.js`). It spends only over Nostr
+  Wallet Connect: each person's Allowance wallet and the Treasury is an NWC
+  connection with a budget (`tabs/backend/nwcWallet.js`), encrypted in
+  `people.json` / `ZAPLIE_TREASURY_NWC`. The Fund keeps its admin key for the
+  LNbits allowance extension only. The portal backend owns the people
+  directory (`peopleStore.js`, `walletDirectory.js`, `directoryRoutes.js`),
+  Zaplie's own zap records (`zapRecordStore.js`, which the feed and
+  leaderboards read, since NWC carries no LNbits `extra`), the wallet gateway
+  (`walletGateway.js`, `/api/wallet`) and onboarding (`walletProvisioner.js`
+  + `lnbitsProvisioner.js`: a short-lived LNbits token pasted for one admin
+  request, never stored).
+  **Payment policy:** an Allowance wallet pays only another directory member,
+  resolved server-side from their Entra id to their registered Lightning
+  address; never a client-supplied invoice or address, never the sender.
+  The bot keeps the LNbits client above until the bot from
+  https://github.com/knowall-ai/zaplie-bot/pull/560 is deployed.
 - **Tabs app**: routes `/feed`, `/users`, `/rewards`, `/wallet`, `/settings`
-  (MSAL-guarded via `RequireAuth`, which also provisions the signed-in
-  person's LNbits user and wallets through `POST /api/lnbits/users/me` on
+  (MSAL-guarded via `RequireAuth`, which also adds the signed-in person to
+  Zaplie's people directory through `POST /api/lnbits/users/me` on
   first use outside Teams), plus `/login`, `/auth-start`, `/auth-end`. A
   second build of the same source serves `https://getzapl.ie/portal/`
   (`PUBLIC_URL=/portal`).
@@ -230,6 +249,11 @@ table):
   accounts per request by default, orders nothing unless `sortby` is set, and
   reports `total: 0` once `offset` is past the end, so do not assume the
   default response contains the complete list.
+- People are Zaplie's, not LNbits': `people.json` under `ZAPLIE_DATA_DIR`
+  on the portal backend. Losing it (or `ZAPLIE_STORE_KEY`) loses the
+  Allowance NWC connections, not the sats: the wallets still exist under
+  `zaplie.service` and can be re-linked from Settings. Back it up with the
+  rest of the data directory.
 
 ## Documentation
 

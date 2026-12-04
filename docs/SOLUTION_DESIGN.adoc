@@ -31,7 +31,7 @@ flowchart TB
     end
     subgraph Tabs["Web App (tabs/)"]
         CRA[React SPA - MSAL auth]
-        BE[Express backend :5000 reward-name API]
+        BE[Express backend: people directory, NWC payments, zap records]
     end
     subgraph Func["Azure Functions"]
         F1[getUsers]
@@ -45,9 +45,9 @@ flowchart TB
     TB --> MW --> LNS
     TB --> BZL
     User -->|static tabs| CRA
-    CRA -->|X-Api-Key / Bearer| LN
-    CRA --> BE
+    CRA -->|same origin, Entra token| BE
     LNS -->|REST API| LN
+    BE -->|NWC NIP-47, Lightning addresses| LN
     F1 --> LN
     F2 --> LN
     F3 --> LN
@@ -68,7 +68,7 @@ flowchart TB
 | React 18, Create React App (react-scripts 5), React Router 6, MSAL (`@azure/msal-browser`/`@azure/msal-react`), Fluent UI 8, `@microsoft/teams-js`
 
 | Tabs backend (`tabs/backend/`)
-| Express 4 — reward-name settings API persisted to a JSON file, serves the production SPA bundle
+| Express 4 — the people directory, payments over NWC, Zaplie's zap records, the allowance sync and the settings APIs (JSON files under `ZAPLIE_DATA_DIR`); serves the production SPA bundle
 
 | Azure Functions (`functions/`)
 | Azure Functions v3 programming model (function.json), TypeScript, extension bundle 4.x
@@ -155,7 +155,68 @@ sequenceDiagram
 
 === LNbits Integration
 
-Three server-side clients speak to the LNbits REST API:
+The portal backend runs with least privilege against its wallet backend,
+LNbits today (`docs/LNBITS_MIGRATION.adoc`). It never logs in (no
+`POST /api/v1/auth`: LNbits 1.7's mandatory 2FA refuses a password login) and
+never calls the admin Users API (`/users/api/v1/*`). The LNbits account
+`zaplie.service`, an ordinary user, owns:
+
+- one *Allowance* wallet per person (the budget they zap from);
+- the *Fund* wallet the allowance extension pays schedules from;
+- the *Treasury* wallet automation rewards are paid from.
+
+The portal spends only through Nostr Wallet Connect (NIP-47). Each Allowance
+wallet and the Treasury is an NWC connection string with a budget the wallet
+backend enforces (`tabs/backend/nwcWallet.js` over `@getalby/sdk`, pinned).
+The Fund keeps its admin key, for the LNbits allowance extension only
+(`allowanceExtensionClient.js`). Each person's *Private* wallet is their own;
+Zaplie knows only its Lightning address and only ever pays into it.
+
+*Payment policy.* An Allowance wallet pays only another directory member,
+resolved server-side from their Entra object id to their registered
+Lightning address. Nothing a client sends (an invoice, an address, the
+sender themself) is ever paid. The route that would pay an arbitrary invoice
+answers 403. Treasury rewards likewise go only to directory members.
+
+Zaplie's people directory (`tabs/backend/peopleStore.js`, `people.json`
+under `ZAPLIE_DATA_DIR`) maps an Entra object id to the Allowance wallet's
+NWC connection (sealed with AES-256-GCM under `ZAPLIE_STORE_KEY`) and
+Lightning address, plus the person's receive address. The portal backend
+owns it:
+
+- `tabs/backend/walletDirectory.js` links an Allowance wallet (the NWC
+  connection is tried and the address resolved first; duplicates are
+  refused), onboards people through a provisioner, validates receive
+  addresses (allowed domains only; Zaplie's own addresses are refused) and
+  invoices a person at their address (`lnurlPay.js` checks the BOLT 11 amount
+  before anyone pays).
+- `tabs/backend/walletProvisioner.js` defines the provisioner interface
+  (create a person's Allowance wallet; return only an NWC connection and a
+  Lightning address). `lnbitsProvisioner.js` implements it with a short-lived
+  ACL token an admin pastes for one request. The token is never stored or
+  logged. The new wallet's admin key is used transiently, and the NWC secret
+  is generated locally.
+- `tabs/backend/zapRecordStore.js` is Zaplie's own record of every zap and
+  reward, keyed by payment hash. NWC carries no LNbits `extra`, so the feed,
+  the leaderboards, the reports and the automation stats read this.
+- `tabs/backend/directoryRoutes.js` serves `/api/directory`:
+  - `/me` (MSAL): balance and receive address;
+  - `/admin` (Zaplie.Admin): list people, *Add people*;
+  - `/internal` (shared `TAB_BACKEND_TOKEN`, the bot): people, pay a zap,
+    pay a reward, balances, zap records.
+
+  Payment answers carry `outcome` (paid / not_paid / unknown).
+- `tabs/backend/walletGateway.js` is the portal's gateway at `/api/wallet/*`
+  (alias `/api/lnbits/*`). Wallet routes resolve the wallet through the
+  caller's own directory entry, so a wallet id on its own grants neither
+  reads nor writes.
+- `tabs/backend/lnbitsClient.js` is the only HTTP client to LNbits, for what
+  is LNbits-specific: the allowance extension, the optional rewards store and
+  the provisioner.
+
+The bot does not go through the portal yet. Until the bot from
+https://github.com/knowall-ai/zaplie-bot/pull/560 is deployed it keeps its own
+LNbits client, with the service account and the admin key:
 
 - `src/services/lnbitsService.ts` — bot-side (~20 exported helpers). Auth is
   either an `X-Api-Key` header (admin or wallet invoice key) or a Bearer token
@@ -168,22 +229,12 @@ Three server-side clients speak to the LNbits REST API:
   request by default and orders nothing unless `sortby` is set. Attempts a
   one-off grant of
   `LNBITS_INITIAL_ALLOWANCE` to a new user's Allowance wallet (`topUpWallet`,
-  called from `UserService`); the grant is skipped when the setting is missing
-  or not a positive integer, and a failed LNbits request is logged rather than
-  retried. Recurring replenishment is not bot code (see Design Decisions).
-- `tabs/backend/lnbitsGatewayService.js` — authenticated Express gateway for
-  the tabs. It keeps the LNbits service account, admin key, invoice keys, and
-  wallet admin keys in the Node process. The React client
-  (`tabs/src/services/lnbits/`, split per concern into `gateway`, `cache`,
-  `users`, `wallets`, `payments`, `rewards`) calls only same-origin
-  `/api/lnbits/*` routes with a verified Entra ID token. Wallet routes resolve
-  the wallet through the caller's own LNbits user, so a wallet id on its own
-  grants neither reads nor writes. Four reads are deliberately tenant-wide
-  because the product is built on them: the user directory, the wallet list with
-  balances (leaderboard), the aggregate payment feed, which the team feed, the
-  leaderboard and the transaction log's counterparty names page through
-  `fetchZapActivity`, and per-wallet payment history, which the transaction log
-  reads for the signed-in user's own wallet.
+  called from `UserService`); the grant is skipped when the setting is
+  unset or blank, any other value that is not a positive whole number up to
+  25,000 (`MAX_INITIAL_ALLOWANCE`) stops the bot at startup
+  (`resolveInitialAllowance`, when `UserService` is constructed), and a failed
+  LNbits request is logged rather than retried. Recurring replenishment is not
+  bot code (see Design Decisions).
 - `functions/services/lnbitsService.ts` — request-scoped variant; the LNbits
   base URL and credentials arrive with each HTTP request.
 
@@ -474,15 +525,17 @@ signed out locally, because MSAL clears its cache before opening the popup, but
 `RequireAuth` also calls `POST /api/lnbits/users/me` before rendering a guarded
 route. The call is shared by every guarded route and keyed to the signed-in
 account: a different person signing in without a reload is set up afresh, and
-a failed call is retried on the next guarded route instead of being remembered. The bot creates LNbits users on a person's first
-Teams turn, so outside Teams nobody had one and every gateway route refused
-them. The route is the only one mounted before the gateway's `assertCaller`
-check; it acts on the verified token's `oid` alone, creates only the user and
-the `Allowance`/`Private` wallets that are missing, and never moves sats. It
-applies the bot's member rule (`tabs/backend/memberGate.js`, a mirror of
-`src/services/memberGate.ts`) to the token's `tid` and `acct` claims: members
-of the home tenant and allowlisted guests are provisioned, everyone else, and
-any token whose membership cannot be read, gets 403 and nothing is created.
+a failed call is retried on the next guarded route instead of being remembered.
+Sign-in only adds a directory entry:
+nothing is created in LNbits. An admin provisions the person's Allowance
+wallet in Settings, and the person registers their own receive address on the
+Wallet page. The route is the only one mounted before the gateway's
+`assertCaller` check; it acts on the verified token's `oid` alone and never
+moves sats. It applies the bot's member rule (`tabs/backend/memberGate.js`, a
+mirror of `src/services/memberGate.ts`) to the token's `tid` and `acct`
+claims: members of the home tenant and allowlisted guests are added,
+everyone else, and any token whose membership cannot be read, gets 403 and
+nothing is created.
 
 [cols="1,3"]
 |===
@@ -548,18 +601,22 @@ per-request via HTTP Basic auth plus `siteURL`/`adminkey` query parameters.
 |===
 | Data | Where it lives | Notes
 
-| Users and wallets
-| LNbits (core Users API)
-| Keyed by AAD object id in an extra field; one Allowance + one Private wallet per user
+| People and wallets
+| Zaplie people directory (`people.json`, keys encrypted) + LNbits wallets
+| Keyed by Entra object id; an Allowance wallet under `zaplie.service` (its NWC connection and Lightning address), and the Lightning address of the person's own Private wallet
+
+| Zap and reward records
+| `zap-records.json` under the portal backend's `ZAPLIE_DATA_DIR`
+| One record per payment Zaplie made (payment hash, both people by Entra id, amount, memo, reward details). The feed, leaderboards, reports and automation stats read it
 
 | Transactions / Zaps
-| LNbits payments ledger
-| The feed and the leaderboard page the instance-wide `/payments` endpoint
-  through `fetchZapActivity`; the transaction log queries the signed-in user's
-  own wallet for its rows. Each zap carries an
+| The zap records above, and each Allowance wallet's history over NWC
+| The feed and the leaderboard page the portal's `/payments` (the zap records)
+  through `fetchZapActivity`; the transaction log reads the signed-in user's
+  own Allowance wallet history for its rows. Each zap carries an
   `extra` object `{ tag: 'zap', from, to }` where `from`/`to` are
-  `{ id, name, user, displayName }` projections of the wallets, never the
-  wallet objects themselves
+  `{ id, name, user, displayName }` projections, never wallet objects or
+  credentials
 
 | Reward label ("Sats")
 | `data.json` under `ZAPLIE_DATA_DIR`
@@ -679,10 +736,11 @@ and PR #310 document the defects).
 LNbits?") and PR #310 ("Can still remove the dead code."). Recurring
 allowance funding belongs to the LNbits
 https://github.com/BenGWeeks/allowance[allowance extension], which pays to a
-Lightning address on a schedule. Each Allowance wallet gets its LNURL pay link
-(Lightning address) from the allowance sync (`payLinkService.js`), which the
-Automations panel, the CLI and the timer run; see `docs/automation/README.md`,
-"Weekly allowances". The bot only
+Lightning address on a schedule. Each Allowance wallet's LNURL pay link
+(Lightning address) is created when the wallet is onboarded (Settings, People
+and Allowance wallets) and recorded in the people directory; the allowance
+sync, which the Automations panel, the CLI and the timer run, schedules
+payments to it. See `docs/automation/README.md`, "Weekly allowances". The bot only
 attempts to fund a wallet once, when it is created: `applyInitialAllowance`
 skips the grant when `LNBITS_INITIAL_ALLOWANCE` is missing or not a positive
 integer, and `topUpWallet` logs a failed LNbits request instead of retrying,
@@ -704,10 +762,9 @@ address to pay into.
 admin policy (`allowancePolicy` in `data.json`): amount, `weekly` or
 `monthly`, anchor weekday or day, time and IANA time zone. The default policy
 is disabled and has no amount or schedule; an enabled policy must name all of
-them. Zaplie never pays (D7): it creates one pay link per Allowance wallet
-(username `zaplie-<first 12 hex of the oid>`, description
-`Zaplie allowance (<name>)`), with that wallet's own admin key, and one
-schedule per person named `zaplie:<oid>` on the Fund wallet, with the memo
+them. Zaplie never pays (D7) and no longer creates pay links: each schedule
+pays the Allowance address recorded in the people directory at onboarding.
+It keeps one schedule per person named `zaplie:<oid>` on the Fund wallet, with the memo
 `<policy memo> [zaplie-managed]`. The extension pays them from the Fund
 wallet. The Fund key (`ALLOWANCE_FUND_ADMINKEY`) only ever reaches the exact
 routes the sync uses: `GET` and `POST /allowance/api/v1/allowance`, `GET`,
@@ -718,7 +775,7 @@ extension's `retry` or `test-scheduler`); a test holds that allowlist.
 The sync (`tabs/backend/allowanceSync.js`) is a pure planner plus an apply
 step, run from `tabs/backend/scripts/allowance-sync.js`:
 
-* new person: pay link, then a schedule from the next anchor;
+* new person: a schedule from the next anchor, paying their recorded address;
 * amount, memo or address changed: update in place, with the row's revision;
 * anchor, frequency or time zone changed: delete and recreate (the extension
   cannot change them);
@@ -726,13 +783,14 @@ step, run from `tabs/backend/scripts/allowance-sync.js`:
 * a schedule edited or paused by hand (it differs from what Zaplie last wrote,
   kept in `allowance-sync.json`): reported as drift or paused, never
   overwritten unless the admin opts in;
-* leaver (no LNbits user, or in `excludedOids`): deleted. The LNbits user
-  list is read page by page (`sortby=id`, 100 per request, until `total`, as
-  the bot reads it); a list short of its `total` deletes no leaver it cannot
-  prove: those schedules are left as they are and the preview warns
-  (`people-incomplete`), while everything else applies. More leaver
-  deletes than max(5, 10% of Zaplie's schedules) block apply unless the
-  admin confirms them (`mass-delete`);
+* leaver: deleted. A person an admin removed (Settings, People) is a leaver
+  at once, even when they were the last person in the list. Anyone else
+  missing from the people directory counts as a leaver only once an admin
+  has marked the list complete; until then their schedule is left as it is
+  and the preview warns (`people-incomplete`), while everything else
+  applies. People in `excludedOids` are deleted too. More leaver deletes
+  than max(5, 10% of the people who have a Zaplie schedule) block apply
+  unless the admin confirms them (`mass-delete`);
 * a payment in flight (on the schedule or on a duplicate): deferred to the
   next run;
 * a schedule Zaplie paused, reactivated: updated in place while its
