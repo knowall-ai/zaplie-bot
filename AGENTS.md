@@ -252,8 +252,10 @@ table):
   default response contains the complete list.
 - People are Zaplie's, not LNbits': `people.json` under `ZAPLIE_DATA_DIR`
   on the portal backend. Losing it loses the Allowance NWC connections, not
-  the sats: the wallets still exist under `zaplie.service` and can be linked
-  again from Settings. Losing `ZAPLIE_STORE_KEY` is different: the stored
+  the sats: the wallets still exist where they were made (provisioned ones
+  under `zaplie.service`, hand-linked ones on whatever backend their NWC
+  connection came from) and can be linked again from Settings. Losing
+  `ZAPLIE_STORE_KEY` is different: the stored
   connections cannot be opened and linking fails too, because it reads every
   record first; follow `docs/LNBITS_MIGRATION.adoc` (Rollback, *Store key*).
   Back the file up with the rest of the data directory and keep the key in

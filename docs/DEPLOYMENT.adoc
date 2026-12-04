@@ -250,16 +250,54 @@ unit too:
 . To restore, keep the portal stopped, preserve a copy of the current
   directory, restore the backup, check that `ZAPLIE_STORE_KEY` is the value
   the backup was made under, and then start the portal.
-. If a restore moves these files backward in time: a person removed since
-  the backup is back in `people.json` with their wallet link, so remove
-  them again in Settings; links and receive addresses added since are gone
-  and are added again; a payment key missing from
-  `lnbits-zap-idempotency.json` is new work for the portal, so reconcile
-  every zap or reward the portal paid after the backup, and any zap or
-  reward the bot's ledgers hold as `processing`, `unknown` or `uncertain`,
-  against the LNbits wallets before accepting submissions. An older
-  `zap-records.json` only shortens the feed, the leaderboards and the
-  reports: the payments themselves are in the wallets.
+. Do not move `lnbits-zap-idempotency.json` backward when the current file
+  still reads (valid JSON with `"version": 1` and a `records` object at the
+  top). After restoring the backup, and before the portal starts, copy the
+  current file back over the restored one from the copy you preserved. Each
+  record stands alone (a digest of the payer and the key, a digest of the
+  request, the outcome), so the newest file is correct beside older copies
+  of the other stores, and every key paid since the backup still replays
+  its first answer.
+. If a restore moves the other files backward in time: a person removed
+  since the backup is back in `people.json` with their wallet link, so
+  remove them again in Settings; links and receive addresses added since
+  are gone and are added again. An older `zap-records.json` only shortens
+  the feed, the leaderboards and the reports: the payments themselves are
+  in the wallets.
+. If `lnbits-zap-idempotency.json` itself moved backward (the current file
+  was lost or does not read), the portal has forgotten every key it paid
+  after the backup, and a request that repeats one is new work: it pays
+  again. A forgotten key cannot be written back by hand (a record is filed
+  under a digest of the payer and the key), and reconciling shows what was
+  paid without stopping the repeat. So stop each repeat where it starts,
+  before the portal takes requests again:
+* Stop the bot too and leave its ledgers as they are; never restore them
+  backward in the same operation. A zap or reward the bot holds as `paid`
+  or `pending` is answered from its own ledger, and one it holds as
+  `processing` or `uncertain` is refused, so none of them reaches the
+  portal again.
+* The one repeat the bot sends on its own is a zap it holds as `unknown`:
+  the sender can ask again from the card for 24 hours after the first
+  attempt. Keep the bot stopped until every `unknown` record in
+  `bot-zap-ledger.json` has an `at` (milliseconds since the epoch) more
+  than 24 hours old. From then on those records are reconciled by hand
+  only.
+* Clear a `processing`, `unknown` or `uncertain` record of the bot only
+  after the paying wallet (the Treasury for a reward, the sender's
+  Allowance wallet for a zap) shows no payment for that recipient and
+  amount since the record's `at`. After this restore, a key missing from
+  the portal's file proves nothing. A payment that is in the wallet is
+  paid: leave the bot's record in place, and do not redeliver its webhook
+  or resend its request.
+* Ask people to close any send-zap window of the portal that was open
+  before the restore. It keeps the key of its last attempt while it stays
+  open, and pressing *Send* there again repeats that key.
+* If the bot's ledgers were lost as well, neither side holds the keys paid
+  since the backups. Keep the bot stopped until 24 hours after it stopped
+  (a card built more than 24 hours ago pays nobody new; a card built before
+  this release carries no build time and is not covered), and redeliver a
+  GitHub delivery or resend a reward request from that period only after
+  the Treasury wallet shows no payment for it.
 
 A ledger's `.lock` is only ever held across local file I/O (a read, a JSON
 serialise and one synced rename), so a healthy hold lasts milliseconds. A lock
