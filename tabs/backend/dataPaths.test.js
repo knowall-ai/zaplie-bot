@@ -41,3 +41,20 @@ test('a data directory that already exists is narrowed to owner-only', posixOnly
 
   assert.equal(fs.statSync(permissiveDir).mode & 0o777, 0o700);
 });
+
+test('a named organisation is refused when the home tenant is not configured', () => {
+  const { runWithTenant } = require('./tenantContext');
+  const saved = process.env.AAD_TENANT_ID;
+  delete process.env.AAD_TENANT_ID;
+  try {
+    assert.throws(
+      () => runWithTenant('22222222-2222-4222-8222-222222222222', () => dataPath('people.json')),
+      /AAD_TENANT_ID/,
+    );
+    // Outside any organisation (the timer, the CLI) the root is still used.
+    assert.equal(dataPath('people.json'), path.join(tempDir, 'people.json'));
+  } finally {
+    if (saved === undefined) delete process.env.AAD_TENANT_ID;
+    else process.env.AAD_TENANT_ID = saved;
+  }
+});

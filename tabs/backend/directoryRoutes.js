@@ -23,6 +23,7 @@ const { walletDirectory: defaultDirectory } = require('./walletDirectory');
 const { normalizeOid, toPublicPerson } = require('./peopleStore');
 const gateway = require('./walletGateway');
 const {
+  MAX_BUDGET_SATS,
   PERIOD_SECONDS,
   availableProvisioners,
   createProvisioner: defaultCreateProvisioner,
@@ -42,7 +43,6 @@ const LINK_BODY_KEYS = new Set(['nwcUrl', 'lightningAddress', 'displayName']);
 const PROVISION_BODY_KEYS = new Set(['provisioner', 'token', 'people', 'budgetSats', 'period']);
 const PROVISION_PERSON_KEYS = new Set(['oid', 'displayName']);
 const MAX_PROVISION_BATCH = 25;
-const MAX_BUDGET_SATS = 10_000_000;
 const ENSURE_BODY_KEYS = new Set(['aadObjectId', 'displayName', 'email']);
 const ZAP_BODY_KEYS = new Set(['senderOid', 'recipientOid', 'amountSats', 'memo', 'idempotencyKey']);
 const REWARD_BODY_KEYS = new Set([

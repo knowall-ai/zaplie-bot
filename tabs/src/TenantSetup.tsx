@@ -7,8 +7,9 @@ import React, {
 import { useMsal } from '@azure/msal-react';
 import styles from './components/setting.module.css';
 import settingsStyles from './components/Settings.module.css';
-import { isSetupAdmin } from './services/adminRole';
+import { isSetupAdmin, signedInAccount } from './services/adminRole';
 import { ErrorState } from './components/StatusPage';
+import { parseBudget } from './components/AddPeopleDialog';
 import {
   enterpriseAppUsersLink,
   getOrganizationName,
@@ -24,8 +25,9 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // token's wids) and for Zaplie admins. Everything here applies to the
 // signed-in admin's own organisation only; the backend enforces it.
 const TenantSetup: FunctionComponent = () => {
-  const { accounts } = useMsal();
-  const allowed = isSetupAdmin(accounts[0]);
+  const { instance, accounts } = useMsal();
+  // The account the API calls are made with (services/adminRole.ts).
+  const allowed = isSetupAdmin(signedInAccount(instance, accounts));
   const [tenant, setTenant] = useState<TenantMe | null>(null);
   const [orgName, setOrgName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +71,12 @@ const TenantSetup: FunctionComponent = () => {
     return <ErrorState kind="forbidden" />;
   }
 
+  const budgetValue = parseBudget(budget.trim());
+
   const save = async () => {
+    // Nothing is saved before the settings have loaded: the empty form
+    // would replace the group, the guest allow-list and the defaults.
+    if (!tenant || budgetValue === null) return;
     setSaving(true);
     setError(null);
     setSaved(false);
@@ -81,7 +88,7 @@ const TenantSetup: FunctionComponent = () => {
           .map(entry => entry.trim())
           .filter(Boolean),
         provisioner: {
-          defaultBudgetSats: Number.parseInt(budget, 10),
+          defaultBudgetSats: budgetValue,
           defaultPeriod: period,
         },
       });
@@ -99,8 +106,7 @@ const TenantSetup: FunctionComponent = () => {
   const usersLink = enterpriseAppUsersLink(tenant?.clientId || null);
   const trimmedGroup = groupId.trim();
   const groupInvalid = trimmedGroup !== '' && !GUID.test(trimmedGroup);
-  const budgetValue = Number.parseInt(budget, 10);
-  const budgetInvalid = !(Number.isSafeInteger(budgetValue) && budgetValue > 0);
+  const budgetInvalid = budgetValue === null;
 
   return (
     <div className={settingsStyles.page}>
@@ -277,6 +283,18 @@ const TenantSetup: FunctionComponent = () => {
               {error}
             </p>
           ) : null}
+          {!tenant && error ? (
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => {
+                setError(null);
+                void load();
+              }}
+            >
+              Try again
+            </button>
+          ) : null}
           {saved ? (
             <p className={styles.successText} role="status">
               Saved.
@@ -286,7 +304,7 @@ const TenantSetup: FunctionComponent = () => {
         <button
           type="button"
           className={styles.primaryButton}
-          disabled={saving || groupInvalid || budgetInvalid}
+          disabled={!tenant || saving || groupInvalid || budgetInvalid}
           onClick={() => void save()}
         >
           {saving ? 'Saving…' : 'Save'}

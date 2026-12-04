@@ -5,8 +5,9 @@ import React, {
   useState,
 } from 'react';
 import { useMsal } from '@azure/msal-react';
+import { Link } from 'react-router-dom';
 import styles from './setting.module.css';
-import { isZaplieAdmin } from '../services/adminRole';
+import { isZaplieAdmin, signedInAccount } from '../services/adminRole';
 import {
   getTenantMe,
   groupMembersLink,
@@ -41,8 +42,9 @@ type State =
 // and Graph lets this admin manage the group; otherwise the list is read-only
 // with a link to Entra.
 const AdminsSetting: FunctionComponent = () => {
-  const { accounts } = useMsal();
-  const isAdmin = isZaplieAdmin(accounts[0]);
+  const { instance, accounts } = useMsal();
+  // The account the API calls are made with (services/adminRole.ts).
+  const isAdmin = isZaplieAdmin(signedInAccount(instance, accounts));
   const [state, setState] = useState<State>({ status: 'loading' });
   const [newAdmin, setNewAdmin] = useState('');
   const [busy, setBusy] = useState(false);
@@ -131,9 +133,10 @@ const AdminsSetting: FunctionComponent = () => {
             <span className={styles.calloutTitle}>
               No Zaplie Admins group yet
             </span>
-            <a className={styles.link} href="/setup">
+            {/* The router's Link keeps the portal's base path (/portal). */}
+            <Link className={styles.link} to="/setup">
               Set up your organisation
-            </a>{' '}
+            </Link>{' '}
             to choose the Entra group whose members are Zaplie admins.
           </p>
         ) : null}

@@ -8,10 +8,29 @@ const mockList = jest.fn();
 const mockCanManage = jest.fn();
 const mockAdd = jest.fn();
 const mockRemove = jest.fn();
+const mockUseMsal = jest.fn();
 
-jest.mock('@azure/msal-react', () => ({ useMsal: () => ({ accounts: [{}] }) }));
+jest.mock('@azure/msal-react', () => ({ useMsal: () => mockUseMsal() }));
 jest.mock('../services/adminRole', () => ({
-  isZaplieAdmin: () => mockIsZaplieAdmin(),
+  // The real choice of account, so the test sees which one is checked.
+  signedInAccount: jest.requireActual('../services/adminRole').signedInAccount,
+  isZaplieAdmin: (account: unknown) => mockIsZaplieAdmin(account),
+}));
+// The router's Link, as a plain element that says where it points: the
+// link must keep the portal's base path, which only the router adds.
+jest.mock('react-router-dom', () => ({
+  Link: ({
+    to,
+    children,
+    ...rest
+  }: {
+    to: string;
+    children: React.ReactNode;
+  }) => (
+    <a data-router-link={to} {...rest}>
+      {children}
+    </a>
+  ),
 }));
 jest.mock('../services/tenant', () => ({
   getTenantMe: () => mockGetTenantMe(),
@@ -62,6 +81,7 @@ const render = async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockUseMsal.mockReturnValue({ accounts: [{}] });
   mockIsZaplieAdmin.mockReturnValue(true);
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -73,12 +93,28 @@ afterEach(() => {
 });
 
 describe('AdminsSetting', () => {
+  test('the admin check reads the active account, not the first cached one', async () => {
+    const member = { username: 'member@example.com' };
+    const admin = { username: 'admin@example.com' };
+    mockUseMsal.mockReturnValue({
+      accounts: [member, admin],
+      instance: { getActiveAccount: () => admin },
+    });
+    mockIsZaplieAdmin.mockImplementation(account => account === admin);
+    mockGetTenantMe.mockResolvedValue(tenant(null));
+    await render();
+
+    expect(container.querySelector('#admins-heading')?.textContent).toBe(
+      'Admins',
+    );
+  });
+
   test('without a group it points to the setup page', async () => {
     mockGetTenantMe.mockResolvedValue(tenant(null));
     await render();
-    expect(container.querySelector('[data-testid="admins-no-group"]')).not.toBe(
-      null,
-    );
+    const note = container.querySelector('[data-testid="admins-no-group"]');
+    expect(note).not.toBe(null);
+    expect(note?.querySelector('[data-router-link="/setup"]')).not.toBe(null);
     expect(mockList).not.toHaveBeenCalled();
   });
 

@@ -7,6 +7,7 @@ const {
 const { parseGuestAllowlist, tokenMemberVerdict } = require('./memberGate');
 const { currentTenant } = require('./tenantContext');
 const { readTenantSettings } = require('./tenantSettingsStore');
+const { homeTenant } = require('./tenantConfig');
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const INVOICE_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
@@ -127,26 +128,32 @@ const createWalletRouter = ({
       res.status(400).json({ error: 'invalid setup request' });
       return;
     }
-    // A member of the organisation the request runs for (the token's own,
-    // allowed tenant), or someone on that organisation's guest allow-list:
-    // the deployment's ZAPLIE_GUEST_ALLOWLIST plus the one set in setup.
-    const tenantGuests = readTenantSettings().guestAllowlist || [];
-    const verdict = tokenMemberVerdict(
-      {
-        oid: req.auth.oid,
-        tid: req.auth.tid,
-        acct: req.auth.acct,
-        preferred_username: req.auth.preferredUsername,
-      },
-      currentTenant() || undefined,
-      parseGuestAllowlist([process.env.ZAPLIE_GUEST_ALLOWLIST || '', ...tenantGuests].join(',')),
-    );
-    if (!verdict.allowed) {
-      console.warn(`Directory provisioning refused (${verdict.reason}) for ${req.auth.oid}`);
-      res.status(403).json({ error: 'not a member of this organisation' });
-      return;
-    }
+    // Everything below is inside the try: an organisation settings file that
+    // cannot be read reaches the router's error handler instead of becoming
+    // an unhandled rejection that would stop the process.
     try {
+      // A member of the organisation the request runs for (the token's own,
+      // allowed tenant), or someone on that organisation's guest allow-list
+      // (the one set in setup).
+      const tenantGuests = readTenantSettings().guestAllowlist || [];
+      // The deployment's list is KnowAll's: it lets guests into the home
+      // organisation only. Any other organisation uses its own list (setup).
+      const deploymentGuests = currentTenant() === homeTenant() ? process.env.ZAPLIE_GUEST_ALLOWLIST || '' : '';
+      const verdict = tokenMemberVerdict(
+        {
+          oid: req.auth.oid,
+          tid: req.auth.tid,
+          acct: req.auth.acct,
+          preferred_username: req.auth.preferredUsername,
+        },
+        currentTenant() || undefined,
+        parseGuestAllowlist([deploymentGuests, ...tenantGuests].join(',')),
+      );
+      if (!verdict.allowed) {
+        console.warn(`Directory provisioning refused (${verdict.reason}) for ${req.auth.oid}`);
+        res.status(403).json({ error: 'not a member of this organisation' });
+        return;
+      }
       res.json(
         await service.ensureCaller({
           aadObjectId: req.auth.oid,

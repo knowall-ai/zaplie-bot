@@ -10,7 +10,7 @@
 const express = require('express');
 const { verifyMsalClaims, extractBearerToken } = require('./msalValidator');
 const { isPlatformOperator, isSetupAdmin, isZaplieAdmin } = require('./adminRoles');
-const { allowedTenants, homeTenant } = require('./tenantConfig');
+const { allowedTenants, homeTenant, normalizeTid } = require('./tenantConfig');
 const { currentTenant, runWithTenant } = require('./tenantContext');
 const { readTenantSettings, updateTenantSettings } = require('./tenantSettingsStore');
 const { peopleStore } = require('./peopleStore');
@@ -18,22 +18,40 @@ const { peopleStore } = require('./peopleStore');
 const createTenantRouter = ({ verifyClaims = verifyMsalClaims } = {}) => {
   const router = express.Router();
 
+  // Express 4 does not catch a rejected async handler: a store that cannot
+  // be read would stop the process for every organisation. Each handler
+  // forwards its failure to the error handler at the end instead.
+  const route = (handler) => async (req, res, next) => {
+    try {
+      await handler(req, res);
+    } catch (error) {
+      next(error);
+    }
+  };
+
   const claimsOf = async (req, res) => {
     const token = extractBearerToken(req);
     if (!token) {
       res.status(401).json({ error: 'missing bearer token' });
       return null;
     }
+    let claims;
     try {
-      return await verifyClaims(token);
+      claims = await verifyClaims(token);
     } catch (error) {
       console.error('MSAL token validation failed:', error.message);
       res.status(401).json({ error: 'invalid token' });
       return null;
     }
+    // The token's organisation must be the one the request runs as.
+    if (req.zaplie && !req.zaplie.actingAsPlatform && normalizeTid(claims.tid) !== req.zaplie.tid) {
+      res.status(403).json({ error: 'token tenant does not match the request tenant' });
+      return null;
+    }
+    return claims;
   };
 
-  router.get('/me', async (req, res) => {
+  router.get('/me', route(async (req, res) => {
     const claims = await claimsOf(req, res);
     if (!claims) return;
     const tid = currentTenant();
@@ -49,9 +67,9 @@ const createTenantRouter = ({ verifyClaims = verifyMsalClaims } = {}) => {
       clientId: process.env.AAD_CLIENT_ID || null,
       settings: readTenantSettings(),
     });
-  });
+  }));
 
-  router.put('/setup', async (req, res) => {
+  router.put('/setup', route(async (req, res) => {
     const claims = await claimsOf(req, res);
     if (!claims) return;
     if (req.zaplie?.actingAsPlatform || !isSetupAdmin(claims)) {
@@ -63,9 +81,9 @@ const createTenantRouter = ({ verifyClaims = verifyMsalClaims } = {}) => {
     } catch (error) {
       res.status(error.status || 500).json({ error: error.expose ? error.message : 'settings could not be saved' });
     }
-  });
+  }));
 
-  router.get('/platform/tenants', async (req, res) => {
+  router.get('/platform/tenants', route(async (req, res) => {
     const claims = await claimsOf(req, res);
     if (!claims) return;
     if (!isPlatformOperator(claims)) {
@@ -90,6 +108,11 @@ const createTenantRouter = ({ verifyClaims = verifyMsalClaims } = {}) => {
       );
     }
     res.json({ tenants });
+  }));
+
+  router.use((error, req, res, _next) => {
+    console.error('Tenant request failed:', `${req.method} ${req.path}`, error.message);
+    res.status(500).json({ error: 'the organisation settings are unavailable' });
   });
 
   return router;

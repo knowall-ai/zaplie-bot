@@ -13,6 +13,9 @@ import { getMsalInstance } from './msalClient';
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 export const READ_SCOPES = ['GroupMember.Read.All'];
 export const WRITE_SCOPES = ['GroupMember.ReadWrite.All', 'User.ReadBasic.All'];
+// Every Graph call has a deadline: the section waits on it with its
+// controls busy, and a call that never answers must not leave it so.
+const GRAPH_TIMEOUT_MS = 15000;
 
 export class GraphPermissionMissingError extends Error {
   constructor(readonly scopes: string[]) {
@@ -53,22 +56,37 @@ const graph = async <T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> => {
-  const response = await fetch(`${GRAPH}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-    },
-  });
-  if (response.status === 403) {
-    throw new GraphPermissionMissingError(WRITE_SCOPES);
+  // One signal for the request and the body read. An AbortController with
+  // a timer (as services/wallet/gateway.ts), cleared when the call is done.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GRAPH_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${GRAPH}${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+    });
+    if (response.status === 403) {
+      throw new GraphPermissionMissingError(WRITE_SCOPES);
+    }
+    if (!response.ok) {
+      throw new Error(`Microsoft Graph answered ${response.status}`);
+    }
+    return response.status === 204
+      ? (undefined as T)
+      : ((await response.json()) as T);
+  } catch (error) {
+    const name = (error as { name?: string } | null)?.name;
+    if (name === 'TimeoutError' || name === 'AbortError') {
+      throw new Error('Microsoft Graph did not answer in time. Try again.');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  if (!response.ok) {
-    throw new Error(`Microsoft Graph answered ${response.status}`);
-  }
-  return response.status === 204
-    ? (undefined as T)
-    : (response.json() as Promise<T>);
 };
 
 export const listGroupMembers = async (
@@ -81,7 +99,9 @@ export const listGroupMembers = async (
   );
   return (body.value || []).map(member => ({
     id: member.id,
-    displayName: member.displayName,
+    // Without User.ReadBasic.All Graph may return a member without a name:
+    // show the sign-in name, else the object id, never an empty row.
+    displayName: member.displayName || member.userPrincipalName || member.id,
     userPrincipalName: member.userPrincipalName || null,
   }));
 };

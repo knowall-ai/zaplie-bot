@@ -23,8 +23,11 @@ const { after, before, test } = require('node:test');
 const express = require('express');
 const { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } = require('jose');
 const { setKeyResolverForTests, verifyMsalPayload } = require('./msalValidator');
-const { requireHomeTenant, tenantMiddleware } = require('./tenantMiddleware');
+const { createTenantMiddleware, requireHomeTenant, tenantMiddleware } = require('./tenantMiddleware');
+const { requireAdmin } = require('./adminAuth');
+const { allowedTenants, isAllowedTenant } = require('./tenantConfig');
 const { createDirectoryRouter } = require('./directoryRoutes');
+const { createWalletRouter } = require('./walletRoutes');
 const tenantRoutes = require('./tenantRoutes');
 const { runWithTenant } = require('./tenantContext');
 const { peopleStore, resetPeopleStoreForTests } = require('./peopleStore');
@@ -35,8 +38,11 @@ const keys = {};
 let server;
 let base;
 
-const token = async (tid, { oid = OID(1), roles = [], wids = [], signer = tid, issuerTid = tid } = {}) =>
-  new SignJWT({ tid, oid, roles, wids, acct: 0 })
+const token = async (
+  tid,
+  { oid = OID(1), roles = [], wids = [], signer = tid, issuerTid = tid, acct = 0, preferred_username } = {},
+) =>
+  new SignJWT({ tid, oid, roles, wids, acct, ...(preferred_username ? { preferred_username } : {}) })
     .setProtectedHeader({ alg: 'RS256', kid: `kid-${signer}` })
     .setIssuer(`https://login.microsoftonline.com/${issuerTid}/v2.0`)
     .setAudience(CLIENT_ID)
@@ -62,6 +68,9 @@ before(async () => {
   app.use('/api', tenantMiddleware);
   app.use('/api/tenant', tenantRoutes);
   app.use('/api/directory', createDirectoryRouter());
+  // Sign-in provisioning with a service that only answers: the gate in
+  // front of it is what these tests are about.
+  app.use('/api/wallet', createWalletRouter({ service: { ensureCaller: async () => ({ ok: true }) } }));
   // Stands in for what server.js mounts behind the same guard (the allowance
   // sync, the GitHub App): it answers with the organisation it ran as.
   app.use('/api/home-only', requireHomeTenant, (req, res) => res.json({ tid: req.zaplie.tid }));
@@ -74,14 +83,18 @@ before(async () => {
   });
 });
 
-after(() => {
-  setKeyResolverForTests(null);
-  server.close();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+after(async () => {
+  try {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  } finally {
+    setKeyResolverForTests(null);
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });
 
-const call = async (method, route, bearer, { body, headers = {} } = {}) => {
-  const response = await fetch(`${base}${route}`, {
+const call = async (method, route, bearer, { body, headers = {}, at = base } = {}) => {
+  const response = await fetch(`${at}${route}`, {
     method,
     headers: {
       ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
@@ -89,6 +102,9 @@ const call = async (method, route, bearer, { body, headers = {} } = {}) => {
       ...headers,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    // A request that never answers fails the test instead of hanging it;
+    // the signal also covers reading the body below.
+    signal: AbortSignal.timeout(5000),
   });
   const text = await response.text();
   return { status: response.status, body: text ? JSON.parse(text) : null };
@@ -233,4 +249,144 @@ test('another organisation has no Treasury: its reward is refused before anythin
   } finally {
     delete process.env.ZAPLIE_TREASURY_NWC;
   }
+});
+
+// A second app on its own port, for the cases the shared app cannot stand
+// for (a different middleware); closed when the callback is done.
+const withApp = async (mount, run) => {
+  const app = express();
+  app.use(express.json());
+  mount(app);
+  const other = await new Promise((resolve) => {
+    const listening = app.listen(0, () => resolve(listening));
+  });
+  try {
+    return await run(`http://127.0.0.1:${other.address().port}/api`);
+  } finally {
+    other.closeAllConnections?.();
+    await new Promise((resolve) => other.close(resolve));
+  }
+};
+
+test('a Bearer token the middleware could not verify is refused, not served as the home organisation', async () => {
+  const customerAdmin = await token(CUSTOMER, { oid: OID(2), roles: ['Zaplie.Admin'] });
+  await withApp(
+    (app) => {
+      app.use(
+        '/api',
+        createTenantMiddleware({
+          verifyMsalPayload: async () => {
+            throw new Error('keys unavailable');
+          },
+        }),
+      );
+      app.use('/api/directory', createDirectoryRouter());
+    },
+    async (at) => {
+      const response = await call('GET', '/directory/admin/people', customerAdmin, { at });
+      assert.equal(response.status, 401);
+      assert.deepEqual(response.body, { error: 'invalid token' });
+    },
+  );
+});
+
+test('an admin token for another organisation than the request is refused', async () => {
+  const customerAdmin = await token(CUSTOMER, { oid: OID(2), roles: ['Zaplie.Admin'] });
+  const req = {
+    method: 'GET',
+    headers: { authorization: `Bearer ${customerAdmin}` },
+    zaplie: { tid: HOME, actingAsPlatform: false },
+  };
+  const res = {
+    statusCode: 200,
+    body: null,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+  let nextCalled = false;
+  await requireAdmin(req, res, () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, false);
+  assert.equal(res.statusCode, 403);
+});
+
+test('setup is refused when the token is for another organisation than the request', async () => {
+  const appAdmin = await token(CUSTOMER, { oid: OID(5), wids: ['9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3'] });
+  const homeConfig = path.join(dataDir, 'tenant-config.json');
+  await withApp(
+    (app) => {
+      app.use('/api', (req, _res, next) => {
+        req.zaplie = { tid: HOME, actingAsPlatform: false };
+        runWithTenant(HOME, next);
+      });
+      app.use('/api/tenant', tenantRoutes);
+    },
+    async (at) => {
+      const response = await call('PUT', '/tenant/setup', appAdmin, { at, body: { adminsGroupId: null } });
+      assert.equal(response.status, 403);
+      assert.equal(fs.existsSync(homeConfig), false);
+    },
+  );
+});
+
+test('the home tenant stays accepted when the allow-list names only a customer', () => {
+  const env = { AAD_TENANT_ID: HOME, ZAPLIE_ALLOWED_TENANTS: CUSTOMER };
+  assert.equal(isAllowedTenant(HOME, env), true);
+  assert.deepEqual([...allowedTenants(env)].sort(), [HOME, CUSTOMER].sort());
+});
+
+test("KnowAll's guest allow-list does not admit guests into another organisation", async () => {
+  // A domain only the deployment lists (the customer's own list, saved in
+  // the setup test above, names @partner.example).
+  process.env.ZAPLIE_GUEST_ALLOWLIST = '@knowall-partner.example';
+  try {
+    const guest = { oid: OID(7), acct: 1, preferred_username: 'eve@knowall-partner.example' };
+    const customer = await call('POST', '/wallet/users/me', await token(CUSTOMER, guest));
+    assert.equal(customer.status, 403);
+    const home = await call('POST', '/wallet/users/me', await token(HOME, guest));
+    assert.equal(home.status, 200);
+  } finally {
+    delete process.env.ZAPLIE_GUEST_ALLOWLIST;
+  }
+});
+
+// Replaces the customer's settings file with one that does not parse for
+// the length of `run`, then puts the old one back.
+const withUnreadableCustomerSettings = async (run) => {
+  const file = path.join(dataDir, 'tenants', CUSTOMER, 'tenant-config.json');
+  const saved = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{ nope');
+  try {
+    await run();
+  } finally {
+    if (saved) fs.writeFileSync(file, saved);
+    else fs.rmSync(file, { force: true });
+  }
+};
+
+test('an unreadable settings file is an error answer, not a crash', async () => {
+  await withUnreadableCustomerSettings(async () => {
+    const response = await call('GET', '/tenant/me', await token(CUSTOMER, { oid: OID(2) }));
+    assert.equal(response.status, 500);
+    assert.equal(response.body.error, 'the organisation settings are unavailable');
+  });
+  // The process is alive and still serves the home organisation.
+  assert.equal((await call('GET', '/tenant/me', await token(HOME))).status, 200);
+});
+
+test('sign-in provisioning answers an error when the settings file is unreadable', async () => {
+  await withUnreadableCustomerSettings(async () => {
+    const response = await call('POST', '/wallet/users/me', await token(CUSTOMER, { oid: OID(2) }));
+    assert.ok(response.status >= 500, `status ${response.status}`);
+    assert.equal(typeof response.body.error, 'string');
+  });
+  assert.equal((await call('POST', '/wallet/users/me', await token(HOME))).status, 200);
 });

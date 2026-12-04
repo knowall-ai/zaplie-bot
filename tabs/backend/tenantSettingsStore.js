@@ -5,11 +5,13 @@
 //                      for the Admins section (Entra stays the source of truth;
 //                      Zaplie only remembers which group to show);
 //   * guestAllowlist - guests or other people this organisation lets in,
-//                      added to ZAPLIE_GUEST_ALLOWLIST (memberGate.js format);
+//                      plus, for the home organisation only, the deployment's
+//                      ZAPLIE_GUEST_ALLOWLIST (memberGate.js format);
 //   * provisioner    - default budget and period for "Add people".
 const fs = require('fs');
 const { dataPath } = require('./dataPaths');
 const { writeJsonSecure } = require('./secureJsonStore');
+const { MAX_BUDGET_SATS } = require('./walletProvisioner');
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALLOWLIST_ENTRY = /^(@[a-z0-9.-]+\.[a-z]{2,}|[^\s@,]+@[a-z0-9.-]+\.[a-z]{2,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
@@ -62,9 +64,27 @@ const updateTenantSettings = (patch, { by } = {}) => {
     next.guestAllowlist = [...new Set(entries)];
   }
   if (patch.provisioner !== undefined) {
-    const { defaultBudgetSats, defaultPeriod } = patch.provisioner || {};
-    if (!Number.isSafeInteger(defaultBudgetSats) || defaultBudgetSats <= 0 || !PERIODS.has(defaultPeriod)) {
-      throw new TenantSettingsError('the provisioner defaults are a positive budget and daily, weekly or monthly');
+    const provisioner = patch.provisioner;
+    if (
+      !provisioner ||
+      typeof provisioner !== 'object' ||
+      Array.isArray(provisioner) ||
+      Object.keys(provisioner).some((key) => key !== 'defaultBudgetSats' && key !== 'defaultPeriod')
+    ) {
+      throw new TenantSettingsError('the provisioner defaults are defaultBudgetSats and defaultPeriod');
+    }
+    const { defaultBudgetSats, defaultPeriod } = provisioner;
+    // The same cap the provisioning route applies: a larger default could
+    // never be used.
+    if (
+      !Number.isSafeInteger(defaultBudgetSats) ||
+      defaultBudgetSats <= 0 ||
+      defaultBudgetSats > MAX_BUDGET_SATS ||
+      !PERIODS.has(defaultPeriod)
+    ) {
+      throw new TenantSettingsError(
+        `the provisioner defaults are a budget from 1 to ${MAX_BUDGET_SATS} sats and daily, weekly or monthly`,
+      );
     }
     next.provisioner = { defaultBudgetSats, defaultPeriod };
   }

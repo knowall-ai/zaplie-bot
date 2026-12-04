@@ -9,6 +9,7 @@ const mockProvision = jest.fn();
 const mockRemove = jest.fn();
 const mockMarkComplete = jest.fn();
 const mockToastSuccess = jest.fn();
+const mockGetTenantMe = jest.fn();
 const mockMsal: {
   instance: { getActiveAccount: () => unknown };
   accounts: unknown[];
@@ -29,6 +30,11 @@ jest.mock('../services/directory', () => ({
   provisionPeople: (request: unknown) => mockProvision(request),
   removePerson: (oid: string) => mockRemove(oid),
   markPeopleListComplete: () => mockMarkComplete(),
+}));
+
+// Add people reads the organisation's saved defaults.
+jest.mock('../services/tenant', () => ({
+  getTenantMe: () => mockGetTenantMe(),
 }));
 
 jest.mock('react-toastify', () => ({
@@ -103,6 +109,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockMsal.instance = { getActiveAccount: () => null };
   mockMsal.accounts = [{}];
+  // No saved defaults unless a test says so: the dialog keeps its own.
+  mockGetTenantMe.mockRejectedValue(new Error('not loaded'));
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -140,6 +148,54 @@ const openDialog = async () => {
 };
 
 describe('DirectoryAdminSetting', () => {
+  test("Add people starts from the organisation's saved budget and period", async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    mockGetTenantMe.mockResolvedValue({
+      settings: {
+        provisioner: { defaultBudgetSats: 50000, defaultPeriod: 'monthly' },
+      },
+    });
+    mockProvision.mockResolvedValue({ results: [] });
+
+    await render();
+    await openDialog();
+    await settle();
+
+    expect(
+      document.querySelector<HTMLInputElement>('#provision-budget')!.value,
+    ).toBe('50000');
+    expect(
+      document.querySelector<HTMLSelectElement>('#provision-period')!.value,
+    ).toBe('monthly');
+    await setInput('provision-token', TOKEN);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+    expect(mockProvision).toHaveBeenCalledWith(
+      expect.objectContaining({ budgetSats: 50000, period: 'monthly' }),
+    );
+  });
+
+  test('Add people keeps 25000 and weekly when the saved defaults cannot be read', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+
+    await render();
+    await openDialog();
+    await settle();
+
+    expect(mockGetTenantMe).toHaveBeenCalled();
+    expect(
+      document.querySelector<HTMLInputElement>('#provision-budget')!.value,
+    ).toBe('25000');
+    expect(
+      document.querySelector<HTMLSelectElement>('#provision-period')!.value,
+    ).toBe('weekly');
+    expect(document.querySelector('[role="alert"]')).toBe(null);
+  });
+
   test('renders nothing, and reads nothing, for a non-admin', async () => {
     mockIsZaplieAdmin.mockReturnValue(false);
 

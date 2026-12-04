@@ -9,6 +9,7 @@
 // (`req.zaplie.actingAsPlatform`): GET only, never a write.
 const { verifyMsalClaims, extractBearerToken } = require('./msalValidator');
 const { ADMIN_ROLE, isZaplieAdmin } = require('./adminRoles');
+const { normalizeTid } = require('./tenantConfig');
 
 const requireAdmin = async (req, res, next) => {
   const token = extractBearerToken(req);
@@ -22,6 +23,11 @@ const requireAdmin = async (req, res, next) => {
   } catch (error) {
     console.error('MSAL token validation failed:', error.message);
     res.status(401).json({ error: 'invalid token' });
+    return;
+  }
+  // The token's organisation must be the one the request runs as.
+  if (req.zaplie && !req.zaplie.actingAsPlatform && normalizeTid(claims.tid) !== req.zaplie.tid) {
+    res.status(403).json({ error: 'token tenant does not match the request tenant' });
     return;
   }
   if (req.zaplie?.actingAsPlatform) {
