@@ -116,6 +116,12 @@ export class TeamsBot extends TeamsActivityHandler {
   // can wait for it and so a shutdown hook could drain it; never awaited on
   // the request path.
   private backgroundWork = new Set<Promise<unknown>>();
+  // Ledger keys of the `unknown` zaps a re-ask is asking about right now.
+  // While a key is claimed no other turn of this process can change that
+  // entry: a new submit cannot acquire an existing record, and only the claim
+  // holder releases or resolves it. The bot runs as one process
+  // (infra/azure.bicep); a second process would need the claim in the ledger.
+  private readonly reasksInFlight = new Set<string>();
 
   constructor() {
     super();
@@ -314,15 +320,18 @@ export class TeamsBot extends TeamsActivityHandler {
           const newUncertain: string[] = [];
 
           // Recovery first: it uses neither this card's memo nor the balance.
-          for (const { id: recId, request } of reasks) {
+          // Each re-ask decides on its own fresh read of the ledger; the read
+          // above only picks the candidates.
+          for (const { id: recId } of reasks) {
             const outcome = await this.reaskUnknownZap(
               currentUser,
               recId,
-              request,
               keyFor(recId),
               idempotencyKeyFor(recId),
+              senderDigest,
             );
             if (outcome.status === 'paid') {
+              const { request } = outcome;
               recordZapOutcome('paid', keyFor(recId), request.amountSats);
               paidNow.push({
                 label: outcome.label,
@@ -747,21 +756,30 @@ export class TeamsBot extends TeamsActivityHandler {
 
   /**
    * Asks the portal again about a zap an earlier submit left `unknown`: the
-   * stored request and the same idempotency key, so the portal replays what
-   * happened and never pays twice. Paid moves the entry to paid (`already`
-   * when another turn recorded it first: only one turn reports a payment);
-   * not paid releases it for a new submit; anything else leaves it unknown.
-   * A local refusal before the request (a plain error, never
-   * PaymentNotSentError) leaves it unknown too.
+   * request the ledger holds and the same idempotency key, so the portal
+   * replays what happened and never pays twice. One re-ask per entry at a
+   * time (reasksInFlight), deciding on a fresh ledger read taken right before
+   * the request: an entry that was settled, released or replaced meanwhile,
+   * belongs to another sender or has left the window is `already`, and the
+   * portal is not asked. Paid moves the entry to paid (`already` when another
+   * turn recorded it first: only one turn reports a payment); not paid
+   * releases it for a new submit; anything else leaves it unknown. A local
+   * refusal before the request (a plain error, never PaymentNotSentError)
+   * leaves it unknown too.
    */
   private async reaskUnknownZap(
     sender: User,
     recipientId: string,
-    request: ZapRequest,
     entryKey: string,
     idempotencyKey: string,
+    senderDigest: string,
   ): Promise<
-    | { status: 'paid'; label: string; receiver: User | null }
+    | {
+        status: 'paid';
+        label: string;
+        receiver: User | null;
+        request: ZapRequest;
+      }
     | { status: 'not-sent' | 'unknown' | 'already'; label: string }
   > {
     let receiver: User | null = null;
@@ -772,30 +790,49 @@ export class TeamsBot extends TeamsActivityHandler {
       console.error(`Could not look up ${recipientId} for a re-ask.`, error);
     }
     const label = receiver?.displayName || `User ID: ${recipientId}`;
-    let paymentHash: string;
-    try {
-      paymentHash = await payZap({
-        senderOid: sender.id,
-        recipientOid: recipientId,
-        amountSats: request.amountSats,
-        memo: request.memo,
-        idempotencyKey,
-      });
-    } catch (error) {
-      if (error instanceof PaymentNotSentError) {
-        await this.zapLedger.releaseUnknown(entryKey);
-        return { status: 'not-sent', label };
-      }
-      console.error(`Re-ask for ${recipientId} is still unknown.`, error);
-      return { status: 'unknown', label };
+    if (this.reasksInFlight.has(entryKey)) {
+      return { status: 'already', label };
     }
-    const recorded = await this.zapLedger.resolveUnknownPaid(
-      entryKey,
-      paymentHash,
-    );
-    return recorded
-      ? { status: 'paid', label, receiver }
-      : { status: 'already', label };
+    this.reasksInFlight.add(entryKey);
+    try {
+      const entry = await this.zapLedger.get(entryKey);
+      if (
+        entry?.state !== 'unknown' ||
+        entry.request === undefined ||
+        entry.request.senderDigest !== senderDigest ||
+        Date.now() - entry.at > REASK_WINDOW_MS
+      ) {
+        return { status: 'already', label };
+      }
+      // No await between the read above and this request.
+      const { request } = entry;
+      let paymentHash: string;
+      try {
+        paymentHash = await payZap({
+          senderOid: sender.id,
+          recipientOid: recipientId,
+          amountSats: request.amountSats,
+          memo: request.memo,
+          idempotencyKey,
+        });
+      } catch (error) {
+        if (error instanceof PaymentNotSentError) {
+          await this.zapLedger.releaseUnknown(entryKey);
+          return { status: 'not-sent', label };
+        }
+        console.error(`Re-ask for ${recipientId} is still unknown.`, error);
+        return { status: 'unknown', label };
+      }
+      const recorded = await this.zapLedger.resolveUnknownPaid(
+        entryKey,
+        paymentHash,
+      );
+      return recorded
+        ? { status: 'paid', label, receiver, request }
+        : { status: 'already', label };
+    } finally {
+      this.reasksInFlight.delete(entryKey);
+    }
   }
 
   private trackBackgroundWork(work: Promise<unknown>): void {
