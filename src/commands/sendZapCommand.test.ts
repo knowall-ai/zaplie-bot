@@ -578,11 +578,25 @@ describe('the zap card caps the amount at the live balance', () => {
     if (!amount) {
       throw new Error('zapAmount input missing from the card');
     }
-    return { amount, text: allText(card) };
+    return {
+      amount,
+      text: allText(card),
+      actions: (card as { actions?: { data?: Record<string, unknown> }[] })
+        .actions,
+    };
   };
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  test('the submit carries the time the bot built the card', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    const { actions } = await cardFor(250);
+    expect(actions?.[0].data).toEqual({
+      action: 'submitZaps',
+      issuedAt: 1_700_000_000_000,
+    });
   });
 
   test('a balance below the ceiling caps the input at the balance', async () => {

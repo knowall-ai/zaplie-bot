@@ -539,8 +539,11 @@ async function createZapCard(
       {
         type: 'Action.Submit',
         title: t(locale, 'cardSendButton'),
+        // issuedAt: when the bot built the card. The submit handler refuses
+        // new payments from a card older than 24 hours.
         data: {
           action: 'submitZaps',
+          issuedAt: Date.now(),
         },
       },
     ],

@@ -289,15 +289,25 @@ export class TeamsBot extends TeamsActivityHandler {
               : [];
           });
           // The card's age, from the first record the bot itself wrote for it
-          // (never from the card payload). A card kept in place after a
-          // partial payment can be pressed much later; once it is older than
-          // the re-ask window it pays nobody new, because a `paid` record does
-          // not live for ever and the portal forgets its keys too.
+          // and from the time the bot stamped on the card when it built it. A
+          // card kept in place after a partial payment can be pressed much
+          // later; once it is older than the re-ask window it pays nobody new,
+          // because a `paid` record does not live for ever and the portal
+          // forgets its keys too. The stamp covers a card whose records were
+          // pruned. It comes back through the client, so it is not proof:
+          // forging it only lets a sender pay again from their own wallet,
+          // which a new card does anyway. A card without the stamp (built
+          // before it existed) keeps the ledger rule alone. Re-asks do not
+          // depend on it.
           const firstRecordedAt = Math.min(
             ...Array.from(earlier.values(), entry => entry.at),
           );
+          const issuedAt: unknown = context.activity.value.issuedAt;
           const cardExpired =
-            earlier.size > 0 && now - firstRecordedAt > REASK_WINDOW_MS;
+            (earlier.size > 0 && now - firstRecordedAt > REASK_WINDOW_MS) ||
+            (typeof issuedAt === 'number' &&
+              Number.isFinite(issuedAt) &&
+              now - issuedAt > REASK_WINDOW_MS);
           const handledSubmitMessage = async () =>
             (await hasUncertainRecipientOutcome(
               this.zapLedger,

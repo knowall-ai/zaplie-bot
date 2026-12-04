@@ -793,6 +793,25 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     expect(replies(mock)).toContain('Awesome! You sent 10');
   });
 
+  test('a card stamped more than 24 hours ago pays nobody new, with or without a record', async () => {
+    const mock = submit('card-b9-old', {
+      issuedAt: Date.now() - 25 * HOUR_MS,
+    });
+    await new TeamsBot().run(mock.context);
+    expect(payZap).not.toHaveBeenCalled();
+    expect(mock.sendActivity).toHaveBeenCalledWith(
+      "D'oh! This zap card has expired (it is more than 24 hours old), so nothing was sent. Start a new zap.",
+    );
+    await expect(ledgerEntry('card-b9-old')).resolves.toBeUndefined();
+
+    const fresh = submit('card-b9-fresh', {
+      issuedAt: Date.now() - 23 * HOUR_MS,
+    });
+    await new TeamsBot().run(fresh.context);
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(replies(fresh)).toContain('Awesome! You sent 10');
+  });
+
   test('an unconfirmed zap is asked about again for 24 hours only', async () => {
     const bot = new TeamsBot();
     jest
