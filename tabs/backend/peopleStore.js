@@ -211,6 +211,13 @@ const createPeopleStore = ({
     return Boolean(readRaw().removed?.[oid]);
   };
 
+  /** When this person's tombstone was written, or null when they are not removed. */
+  const removedAt = (oidInput) => {
+    const oid = normalizeOid(oidInput);
+    if (!oid || !exists()) return null;
+    return readRaw().removed?.[oid]?.at ?? null;
+  };
+
   const removedOids = () => {
     if (!exists()) return [];
     return Object.keys(readRaw().removed || {}).filter((oid) => OID_PATTERN.test(oid)).sort();
@@ -250,6 +257,7 @@ const createPeopleStore = ({
     assertCanSeal,
     remove,
     isRemoved,
+    removedAt,
     removedOids,
     restore,
     upsertProfile,

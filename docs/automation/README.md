@@ -374,9 +374,19 @@ it is treated as a leaver; their schedules (duplicates included) are left as
 they are and the rest of the plan applies. To clear it, onboard everyone,
 press *Mark the people list complete* in Settings, People, then preview
 again. A person an admin removed is a proven leaver, so their schedule is
-deleted even while the list is incomplete. `BLOCKED: ... leaver schedules would be deleted` (`mass-delete`):
-more than max(5, 10%) of the schedules would go as leavers. Check that those
-people really left LNbits; only then apply with `--allow-mass-delete`.
+deleted even while the list is incomplete, with the exceptions that apply to
+any leaver: a schedule edited by hand since Zaplie last wrote it stays, as a
+`drift` line (`leaver-edited`), until you apply with `--overwrite-drift`,
+which for a leaver deletes it; a schedule with a payment in flight is a
+`defer` line (`payment-in-flight`) and is deleted by a later sync once that
+payment has finished; a schedule on a Fund wallet Zaplie does not manage is a
+`skip`. After removing someone, look in the preview for a `drift`, `defer` or
+`skip` line with their id before you apply: while one is there, that schedule
+still pays.
+
+`BLOCKED: ... leaver schedules would be deleted` (`mass-delete`): more than
+max(5, 10%) of the schedules would go as leavers. Check that those people
+really left LNbits; only then apply with `--allow-mass-delete`.
 
 `drift` lines are schedules someone changed by hand in the extension; they are
 reported, not overwritten. `--overwrite-drift` puts them back to the policy.

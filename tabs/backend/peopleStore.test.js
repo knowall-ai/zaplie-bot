@@ -131,6 +131,39 @@ test('removing a person deletes their record and leaves a tombstone; nothing els
   assert.deepEqual(store.removedOids(), []);
 });
 
+test('removedAt names which removal is in force', (t) => {
+  const OTHER = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-people-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let tick = 0;
+  const store = createPeopleStore({
+    filePath: path.join(dir, 'people.json'),
+    cipher: createKeyCipher({ keyProvider: keyOf('c') }),
+    now: () => new Date(Date.UTC(2026, 0, 1) + tick++).toISOString(),
+  });
+  assert.equal(store.removedAt(OID), null, 'no store yet');
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.upsertProfile({ oid: OTHER, displayName: 'Bea' });
+  assert.equal(store.removedAt(OID), null, 'listed');
+  assert.equal(store.removedAt('7c9e6679-7425-40de-944b-e07fc1f90ae8'), null, 'unknown');
+  assert.equal(store.removedAt('user-1'), null, 'not an object id');
+
+  store.remove(OID, { by: 'admin-oid' });
+  const first = store.removedAt(OID.toUpperCase());
+  assert.equal(typeof first, 'string');
+  assert.equal(first, JSON.parse(fs.readFileSync(path.join(dir, 'people.json'), 'utf8')).removed[OID].at);
+  assert.equal(store.removedAt(OTHER), null);
+
+  store.restore(OID);
+  assert.equal(store.removedAt(OID), null);
+
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.remove(OID, { by: 'admin-oid' });
+  const second = store.removedAt(OID);
+  assert.equal(typeof second, 'string');
+  assert.notEqual(second, first);
+});
+
 test('a malformed tombstone list is refused like any malformed store', (t) => {
   const { filePath, store } = tempStore(t);
   fs.writeFileSync(filePath, JSON.stringify({ version: 1, people: {}, removed: [OID] }));
