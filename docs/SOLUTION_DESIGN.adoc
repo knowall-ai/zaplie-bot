@@ -687,9 +687,11 @@ Lightning address they register.
 
 *Rationale:* Cleanly separates "money to give" from "money earned". The
 Private wallet is private: its balance is never surfaced or ranked.
-Leaderboards measure zaps sent out of Allowance wallets that landed in a
-Private wallet, excluding the `Weekly Allowance cleared` sweep, so they
-reward giving rather than receiving or hoarding. Self-zaps do not count.
+Leaderboards measure zaps sent out of Allowance wallets, excluding the
+`Weekly Allowance cleared` sweep, so they reward giving rather than receiving
+or hoarding. Self-zaps do not count. The bot ranks from Zaplie's zap records
+(below). The portal pages in this tree keep their old view until the new
+pages replace them: they count only a zap that landed in a Private wallet.
 
 In the bot, the leaderboard reads Zaplie's zap records from the portal
 (`listZaps` in `src/services/peopleDirectory.ts`, `/api/directory/internal/zaps`)
@@ -708,10 +710,13 @@ ceiling is rejected like a malformed one: the command replies "unavailable"
 and logs the variable name. A treasury wallet must not be named `Allowance`,
 or its automation payouts would rank as a person's zaps.
 
-In the portal the feed and the leaderboard both read `fetchZapActivity`
-(`tabs/src/utils/walletUtilities.ts`), which pages the same instance-wide
-endpoint (`PAYMENT_PAGE_SIZE` 1000 rows, at most `PAYMENT_FETCH_CAP` 10,000)
-and emits one transfer per verified Allowance -> Private pair between two
+In the portal, the pages in this tree (`tabs/src`: the feed, the leaderboard
+and the Wallet page's transaction log) still use that old view. The feed and
+the leaderboard both read `fetchZapActivity`
+(`tabs/src/utils/walletUtilities.ts`), which pages the portal gateway's
+`GET /api/lnbits/payments`, now served from Zaplie's zap records
+(`PAYMENT_PAGE_SIZE` 1000 rows, at most `PAYMENT_FETCH_CAP` 10,000), and
+emits one transfer per verified Allowance -> Private pair between two
 different people, so a self-zap is left out of both by the same rule and each
 says when the history was truncated. The transaction log reads
 `fetchZapActivity` only to name the counterparty on a row; its rows are the
