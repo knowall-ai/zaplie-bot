@@ -39,16 +39,17 @@ send a second card.
 
 === Why did sending to a colleague fail?
 
-Recipients must have interacted with the app at least once so their wallets
-exist. Failed recipients are listed on the result card — ask them to message
-the bot, then try again.
+A recipient must have registered a Lightning address for their own Private
+wallet on the portal's *Wallet* page; until they do, zaps to them are refused
+before anything is paid. Failed recipients are listed on the result card: ask
+them to register their address, then try again.
 
 === Where do received Zaps go?
 
-Into your *Private* wallet (visible on the Wallet tab). Zaps you send are drawn
-from your *Allowance* wallet. It receives a one-off starting balance when your
-account is created, if your organisation has configured one. Recurring top-ups,
-where configured, come from the LNbits allowance extension rather than the bot.
+Into your own *Private* wallet, at the Lightning address you registered on the
+Wallet page; Zaplie does not read its balance. Zaps you send are drawn from
+your *Allowance* wallet, which an admin sets up for you. Its allowance comes
+from the LNbits allowance extension on a schedule; nothing is minted.
 
 === Can I withdraw my Sats?
 
@@ -58,15 +59,20 @@ where configured, come from the LNbits allowance extension rather than the bot.
 
 === Which LNbits version is required?
 
-LNbits 1.0 or higher; the shared test instance runs 1.5.6. Users and wallets
-are provisioned through the core Users API (`/users/api/v1/user`), which
-replaced the User Manager extension, so no extension needs to be enabled.
+Tested with LNbits 1.7.1 (bank.knowall.ai runs it with mandatory 2FA). Zaplie
+uses an ordinary account, `zaplie.service`, with the `lnurlp`, `allowance`
+and `nwcprovider` extensions enabled for it; it never logs in and never uses the admin Users
+API. See `docs/LNBITS_MIGRATION.adoc`.
 
 === How are Teams users mapped to wallets?
 
-By the Entra ID (AAD) object id, stored as an extra field on the LNbits user.
-`FetchUserMiddleware` ensures the user and both wallets exist on every bot
-interaction.
+By the Entra ID (AAD) object id, in Zaplie's own people directory
+(`people.json`, NWC connections encrypted). `FetchUserMiddleware` adds the person
+on their first bot interaction; their Allowance wallet belongs to
+`zaplie.service`, and they receive zaps in their own Private wallet through a
+Lightning address they register on the portal's Wallet page. Zaplie spends
+from Allowance wallets over Nostr Wallet Connect, with a budget LNbits
+enforces, and holds no wallet key.
 
 === How do I report a security issue?
 

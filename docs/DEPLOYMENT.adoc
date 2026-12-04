@@ -28,8 +28,10 @@
   README.md)
 - Teams Toolkit VS Code extension ≥ 5.0.0 or the TeamsFx CLI (`teamsapp`)
 - An M365 tenant with permission to upload custom Teams apps
-- An LNbits 1.0+ instance (the shared test instance runs 1.5.6); the core Users
-  API replaced the User Manager extension, so no extension is required
+- An LNbits instance (tested with LNbits 1.7.1) where the ordinary account
+  `zaplie.service` has the `lnurlp`, `allowance` and `nwcprovider`
+  extensions enabled. Zaplie does not use the admin Users API
+  (docs/LNBITS_MIGRATION.adoc).
 - Azure subscription (for dev/prod provisioning)
 
 == Provisioning (Teams Toolkit)
@@ -163,10 +165,8 @@ are meant to land there.
 
 People are kept in Zaplie's own directory (`people.json` under
 `ZAPLIE_DATA_DIR`, NWC connections encrypted with `ZAPLIE_STORE_KEY`), keyed
-by the Entra `oid`. The portal never creates wallet-backend users and never
-logs in to the wallet backend (see `docs/LNBITS_MIGRATION.adoc`); the bot
-still does both until the bot from
-https://github.com/knowall-ai/zaplie-bot/pull/560 is deployed. On first sign-in
+by the Entra `oid`. Zaplie never creates wallet-backend users and never logs
+in to the wallet backend (see `docs/LNBITS_MIGRATION.adoc`). On first sign-in
 `POST /api/wallet/users/me` (the one gateway route that does not require an
 existing directory entry; `/api/lnbits/...` is still served as an alias)
 adds the person. An admin then gives them an Allowance wallet in *Settings →
@@ -174,9 +174,7 @@ People and Allowance wallets → Add people*, either with the LNbits
 provisioner and a short-lived token, or by pasting an NWC connection. It
 moves no sats: the opening allowance is paid from the Fund wallet by the
 allowance extension. Each person registers the Lightning address of their own
-Private wallet on the portal's *Wallet* page. Those two pages arrive with
-https://github.com/knowall-ai/zaplie-bot/pull/561; the routes behind them
-(`/api/directory/admin`, `/api/directory/me`) are already served.
+Private wallet on the portal's *Wallet* page.
 
 The route serves exactly the people the bot serves. `tabs/backend/memberGate.js`
 mirrors `src/services/memberGate.ts`: members of the home tenant are
@@ -422,13 +420,6 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 
 == Environment Variables
 
-NOTE: Until the bot from https://github.com/knowall-ai/zaplie-bot/pull/560 is
-deployed, the bot still logs in to LNbits. The rows marked _Bot_ for
-`LNBITS_NODE_URL`, `LNBITS_USERNAME`/`LNBITS_PASSWORD`, `LNBITS_ADMINKEY`,
-`LNBITS_INITIAL_ALLOWANCE` and `REWARDS_TREASURY_ADMINKEY` are its settings.
-The portal backend reads none of them, except `LNBITS_NODE_URL` when
-`LNBITS_URL` is unset.
-
 [cols="2,3,1"]
 |===
 | Variable | Description | Component
@@ -482,25 +473,6 @@ The portal backend reads none of them, except `LNBITS_NODE_URL` when
 | `true` turns on the rewards store, which needs the nostrmarket extension.
   Off by default; an instance without the extension shows an empty store
 | Portal backend
-
-| `LNBITS_NODE_URL`
-| Base URL of the LNbits instance
-| Bot
-
-| `LNBITS_USERNAME`, `LNBITS_PASSWORD`
-| LNbits service-account credentials (`POST /api/v1/auth`) — server-side only,
-  never with a `REACT_APP_` prefix
-| Bot
-
-| `LNBITS_ADMINKEY`
-| LNbits admin API key for wallet operations — server-side only, never with a
-  `REACT_APP_` prefix
-| Bot
-
-| `LNBITS_INITIAL_ALLOWANCE`
-| Sats the bot attempts to grant to each user's Allowance wallet when it is
-created. Must be a positive integer; a failed grant is logged, not retried
-| Bot
 
 | `LNBITS_POINTS_LABEL`
 | Default reward-unit label (renamable in Settings)
@@ -570,10 +542,6 @@ created. Must be a positive integer; a failed grant is logged, not retried
 | `REWARDS_API_KEY`
 | Static API key accepted by the bot's rewards endpoint (in addition to
   portal-managed keys created in Automations). GitHub does not use it
-| Bot
-
-| `REWARDS_TREASURY_ADMINKEY`
-| Admin key of the LNbits treasury wallet that reward payouts are drawn from
 | Bot
 
 | `ZAPLIE_REWARDS_STORE_INKEY`
@@ -902,16 +870,12 @@ Complete these once per new environment, right after the first deployment:
      Keep that role to a few trusted accounts, and test the gate with an
      ordinary unassigned user, not an administrator.
   .. Keep this list in step with the Teams app's availability (below).
-. *Prepare LNbits.* Follow `docs/LNBITS_MIGRATION.adoc`: the portal uses an
+. *Prepare LNbits.* Follow `docs/LNBITS_MIGRATION.adoc`: Zaplie uses an
   ordinary, non-admin account (`zaplie.service`) and never logs in. Enable
   the `lnurlp`, `allowance` and `nwcprovider` extensions for that account,
   and create the Fund and Treasury wallets under it. Fund the Treasury with
   one budget period at most, and put its NWC connection into
-  `ZAPLIE_TREASURY_NWC` (portal). Until the bot from
-  https://github.com/knowall-ai/zaplie-bot/pull/560 is deployed, the bot still
-  creates users through the core Users API with an LNbits admin account and
-  pays rewards itself: also copy the Treasury wallet's admin key into
-  `REWARDS_TREASURY_ADMINKEY` (bot). Then follow `docs/automation/README.md` to set
+  `ZAPLIE_TREASURY_NWC` (portal). Then follow `docs/automation/README.md` to set
   `GITHUB_WEBHOOK_SECRET`, the reward amount, the budget and each repository
   webhook; nothing pays until the amount and the budget are set. Weekly
   allowances are paid by the LNbits
@@ -923,16 +887,17 @@ Complete these once per new environment, right after the first deployment:
   `REACT_APP_LNBITS_PASSWORD` and `REACT_APP_LNBITS_ADMINKEY` into the
   portal's public JavaScript bundle, so any admin key or service-account
   password that ever reached a deployed environment must be treated as
-  compromised. Rotate both in LNbits and update the server-side app settings
-  (`LNBITS_PASSWORD`, `LNBITS_ADMINKEY`) — never reuse the old values.
-. *Provisioning caveat.* A user's LNbits wallets are provisioned the first
-  time the bot sees them (the Teams install event or their first message),
-  so the tab cannot resolve a wallet for someone the bot has never seen.
+  compromised. Rotate both in LNbits; Zaplie no longer reads either
+  (`docs/LNBITS_MIGRATION.adoc`), so delete them from the app settings.
+. *Provisioning caveat.* A person is added to the directory the first time
+  the bot sees them (the Teams install event or their first message) or they
+  sign in to the portal; an admin then gives them an Allowance wallet in
+  *Settings → People and Allowance wallets → Add people*.
   Only *members* of the bot's own tenant (`userRole` `user`, `tenantId` =
   `AAD_APP_TENANT_ID`) and guests listed in `ZAPLIE_GUEST_ALLOWLIST` are
   provisioned or answered. Anyone else (an unlisted guest, an anonymous
   meeting participant, an unlisted user from another tenant, or a sender
-  Teams cannot resolve) gets no LNbits account, no reply and no error
+  Teams cannot resolve) gets no directory entry, no reply and no error
   message (`src/services/memberGate.ts`).
 . *Who can use the Teams app (Teams admin centre, Manage apps, Zaplie).*
   *Availability* decides who can use it, *Installs* who gets it without
