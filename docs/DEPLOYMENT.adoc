@@ -92,6 +92,10 @@ ignored `.zaplie-data` fallback.
   credentials, drop the mutable backend JSON stores, upload the `tabs` artifact
 . Deploy job (ubuntu-latest): `azure/webapps-deploy@v3`
 
+The same source and bundle scans run on every pull request targeting `main`
+(and on every push to `main`) in `ci-quality-checks.yml` (Build
+Verification), since the deploy workflows are disabled.
+
 The two workflows authenticate differently today:
 
 Test:: Deploys with federated OIDC — `azure/login` using the repository
@@ -349,8 +353,10 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 | Bot, Portal backend
 
 | `LNBITS_INITIAL_ALLOWANCE`
-| Sats the bot attempts to grant to each user's Allowance wallet when it is
-created. Must be a positive integer; a failed grant is logged, not retried
+| Sats the bot grants to each user's Allowance wallet when it is created.
+Unset or blank means no grant. Otherwise it must be a positive whole number no
+greater than 25,000 (one week's Allowance, `MAX_INITIAL_ALLOWANCE`); any other
+value stops the bot at startup. A failed grant is logged, not retried
 | Bot
 
 | `LNBITS_POINTS_LABEL`
