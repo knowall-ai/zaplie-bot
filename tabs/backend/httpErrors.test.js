@@ -73,7 +73,8 @@ test('a thrown error becomes JSON 500 with a correlation id; the stack stays in 
     assert.equal(text.includes('app.js'), false);
     assert.equal(logged.length, 1);
     assert.ok(logged[0].includes(body.correlationId));
-    assert.ok(logged[0].includes('hunter2'));
+    // The message reaches the log scrubbed: the password value never does.
+    assert.equal(logged[0].includes('hunter2'), false);
   } finally {
     probeServer.close();
   }
@@ -93,4 +94,24 @@ test('client error reports are logged by reference, with keys scrubbed', async (
   });
   assert.equal(bad.status, 400);
   assert.equal(scrub(`key ${'a'.repeat(32)} nostr+walletconnect://x?secret=y`), 'key [redacted] [redacted]');
+  // Only the four fields the portal sends, each a string of at most 2000
+  // characters: anything else is refused before it is logged.
+  for (const body of [
+    { referenceId: 'AB12CD34', unexpected: true },
+    { referenceId: 'AB12CD34', message: { value: 'boom' } },
+  ]) {
+    const refused = await fetch(`${base}/api/client-errors`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(refused.status, 400, JSON.stringify(body));
+  }
+});
+
+test('the scrubber removes tokens and credential values', () => {
+  const scrubbed = scrub('Authorization: Bearer abc.def token=xyz eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIn0.sig');
+  for (const secret of ['abc.def', 'xyz', 'eyJhbGci']) {
+    assert.equal(scrubbed.includes(secret), false, `${secret} in ${scrubbed}`);
+  }
 });

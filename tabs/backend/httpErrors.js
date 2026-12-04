@@ -12,15 +12,24 @@ const crypto = require('crypto');
 const MAX_FIELD = 300;
 const KEY_LIKE = /[0-9a-f]{32,}/gi;
 const NWC_LIKE = /nostr\+walletconnect:\/\/\S+/gi;
+const JWT_LIKE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
+// The value after a credential word ("password is x", "token=x",
+// "Authorization: Bearer x"). An auth scheme word after the label is
+// skipped, so the credential itself is what is removed.
+const CREDENTIAL = /\b(password|passwd|secret|token|authorization|bearer)\b(\s*(?:is|[:=])?\s*)(?:(?:bearer|basic)\s+)?\S+/gi;
+const CLIENT_REPORT_KEYS = new Set(['referenceId', 'kind', 'route', 'message']);
+const MAX_REPORT_FIELD = 2000;
 const REFERENCE = /^[A-Z0-9]{8}$/;
 
 const correlationId = () => crypto.randomBytes(5).toString('hex').toUpperCase().slice(0, 8);
 
-// Free text from a request or an error can carry a key or a connection
-// string; neither is ever logged.
+// Free text from a request or an error can carry a key, a token, a
+// password or a connection string; none is ever logged.
 const scrub = (value) =>
   String(value ?? '')
     .replace(NWC_LIKE, '[redacted]')
+    .replace(JWT_LIKE, '[redacted]')
+    .replace(CREDENTIAL, '$1$2[redacted]')
     .replace(KEY_LIKE, '[redacted]')
     .replace(/[\r\n\t]+/g, ' ')
     .slice(0, MAX_FIELD);
@@ -49,8 +58,23 @@ const createErrorHandler = ({ log = console.error } = {}) =>
     });
   };
 
+// The portal's report (tabs/src/utils/appErrors.ts): four string fields,
+// nothing else. The route is open, so anything else is refused unlogged.
+const isClientReport = (body) =>
+  typeof body === 'object' &&
+  body !== null &&
+  !Array.isArray(body) &&
+  Object.keys(body).every((key) => CLIENT_REPORT_KEYS.has(key)) &&
+  ['kind', 'route', 'message'].every(
+    (key) => body[key] === undefined || (typeof body[key] === 'string' && body[key].length <= MAX_REPORT_FIELD),
+  );
+
 const clientErrorRoute = ({ log = console.error } = {}) => (req, res) => {
-  const { referenceId, kind, route, message } = req.body || {};
+  if (!isClientReport(req.body)) {
+    res.status(400).json({ error: 'bad_request' });
+    return;
+  }
+  const { referenceId, kind, route, message } = req.body;
   if (typeof referenceId !== 'string' || !REFERENCE.test(referenceId)) {
     res.status(400).json({ error: 'bad_request' });
     return;
