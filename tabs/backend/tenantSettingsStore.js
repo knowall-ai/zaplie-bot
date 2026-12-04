@@ -5,7 +5,8 @@
 //                      for the Admins section (Entra stays the source of truth;
 //                      Zaplie only remembers which group to show);
 //   * guestAllowlist - guests or other people this organisation lets in,
-//                      added to ZAPLIE_GUEST_ALLOWLIST (memberGate.js format);
+//                      plus, for the home organisation only, the deployment's
+//                      ZAPLIE_GUEST_ALLOWLIST (memberGate.js format);
 //   * provisioner    - default budget and period for "Add people".
 const fs = require('fs');
 const { dataPath } = require('./dataPaths');

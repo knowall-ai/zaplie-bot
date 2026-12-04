@@ -27,6 +27,7 @@ const { createTenantMiddleware, requireHomeTenant, tenantMiddleware } = require(
 const { requireAdmin } = require('./adminAuth');
 const { allowedTenants, isAllowedTenant } = require('./tenantConfig');
 const { createDirectoryRouter } = require('./directoryRoutes');
+const { createWalletRouter } = require('./walletRoutes');
 const tenantRoutes = require('./tenantRoutes');
 const { runWithTenant } = require('./tenantContext');
 const { peopleStore, resetPeopleStoreForTests } = require('./peopleStore');
@@ -37,8 +38,11 @@ const keys = {};
 let server;
 let base;
 
-const token = async (tid, { oid = OID(1), roles = [], wids = [], signer = tid, issuerTid = tid } = {}) =>
-  new SignJWT({ tid, oid, roles, wids, acct: 0 })
+const token = async (
+  tid,
+  { oid = OID(1), roles = [], wids = [], signer = tid, issuerTid = tid, acct = 0, preferred_username } = {},
+) =>
+  new SignJWT({ tid, oid, roles, wids, acct, ...(preferred_username ? { preferred_username } : {}) })
     .setProtectedHeader({ alg: 'RS256', kid: `kid-${signer}` })
     .setIssuer(`https://login.microsoftonline.com/${issuerTid}/v2.0`)
     .setAudience(CLIENT_ID)
@@ -64,6 +68,9 @@ before(async () => {
   app.use('/api', tenantMiddleware);
   app.use('/api/tenant', tenantRoutes);
   app.use('/api/directory', createDirectoryRouter());
+  // Sign-in provisioning with a service that only answers: the gate in
+  // front of it is what these tests are about.
+  app.use('/api/wallet', createWalletRouter({ service: { ensureCaller: async () => ({ ok: true }) } }));
   // Stands in for what server.js mounts behind the same guard (the allowance
   // sync, the GitHub App): it answers with the organisation it ran as.
   app.use('/api/home-only', requireHomeTenant, (req, res) => res.json({ tid: req.zaplie.tid }));
@@ -329,4 +336,19 @@ test('the home tenant stays accepted when the allow-list names only a customer',
   const env = { AAD_TENANT_ID: HOME, ZAPLIE_ALLOWED_TENANTS: CUSTOMER };
   assert.equal(isAllowedTenant(HOME, env), true);
   assert.deepEqual([...allowedTenants(env)].sort(), [HOME, CUSTOMER].sort());
+});
+
+test("KnowAll's guest allow-list does not admit guests into another organisation", async () => {
+  // A domain only the deployment lists (the customer's own list, saved in
+  // the setup test above, names @partner.example).
+  process.env.ZAPLIE_GUEST_ALLOWLIST = '@knowall-partner.example';
+  try {
+    const guest = { oid: OID(7), acct: 1, preferred_username: 'eve@knowall-partner.example' };
+    const customer = await call('POST', '/wallet/users/me', await token(CUSTOMER, guest));
+    assert.equal(customer.status, 403);
+    const home = await call('POST', '/wallet/users/me', await token(HOME, guest));
+    assert.equal(home.status, 200);
+  } finally {
+    delete process.env.ZAPLIE_GUEST_ALLOWLIST;
+  }
 });

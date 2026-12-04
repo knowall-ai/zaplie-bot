@@ -7,6 +7,7 @@ const {
 const { parseGuestAllowlist, tokenMemberVerdict } = require('./memberGate');
 const { currentTenant } = require('./tenantContext');
 const { readTenantSettings } = require('./tenantSettingsStore');
+const { homeTenant } = require('./tenantConfig');
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const INVOICE_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
@@ -128,9 +129,12 @@ const createWalletRouter = ({
       return;
     }
     // A member of the organisation the request runs for (the token's own,
-    // allowed tenant), or someone on that organisation's guest allow-list:
-    // the deployment's ZAPLIE_GUEST_ALLOWLIST plus the one set in setup.
+    // allowed tenant), or someone on that organisation's guest allow-list
+    // (the one set in setup).
     const tenantGuests = readTenantSettings().guestAllowlist || [];
+    // The deployment's list is KnowAll's: it lets guests into the home
+    // organisation only. Any other organisation uses its own list (setup).
+    const deploymentGuests = currentTenant() === homeTenant() ? process.env.ZAPLIE_GUEST_ALLOWLIST || '' : '';
     const verdict = tokenMemberVerdict(
       {
         oid: req.auth.oid,
@@ -139,7 +143,7 @@ const createWalletRouter = ({
         preferred_username: req.auth.preferredUsername,
       },
       currentTenant() || undefined,
-      parseGuestAllowlist([process.env.ZAPLIE_GUEST_ALLOWLIST || '', ...tenantGuests].join(',')),
+      parseGuestAllowlist([deploymentGuests, ...tenantGuests].join(',')),
     );
     if (!verdict.allowed) {
       console.warn(`Directory provisioning refused (${verdict.reason}) for ${req.auth.oid}`);

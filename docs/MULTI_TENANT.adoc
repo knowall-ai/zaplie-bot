@@ -102,9 +102,10 @@ organisation (`PUT /api/tenant/setup`):
   groups*. Paste the group's object id so Settings → Admins can list it.
 . *Who can use Zaplie.* The page explains *Assignment required* (Enterprise
   application → Properties), and sets the organisation's guest allow-list
-  (`person@domain`, `@domain` or an object id). The allow-list is added to the
-  deployment's `ZAPLIE_GUEST_ALLOWLIST` for that organisation's provisioning
-  gate.
+  (`person@domain`, `@domain` or an object id) for that organisation's
+  provisioning gate. For the home organisation the deployment's
+  `ZAPLIE_GUEST_ALLOWLIST` counts as well; for any other organisation only its
+  own list does.
 . *Wallets.* Default budget and period for *Add people* (the wallet
   provisioner).
 
