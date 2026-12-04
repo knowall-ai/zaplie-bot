@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -289,4 +290,30 @@ test('release leaves a lock that is no longer the one it took', async (t) => {
   assert.notEqual(swappedIno, null);
   assert.equal(fs.existsSync(lockPath), true);
   assert.equal(fs.statSync(lockPath).ino, swappedIno);
+});
+
+test('a scope is per organisation, and the home form is unchanged', () => {
+  const key = 'k'.repeat(16);
+  const home = scopeDigest({ aadObjectId: 'caller-oid', idempotencyKey: key });
+  assert.equal(
+    home,
+    createHash('sha256').update('caller-oid\u0000' + key).digest('hex'),
+  );
+  assert.equal(
+    scopeDigest({ aadObjectId: 'caller-oid', idempotencyKey: key, tenantId: null }),
+    home,
+  );
+  const customer = scopeDigest({
+    aadObjectId: 'caller-oid',
+    idempotencyKey: key,
+    tenantId: '22222222-2222-4222-8222-222222222222',
+  });
+  assert.notEqual(customer, home);
+  const another = scopeDigest({
+    aadObjectId: 'caller-oid',
+    idempotencyKey: key,
+    tenantId: '33333333-3333-4333-8333-333333333333',
+  });
+  assert.notEqual(another, home);
+  assert.notEqual(another, customer);
 });

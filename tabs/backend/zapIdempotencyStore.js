@@ -55,8 +55,16 @@ const digest = (value) =>
 const requestDigest = ({ recipientUserId, amount, memo }) =>
   digest(JSON.stringify([recipientUserId, amount, memo]));
 
-const scopeDigest = ({ aadObjectId, idempotencyKey }) =>
-  digest(`${aadObjectId}\u0000${idempotencyKey}`);
+// The home organisation's scopes keep their original form, so every key
+// paid before organisations existed stays in force. Any other
+// organisation's keys are its own: the same person and key there is
+// different work, never a replay of the home organisation's payment.
+const scopeDigest = ({ aadObjectId, idempotencyKey, tenantId = null }) =>
+  digest(
+    tenantId
+      ? `tenant\u0000${tenantId}\u0000${aadObjectId}\u0000${idempotencyKey}`
+      : `${aadObjectId}\u0000${idempotencyKey}`,
+  );
 
 const normalizeResult = (result) => {
   const validIdentifier = (value) =>
