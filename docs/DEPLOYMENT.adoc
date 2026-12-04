@@ -40,8 +40,10 @@
 
 . `aadApp/create` — AAD app registration ("Zapp.ie", single-tenant sign-in
   audience, generates a client secret)
-. `cli/runNpmCommand` — `npm run write-env` (copies the LNBITS_*, LEADERBOARD_*
-  and URL values into the env file) and `npm run build-manifest` (renders
+. `cli/runNpmCommand` — `npm run write-env` (copies `TAB_BACKEND_TOKEN`,
+  `WEBSITE_API_URL`, `LNBITS_POINTS_LABEL`, the LEADERBOARD_* values and the
+  tab URLs into the env file; `scripts/writeEnv.js` has the full list) and
+  `npm run build-manifest` (renders
   `manifest.template.json` → `appPackage/manifest.json` via `build.js`)
 . `teamsApp/create` and `botAadApp/create`
 . `arm/deploy` — `infra/azure.bicep` with `infra/azure.parameters.json`:

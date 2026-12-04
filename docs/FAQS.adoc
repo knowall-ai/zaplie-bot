@@ -72,7 +72,10 @@ on their first bot interaction; their Allowance wallet belongs to
 `zaplie.service`, and they receive zaps in their own Private wallet through a
 Lightning address they register on the portal's Wallet page. Zaplie spends
 from Allowance wallets over Nostr Wallet Connect, with a budget LNbits
-enforces, and holds no wallet key.
+enforces, and holds no wallet key for a wallet it spends from. The portal
+backend keeps those NWC connections (encrypted) and the Fund wallet's admin
+key, which it uses only for the allowance extension; the bot holds no wallet
+credential.
 
 === How do I report a security issue?
 

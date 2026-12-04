@@ -26,8 +26,10 @@ pays from the "Automation" treasury wallet → recipient's Private wallet
 
 ## 1. Configure the bot
 
-Set these on the bot App Service. Names only here; values live in App Service
-settings and nowhere else.
+Set these on the bot App Service, except `ZAPLIE_TREASURY_NWC`, which is set
+on the portal backend: the bot has no wallet setting. Names only here: the
+values live in App Service settings, and the webhook secret also in each
+repository's webhook on GitHub, never in this repository.
 
 | Variable | Purpose |
 | --- | --- |

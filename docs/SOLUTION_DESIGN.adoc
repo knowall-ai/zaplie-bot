@@ -73,7 +73,7 @@ flowchart TB
 | Azure Functions v3 programming model (function.json), TypeScript, extension bundle 4.x
 
 | Wallet layer
-| LNbits (tested with 1.7.1) reached over Nostr Wallet Connect (NIP-47); no admin API, no standing token
+| LNbits (tested with 1.7.1). Payments go over Nostr Wallet Connect (NIP-47); Zaplie never logs in and never calls the admin Users API. The portal backend keeps the NWC connections and the Fund wallet's admin key (allowance extension only); the bot holds no wallet credential
 
 | Identity
 | Microsoft Entra ID (AAD) — multi-tenant bot registration, SSO, MSAL in the tabs
@@ -265,8 +265,11 @@ recipient slot in `${ZAPLIE_DATA_DIR}/bot-zap-ledger.json`. The slot key is a
 SHA-256 digest over the Teams tenant, conversation, card activity, recipient,
 and `submitZaps` action. Those Teams identifiers are never stored in plaintext;
 records contain only the digest, state, timestamp, and, for a confirmed
-payment, its bounded payment hash. Wallet objects and wallet keys are not
-persisted.
+payment, its bounded payment hash. An `unknown` record may also keep its
+`request`: the amount, the sender's message (plain text, up to 500
+characters) and a digest of the sender, so the same payment can be asked
+about again; handle the ledger and its backups with that in mind. Wallet
+objects and wallet keys are not persisted.
 
 The first submit writes `processing` before any LNbits payment can begin. A
 confirmed payment becomes `paid`; a failure after the outgoing payment request
@@ -690,8 +693,9 @@ Private wallet is private: its balance is never surfaced or ranked.
 Leaderboards measure zaps sent out of Allowance wallets, excluding the
 `Weekly Allowance cleared` sweep, so they reward giving rather than receiving
 or hoarding. Self-zaps do not count. The bot ranks from Zaplie's zap records
-(below). The portal pages in this tree keep their old view until the new
-pages replace them: they count only a zap that landed in a Private wallet.
+(below). The portal pages in this tree are still the old ones: they count
+only a zap with both of its legs in view, so none paid through the directory
+(see the end of this section).
 
 In the bot, the leaderboard reads Zaplie's zap records from the portal
 (`listZaps` in `src/services/peopleDirectory.ts`, `/api/directory/internal/zaps`)
