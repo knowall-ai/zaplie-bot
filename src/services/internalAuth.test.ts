@@ -63,7 +63,7 @@ describe('tabBackendAuthHeader', () => {
   });
 });
 
-describe('tabBackendApiUrl in production', () => {
+describe('tabBackendApiUrl and https', () => {
   const saved = {
     url: process.env.WEBSITE_API_URL,
     nodeEnv: process.env.NODE_ENV,
@@ -93,5 +93,44 @@ describe('tabBackendApiUrl in production', () => {
     process.env.NODE_ENV = 'development';
     process.env.WEBSITE_API_URL = 'http://localhost:3978/api';
     expect(tabBackendApiUrl()).toBe('http://localhost:3978/api');
+  });
+
+  test('outside production a remote http URL is refused', () => {
+    for (const nodeEnv of ['development', 'test']) {
+      process.env.NODE_ENV = nodeEnv;
+      for (const url of [
+        'http://portal.example/api',
+        'http://10.0.0.5:5000/api',
+        'http://localhost.example/api',
+        'http://localhost@portal.example/api',
+        'ftp://localhost/api',
+        'not a url',
+      ]) {
+        process.env.WEBSITE_API_URL = url;
+        expect(tabBackendApiUrl).toThrow(/WEBSITE_API_URL must use https/);
+      }
+    }
+  });
+
+  test('outside production http is accepted for a loopback host only', () => {
+    process.env.NODE_ENV = 'development';
+    for (const [url, expected] of [
+      ['http://localhost:5000/api/', 'http://localhost:5000/api'],
+      ['http://LOCALHOST:5000/api', 'http://LOCALHOST:5000/api'],
+      ['http://127.0.0.1:5000/api', 'http://127.0.0.1:5000/api'],
+      ['http://[::1]:5000/api', 'http://[::1]:5000/api'],
+      ['https://portal.example/api', 'https://portal.example/api'],
+    ]) {
+      process.env.WEBSITE_API_URL = url;
+      expect(tabBackendApiUrl()).toBe(expected);
+    }
+  });
+
+  test('production refuses http even for localhost', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.WEBSITE_API_URL = 'http://localhost:5000/api';
+    expect(tabBackendApiUrl).toThrow(
+      /WEBSITE_API_URL must use https in production/,
+    );
   });
 });

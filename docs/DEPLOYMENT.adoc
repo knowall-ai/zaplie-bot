@@ -593,7 +593,8 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 
 | `WEBSITE_API_URL`
 | Portal backend API base URL used by the bot; include the `/api` prefix
-  (`https://<portal-domain>/api`), routes are appended to it verbatim
+  (`https://<portal-domain>/api`), routes are appended to it verbatim.
+  Must be https; plain http is accepted only for localhost outside production
 | Bot
 
 | `TAB_BACKEND_TOKEN`
