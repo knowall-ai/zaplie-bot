@@ -422,6 +422,16 @@ describe('payments', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    test('with a remote plain-http WEBSITE_API_URL outside production nothing is requested', async () => {
+      process.env.WEBSITE_API_URL = 'http://portal.example/api';
+      await expectNotAttempted(payReward(rewardInput));
+      await expectNotAttempted(payZap(zapInput));
+      await expect(listPeople()).rejects.toThrow(
+        /WEBSITE_API_URL must use https/,
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     test('a request that was sent and failed is still uncertain', async () => {
       fetchMock.mockRejectedValue(new TypeError('fetch failed'));
       await expect(payZap(zapInput)).rejects.toBeInstanceOf(
