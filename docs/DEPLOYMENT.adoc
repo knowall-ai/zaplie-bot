@@ -235,10 +235,11 @@ Back up and restore the data directory as an application-consistent unit:
   submissions: a reward key missing from a restored file pays again when its
   webhook is redelivered. Never delete or rewrite `processing`, `unknown` or
   `uncertain` records merely to make a retry succeed.
-  A `bot-reward-budget.json` moved backward also counts too little: the
-  rewards paid since the backup are missing from the current period, so the
-  cap admits that many sats again. Before accepting submissions, correct the
-  period's total as <<The reward budget ledger>> describes.
+  Never move `bot-reward-budget.json` backward: put the current file back
+  over the restored one, from the copy you preserved, if it still reads. An
+  older file lacks the rewards paid since the backup, so the cap admits
+  those sats again. If the current file is lost, reserve the whole cap
+  before the bot starts (<<The reward budget ledger>>).
 
 The portal backend keeps its own stores under its own `ZAPLIE_DATA_DIR`, on
 the portal App Service, not the bot's. Back them up and restore them as one
@@ -334,8 +335,8 @@ unit too:
   holds no entry for it (the same `providerId`, `amountSats` and `reason`,
   with a `createdAt` at or after the time it was first sent). An entry
   that is there is a queued reward: do not send it again.
-  A lost `bot-reward-budget.json` starts empty, so correct the current
-  period's total before the bot starts (<<The reward budget ledger>>).
+  A lost `bot-reward-budget.json` starts empty, so reserve the whole cap for
+  the current period before the bot starts (<<The reward budget ledger>>).
 . Start the portal. Redo at once what the older files undid, removals
   first: a person removed since the backup is back in `people.json` with
   their wallet link (remove them again in Settings), and a webhook key
@@ -480,10 +481,6 @@ Edit the file only with every bot process stopped, keep the JSON valid, and
 keep a copy of the file you started from. The bot refuses to start on a store
 it cannot validate rather than guessing.
 
-Reconcile every `processing` and `uncertain` record first when a period's
-total in `bot-reward-budget.json` has to be corrected by hand
-(<<The reward budget ledger>>): one that is still open counts there in full.
-
 ==== The reward budget ledger
 
 `bot-reward-budget.json` holds, per budget period (`week:2026-W44` or
@@ -499,28 +496,18 @@ the period: it never over-pays. Periods older than about 13 months are pruned.
 The cap comes from the portal's reward policy or the `REWARDS_BUDGET_*`
 settings; with neither, every reward answers `503`.
 
-After a restore that moved this file backward, or after its loss, the current
-period's total lacks every reward paid since the backup, and the cap admits
-those sats again. Only the current period decides what is admitted. With the
-bot stopped, and before it accepts submissions, make that period's
-reservations add up to at least what the Treasury wallet has paid in rewards
-since the period began (in the budget's time zone), plus the amount of every
-reward of the period that is still open: add one reservation, under
-any unused key of 64 lowercase hexadecimal characters, for the sats that are
-missing. A reward is still open while `bot-reward-ledger.json` (the copy kept
-from before the restore, when that file went backward too) holds it as
-`processing` or `uncertain`, with an `at` in the period, and
-<<Reconciling the reward ledger>> has neither found its payment settled nor
-established that nothing settled. The wallet's paid total leaves it out, and
-the portal, not the bot, makes the payment: it can still settle after the
-total is read, with the bot stopped. Its record holds no amount: take the
-reservation under the same key in the budget file kept from before the
-restore, or the amount its reconciliation searches the wallet for. If an
-amount is not known, the reward ledger of the period is gone, or the paid
-total cannot be established, make that reservation the
-whole cap: every reward is then refused (`402`, nothing paid) until the next
-period. A total that is too high only refuses rewards; one that is too low
-overspends the cap.
+Never move this file backward, and keep the current one across any restore of
+the data directory: an older copy lacks the rewards paid since the backup, and
+the cap admits those sats again. Each reservation stands alone, so the newest
+file is correct beside older copies of the other ledgers.
+
+If the current file is lost, does not read, or was moved backward with no copy
+kept, do not rebuild its total by hand: a reward still in flight at the portal
+is in no wallet total yet. With the bot stopped, reserve the whole cap for the
+current period instead: one reservation of the cap, under the key of the
+period now in force (`week` or `month`, in the budget's time zone) and a
+reward key that no reward uses, such as 64 zeros. For a monthly cap of 50,000
+sats, as the whole file when it was lost:
 
 [source,json]
 ----
@@ -529,12 +516,19 @@ overspends the cap.
   "periods": {
     "month:2026-12": {
       "reservations": {
-        "<64 hexadecimal characters>": 800
+        "0000000000000000000000000000000000000000000000000000000000000000": 50000
       }
     }
   }
 }
 ----
+
+Every reward is then refused (`402`, nothing paid) until the next period
+begins, so the cap cannot be overspent. If the cap is raised in that period,
+raise this reservation to the new cap. A refused reward keeps nothing in
+either ledger (the bot releases its key), so the same delivery redelivered
+from GitHub, or the same API request sent again, once the next period has
+begun is paid then. The webhook refuses a merge more than 30 days old (`422`).
 
 === Azure Functions
 
