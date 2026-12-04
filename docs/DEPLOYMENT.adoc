@@ -235,6 +235,10 @@ Back up and restore the data directory as an application-consistent unit:
   submissions: a reward key missing from a restored file pays again when its
   webhook is redelivered. Never delete or rewrite `processing`, `unknown` or
   `uncertain` records merely to make a retry succeed.
+  A `bot-reward-budget.json` moved backward also counts too little: the
+  rewards paid since the backup are missing from the current period, so the
+  cap admits that many sats again. Before accepting submissions, correct the
+  period's total as <<The reward budget ledger>> describes.
 
 The portal backend keeps its own stores under its own `ZAPLIE_DATA_DIR`, on
 the portal App Service, not the bot's. Back them up and restore them as one
@@ -330,6 +334,8 @@ unit too:
   holds no entry for it (the same `providerId`, `amountSats` and `reason`,
   with a `createdAt` at or after the time it was first sent). An entry
   that is there is a queued reward: do not send it again.
+  A lost `bot-reward-budget.json` starts empty, so correct the current
+  period's total before the bot starts (<<The reward budget ledger>>).
 . Start the portal. Redo at once what the older files undid, removals
   first: a person removed since the backup is back in `people.json` with
   their wallet link (remove them again in Settings), and a webhook key
@@ -488,6 +494,32 @@ logged (`reward budget could not release an unpaid reward`) and over-counts
 the period: it never over-pays. Periods older than about 13 months are pruned.
 The cap comes from the portal's reward policy or the `REWARDS_BUDGET_*`
 settings; with neither, every reward answers `503`.
+
+After a restore that moved this file backward, or after its loss, the current
+period's total lacks every reward paid since the backup, and the cap admits
+those sats again. Only the current period decides what is admitted. With the
+bot stopped, and before it accepts submissions, make that period's
+reservations add up to at least what the Treasury wallet has paid in rewards
+since the period began (in the budget's time zone): add one reservation, under
+any unused key of 64 lowercase hexadecimal characters, for the sats that are
+missing. If the paid total cannot be established, make that reservation the
+whole cap: every reward is then refused (`402`, nothing paid) until the next
+period. A total that is too high only refuses rewards; one that is too low
+overspends the cap.
+
+[source,json]
+----
+{
+  "version": 1,
+  "periods": {
+    "month:2026-12": {
+      "reservations": {
+        "<64 hexadecimal characters>": 800
+      }
+    }
+  }
+}
+----
 
 === Azure Functions
 
