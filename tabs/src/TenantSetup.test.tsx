@@ -301,6 +301,41 @@ describe('TenantSetup', () => {
     );
   });
 
+  const setupFields = () =>
+    ['#setup-group', '#setup-guests', '#setup-budget', '#setup-period'].map(
+      selector =>
+        container.querySelector<
+          HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+        >(selector)!,
+    );
+
+  test('the setup fields wait for the settings to load', async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    let answer: (value: unknown) => void = () => undefined;
+    mockGetTenantMe.mockReturnValueOnce(
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+    );
+    await render();
+    for (const field of setupFields()) expect(field.disabled).toBe(true);
+
+    await act(async () => {
+      answer(tenantMe);
+    });
+    await settle();
+    for (const field of setupFields()) expect(field.disabled).toBe(false);
+  });
+
+  test('the setup fields stay disabled after a failed load', async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    mockGetTenantMe.mockRejectedValueOnce(new Error('Service unavailable'));
+    await render();
+
+    expect(container.textContent).toContain('Service unavailable');
+    for (const field of setupFields()) expect(field.disabled).toBe(true);
+  });
+
   test('a budget that is not a whole number of sats is refused, not truncated', async () => {
     mockIsSetupAdmin.mockReturnValue(true);
     mockGetTenantMe.mockResolvedValue(tenantMe);

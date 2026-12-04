@@ -187,6 +187,7 @@ const TenantSetupForm: FunctionComponent = () => {
               autoComplete="off"
               maxLength={36}
               value={groupId}
+              disabled={!tenant}
               onChange={event => setGroupId(event.target.value)}
             />
             {groupInvalid ? (
@@ -235,6 +236,7 @@ const TenantSetupForm: FunctionComponent = () => {
               }
               spellCheck={false}
               value={guests}
+              disabled={!tenant}
               onChange={event => setGuests(event.target.value)}
             />
             <p id="setup-guests-help" className={styles.helperText}>
@@ -271,6 +273,7 @@ const TenantSetupForm: FunctionComponent = () => {
                 aria-invalid={budgetInvalid}
                 className={`${styles.textBox} ${styles.editing}`}
                 value={budget}
+                disabled={!tenant}
                 onChange={event => setBudget(event.target.value)}
               />
             </div>
@@ -282,6 +285,7 @@ const TenantSetupForm: FunctionComponent = () => {
                 id="setup-period"
                 className={styles.select}
                 value={period}
+                disabled={!tenant}
                 onChange={event => setPeriod(event.target.value)}
               >
                 <option value="daily">Daily</option>
