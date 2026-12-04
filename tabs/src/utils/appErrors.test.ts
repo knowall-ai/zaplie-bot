@@ -1,4 +1,9 @@
-import { ApiError, classifyError, newReferenceId } from './appErrors';
+import {
+  ApiError,
+  classifyError,
+  newReferenceId,
+  reportClientError,
+} from './appErrors';
 
 describe('classifyError', () => {
   test.each([
@@ -31,5 +36,32 @@ describe('classifyError', () => {
     const ids = new Set(Array.from({ length: 50 }, newReferenceId));
     for (const id of Array.from(ids)) expect(id).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
     expect(ids.size).toBeGreaterThan(45);
+  });
+});
+
+describe('reportClientError', () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  test('a report posts the reference id to the backend', () => {
+    const mockFetch = jest.fn().mockResolvedValue({ ok: true, status: 204 });
+    global.fetch = mockFetch as unknown as typeof fetch;
+
+    reportClientError({
+      referenceId: 'AB12CD34',
+      kind: 'render',
+      route: '/wallet',
+      message: 'x'.repeat(400),
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toMatch(/\/api\/client-errors$/);
+    expect(init.method).toBe('POST');
+    const body = JSON.parse(String(init.body));
+    expect(body.referenceId).toBe('AB12CD34');
+    expect(body.message).toHaveLength(300);
   });
 });

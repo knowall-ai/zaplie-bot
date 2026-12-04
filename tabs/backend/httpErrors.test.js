@@ -18,7 +18,10 @@ before(async () => {
     });
   });
 });
-after(() => server.close());
+after(async () => {
+  server.closeAllConnections?.();
+  await new Promise((resolve) => server.close(resolve));
+});
 
 test('an unknown /api or /internal path is a JSON 404, not the app with a 200', async () => {
   for (const [method, path] of [['GET', '/api/nope'], ['POST', '/api/does/not/exist'], ['GET', '/internal/anything'], ['GET', '/api/pending-rewards']]) {
@@ -76,7 +79,8 @@ test('a thrown error becomes JSON 500 with a correlation id; the stack stays in 
     // The message reaches the log scrubbed: the password value never does.
     assert.equal(logged[0].includes('hunter2'), false);
   } finally {
-    probeServer.close();
+    probeServer.closeAllConnections?.();
+    await new Promise((resolve) => probeServer.close(resolve));
   }
 });
 
