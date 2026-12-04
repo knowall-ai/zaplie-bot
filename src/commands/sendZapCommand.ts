@@ -326,7 +326,16 @@ export async function SendZap(
     const updateReceiptCard = async (): Promise<void> => {
       // Updated adaptive card (read-only)
       //fetch remainingBalance
-      const remainingBalance = await allowanceBalanceSats(sender);
+      // An unreadable balance leaves the row out; the receipt still goes.
+      const remainingBalance = await allowanceBalanceSats(sender).catch(
+        error => {
+          console.error(
+            'The balance could not be read for the receipt.',
+            error,
+          );
+          return Number.NaN;
+        },
+      );
       console.log('Remaining Balance:', remainingBalance);
 
       const updatedCard = buildZapReceiptCard(

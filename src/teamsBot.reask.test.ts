@@ -776,6 +776,23 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     expect(text).not.toContain("D'oh!");
   });
 
+  test('the receipt is sent even when the balance cannot be read after a paid zap', async () => {
+    const bot = new TeamsBot();
+    // Read once to check the amount, then again for the receipt.
+    jest
+      .mocked(getBalances)
+      .mockResolvedValueOnce({ allowanceSats: 1000, budgetRemainingSats: null })
+      .mockRejectedValue(new Error('balance read failed'));
+    const mock = submit('card-b6-balance');
+    await bot.run(mock.context);
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(mock.updateActivity).toHaveBeenCalledTimes(1);
+    const receipt = JSON.stringify(mock.updateActivity.mock.calls[0][0]);
+    expect(receipt).toContain('Bob');
+    expect(receipt).not.toContain('Remaining');
+    expect(replies(mock)).toContain('Awesome! You sent 10');
+  });
+
   test('an unconfirmed zap is asked about again for 24 hours only', async () => {
     const bot = new TeamsBot();
     jest

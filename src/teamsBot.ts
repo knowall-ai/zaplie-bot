@@ -615,7 +615,16 @@ export class TeamsBot extends TeamsActivityHandler {
           // same way, for the same reason.
           const sendReceipt = async (): Promise<void> => {
             //fetch remainingBalance
-            const remainingBalance = await allowanceBalanceSats(currentUser);
+            // An unreadable balance leaves the row out; the receipt still goes.
+            const remainingBalance = await allowanceBalanceSats(
+              currentUser,
+            ).catch(error => {
+              console.error(
+                'The balance could not be read for the receipt.',
+                error,
+              );
+              return Number.NaN;
+            });
             console.log('Remaining Balance:', remainingBalance);
 
             // A read-only receipt for the recipients this submit processed.

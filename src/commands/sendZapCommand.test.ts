@@ -138,16 +138,16 @@ describe('SendZap after the payment settles', () => {
     jest.restoreAllMocks();
   });
 
-  test('a failed receipt card never turns a settled payment into a retryable error', async () => {
+  test('a failed balance read never turns a settled payment into a retryable error, and the receipt still goes', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
     const consoleError = jest
       .spyOn(console, 'error')
       .mockImplementation(() => undefined);
     jest.mocked(payZap).mockResolvedValue('hash-bob');
     // The balance read is presentation only, and it is the first thing the
-    // receipt update does. Before this fix its failure escaped as a plain
-    // Error, which zapRecipient reads as "never reached LNbits" and releases -
-    // letting a resubmit pay Bob a second time.
+    // receipt update does. Its failure once escaped as a plain Error, which
+    // zapRecipient reads as "never reached LNbits" and releases - letting a
+    // resubmit pay Bob a second time. Now the receipt goes without the row.
     jest
       .mocked(getBalances)
       .mockRejectedValue(new Error('LNbits balance read failed'));
@@ -172,16 +172,23 @@ describe('SendZap after the payment settles', () => {
         'k'.repeat(64),
       ),
     ).resolves.toEqual({ paymentHash: 'hash-bob' });
-    expect(updateActivity).not.toHaveBeenCalled();
+    expect(updateActivity).toHaveBeenCalledTimes(1);
+    const receipt = JSON.stringify(
+      (updateActivity.mock.calls[0] as unknown[])[0],
+    );
+    expect(receipt).toContain('Bob');
+    expect(receipt).not.toContain('Remaining');
     expect(consoleError).toHaveBeenCalledWith(
-      expect.stringContaining('receipt card could not be updated'),
+      'The balance could not be read for the receipt.',
       expect.any(Error),
     );
   });
 
   test('a card update failure is logged, not thrown', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const consoleError = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
     jest.mocked(payZap).mockResolvedValue('hash-bob');
     jest
       .mocked(getBalances)
@@ -206,6 +213,10 @@ describe('SendZap after the payment settles', () => {
         'k'.repeat(64),
       ),
     ).resolves.toEqual({ paymentHash: 'hash-bob' });
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining('receipt card could not be updated'),
+      expect.any(Error),
+    );
   });
 });
 
