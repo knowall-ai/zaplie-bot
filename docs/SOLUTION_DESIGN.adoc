@@ -273,8 +273,12 @@ confirmed payment becomes `paid`; a failure after the outgoing payment request
 becomes `unknown`. A failure known to occur before that request removes the
 `processing` record so the recipient can be tried again. `processing`,
 `unknown`, and `paid` records have no time-to-live: all survive restart, and a
-duplicate submit is blocked without another LNbits payment. Operators may
-repair an uncertain record only after reconciling it against the LNbits ledger.
+duplicate submit is blocked without another LNbits payment. An `unknown` zap
+that kept its request can be asked about again by the sender resubmitting the
+card, for 24 hours after the first attempt, with the same idempotency key, so
+the portal replays what happened; after that, or without a stored request, an
+operator reconciles it. Operators may repair an uncertain record only after
+reconciling it against the LNbits ledger.
 
 Every state transition takes the exclusive `bot-zap-ledger.json.lock` lock,
 with an owner token and a five-second timeout, so processes sharing the same
@@ -515,15 +519,17 @@ signed out locally, because MSAL clears its cache before opening the popup, but
 `RequireAuth` also calls `POST /api/wallet/users/me` before rendering a guarded
 route. The call is shared by every guarded route and keyed to the signed-in
 account: a different person signing in without a reload is set up afresh, and
-a failed call is retried on the next guarded route instead of being remembered. The bot creates LNbits users on a person's first
-Teams turn, so outside Teams nobody had one and every gateway route refused
-them. The route is the only one mounted before the gateway's `assertCaller`
-check; it acts on the verified token's `oid` alone, creates only the user and
-the `Allowance`/`Private` wallets that are missing, and never moves sats. It
-applies the bot's member rule (`tabs/backend/memberGate.js`, a mirror of
-`src/services/memberGate.ts`) to the token's `tid` and `acct` claims: members
-of the home tenant and allowlisted guests are provisioned, everyone else, and
-any token whose membership cannot be read, gets 403 and nothing is created.
+a failed call is retried on the next guarded route instead of being remembered.
+Sign-in, like the bot's first turn with a person, only adds a directory entry:
+nothing is created in LNbits. An admin provisions the person's Allowance
+wallet in Settings, and the person registers their own receive address on the
+Wallet page. The route is the only one mounted before the gateway's
+`assertCaller` check; it acts on the verified token's `oid` alone and never
+moves sats. It applies the bot's member rule (`tabs/backend/memberGate.js`, a
+mirror of `src/services/memberGate.ts`) to the token's `tid` and `acct`
+claims: members of the home tenant and allowlisted guests are added,
+everyone else, and any token whose membership cannot be read, gets 403 and
+nothing is created.
 
 [cols="1,3"]
 |===
@@ -900,8 +906,10 @@ and manifest packaging across local/dev environments.
   Service instance but are not a multi-instance transactional datastore.
 - The bot's durable ledger depends on a shared, durable filesystem within its
   App Service; it is not a cross-App-Service or cross-region database.
-- Recovery of a bot Zap left `processing` or `unknown`, or an automation
-  reward left `processing` or `uncertain`, requires manual reconciliation with
-  the LNbits payment ledger (and, for a reward to an unlinked recipient, the
-  portal's pending rewards). The application deliberately does not guess the
-  outcome.
+- An `unknown` bot Zap that kept its request can be asked about again by the
+  sender resubmitting the card, for 24 hours after the first attempt, with the
+  same idempotency key. After that, or without a stored request, recovery of a
+  bot Zap left `processing` or `unknown`, or of an automation reward left
+  `processing` or `uncertain`, requires manual reconciliation with the LNbits
+  payment ledger (and, for a reward to an unlinked recipient, the portal's
+  pending rewards). The application deliberately does not guess the outcome.

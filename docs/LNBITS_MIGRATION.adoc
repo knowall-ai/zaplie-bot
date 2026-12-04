@@ -219,6 +219,12 @@ wallet (in *lnurlp*, as the wallet's owner, or an LNbits admin over the
 VPN). Otherwise the new pay link cannot be created and that person's
 onboarding fails.
 
+Before deleting an old pay link, pause every allowance schedule that pays it
+(in the allowance extension of the Fund's owner), whether the Fund is reused
+or moved: a schedule that runs while its pay link is gone fails. Resume it,
+or let the first sync apply, once the new pay link exists. Simplest: do
+Phase D outside the payout time.
+
 === Recommended: let Zaplie create the wallets in LNbits (provisioner mode)
 
 About a minute for a whole batch.
@@ -244,13 +250,18 @@ About a minute for a whole batch.
 . The dialog shows a result per person: *Set up*, *Already set up* or
   *Failed* with the reason. A person whose run stopped part-way is refused on
   a rerun ("LNbits already has a wallet named …"): link that wallet by hand
-  (below), or delete it and retry.
+  (below), or delete it and retry. If the stopped run already created that
+  wallet's `zaplie-<oid>` pay link, reuse it in the manual steps: do not
+  create it again.
 . If *Add people* times out in the browser (it waits 5 minutes), the server
-  may still be creating wallets: do not press it again at once. Reload
-  *Settings → People and Allowance wallets*: a person who now shows a wallet
-  was provisioned. Wait until the list has stopped changing before retrying
-  the others. A wallet LNbits created for a person who shows no link is
-  unused: link it by hand (below) or delete it.
+  may still be creating wallets. Reload *Settings → People and Allowance
+  wallets*: a person who now shows a wallet was provisioned. An unchanged
+  list does not prove the run has ended, but pressing *Create wallets* again
+  is safe: a person the first run is still working on is refused ("is being
+  provisioned by another request"), and a finished one shows *Already set
+  up*. Delete an unlinked LNbits wallet only after a retry for that person
+  answers "LNbits already has a wallet named …", which happens only when no
+  run holds them; or link it by hand (below).
 . Delete the ACL token in LNbits when you are done (it expires anyway).
 
 *Why the token is short-lived and never stored:* an LNbits 1.7.1 ACL grants
@@ -276,9 +287,11 @@ LNbits a wallet under `zaplie.service`):
   the allowance amount).
 . Create a pay link with username `zaplie-<first 12 hex of the oid>` (on
   LNbits: *lnurlp*); its address is what the allowance schedule pays, so its
-  maximum must be at least the allowance amount. Raising
-  `ALLOWANCE_MAX_AMOUNT_SATS` later means raising `max` on existing pay links
-  in LNbits before raising the policy amount.
+  maximum must be at least the allowance amount. Before raising the policy
+  amount above the `max` of a pay link created by hand, raise that link's
+  `max` in LNbits: the sync does not read a recorded address's limits. Pay
+  links created by *Add people* already accept up to
+  `ALLOWANCE_MAX_AMOUNT_SATS`.
 . In *Add people*, choose *Paste each wallet's NWC connection*. Paste the
   connection string and the address, then *Link wallets*.
 
@@ -291,9 +304,12 @@ to someone else.
 . *Move each existing Allowance balance.* For each person with a balance in
   their old Allowance wallet (under their own account):
   .. In LNbits as `zaplie.service`, open the person's *new* Allowance wallet,
-     *Receive*, enter the old balance exactly, copy the invoice.
+     *Receive*, enter the old balance exactly, copy the invoice. For a new
+     wallet on another backend, create the invoice there.
   .. Open the *old* Allowance wallet (the person, or an LNbits admin over the
-     VPN) and pay that invoice. It is an internal payment: no routing fee.
+     VPN) and pay that invoice. Between two wallets on this instance it is an
+     internal payment: no routing fee. To another backend it is not internal,
+     and a routing fee may apply.
   .. Confirm the new wallet shows the amount and the old one is empty.
 . *Schedules on an old Fund wallet.* The sync only sees schedules on the Fund
   wallet `ALLOWANCE_FUND_ADMINKEY` opens. If the Fund itself moved to
@@ -341,17 +357,23 @@ to someone else.
   relaxed for it) and is an admin, which the rebuild removed; in practice
   roll forward.
 * *Data:* `people.json` and `zap-records.json` are new. The old pay links are
-  deleted at the start of Phase D and a code rollback does not restore them:
-  recreate them by hand if you roll back. The old Allowance wallets stay
-  until the last Phase D step, which comes after verification. A balance
-  already moved can be moved back the same way.
+  deleted at the start of Phase D and a code rollback does not restore them.
+  To roll the pay links back, for each person, in this order: pause their
+  schedules; delete the new pay link (usernames are unique); recreate the old
+  pay link on the old wallet; resume the schedules. The old Allowance
+  wallets stay until the last Phase D step, which comes after verification.
+  A balance already moved can be moved back the same way.
 * *Store key:* if `ZAPLIE_STORE_KEY` is lost or changed, the NWC connections
   in `people.json` cannot be opened, and this cannot be worked around in
   Settings: linking reads every record first, so it fails too. Restore the
-  key from Key Vault. If it cannot be restored: stop the app, move
-  `people.json` aside, onboard everyone again with new NWC connections, and
-  have everyone register their receive address again. The wallets and their
-  sats are unaffected.
+  key from Key Vault. If it cannot be restored: set a new valid
+  `ZAPLIE_STORE_KEY` and restart the app before onboarding. Before moving
+  `people.json` aside, copy its `removed` object (plain text, not sealed)
+  into the new file, or remove those people again in Settings after
+  onboarding. Then onboard everyone again with new NWC connections, have
+  everyone register their receive address again, mark the people list
+  complete and preview the sync so leavers' schedules go. The wallets and
+  their sats are unaffected.
 * *Bot ledger:* rolling the bot back to a build from before this release
   needs one step on `bot-zap-ledger.json` first: see "Rolling the bot back"
   in `docs/DEPLOYMENT.adoc`.
@@ -386,7 +408,7 @@ the wallet in time, or a payment that left but could not be recorded):
   recipient still marked as needing a check, for 24 hours after the first
   attempt; after that an admin reconciles it. The amount and message on the
   resubmitted card are not used for that; the original request is. A card
-  first submitted more than 24 hours ago pays nobody new.
+  built or first submitted more than 24 hours ago pays nobody new.
 * If it stays unknown, look the invoice up in the sender's Allowance wallet
   in LNbits (or the Treasury for a reward). The portal's record of the key,
   with the full invoice, is in `lnbits-zap-idempotency.json` under the
@@ -395,10 +417,9 @@ the wallet in time, or a payment that left but could not be recorded):
 
 == Security notes
 
-* No credential is ever sent to the browser. The admin's browser handles
-  two things, each for one request and never stored there: the NWC string
-  pasted in manual mode, and the short-lived ACL token pasted in provisioner
-  mode. Onboard from a trusted machine. The bot holds no wallet credential.
+* Zaplie never sends a credential to the browser. An admin pastes two into
+  it, each used for one request and never stored there: the NWC string in
+  manual mode, and the short-lived ACL token in provisioner mode. Onboard from a trusted machine. The bot holds no wallet credential.
 * The portal backend holds:
   * the Allowance and Treasury NWC connections, each capped by its budget;
   * the Fund admin key, used for the allowance extension only.

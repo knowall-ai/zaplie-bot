@@ -26,8 +26,8 @@ pays from the "Automation" treasury wallet → recipient's Private wallet
 
 ## 1. Configure the bot
 
-Set these on the bot App Service, alongside the existing LNbits settings. Names
-only here; values live in App Service settings and nowhere else.
+Set these on the bot App Service. Names only here; values live in App Service
+settings and nowhere else.
 
 | Variable | Purpose |
 | --- | --- |
