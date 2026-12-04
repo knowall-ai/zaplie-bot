@@ -182,17 +182,11 @@ const createWalletDirectory = ({
       throw fail('this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
     }
 
-    // An admin linking a wallet is an admin adding the person (again).
-    store().restore?.(oid);
-    store().upsertProfile({ oid, displayName });
-    const person = store().setAllowanceWallet(
+    // An admin linking a wallet is an admin adding the person (again). One
+    // write: a failure leaves the removal, the profile and the link as they were.
+    const person = store().linkAllowance(
       oid,
-      {
-        walletId: verified.connectionId,
-        nwc: nwcUrl.trim(),
-        lightningAddress: address,
-        source: 'operator',
-      },
+      { displayName, walletId: verified.connectionId, nwc: nwcUrl.trim(), lightningAddress: address, source: 'operator' },
       { onlyIfUnset },
     );
     return { person, balanceSats: verified.balanceSats };
