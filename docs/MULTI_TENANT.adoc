@@ -59,7 +59,8 @@ context (`tenantContext.js`, AsyncLocalStorage):
   * identities, connections, pending rewards, webhook keys;
   * `tenant-config.json` (setup).
 * Shared by the whole deployment: `secrets.json`, the GitHub App
-  credentials, the zap idempotency store and the allowance sync state.
+  credentials, the zap idempotency store (one file; each key is kept per
+  organisation) and the allowance sync state.
 
 An admin of one organisation therefore cannot read or change another's
 people, wallets, settings or provisioner. Every store a request touches is
@@ -150,6 +151,10 @@ These run for the home tenant only, by design for now:
 * Automation webhooks: the bot reads only the home organisation's webhook
   keys, so a key another organisation creates in Settings is not accepted
   yet.
+* The reward name the portal shows: the portal reads it before sign-in,
+  without a token, so every organisation sees the home organisation's name.
+  Another organisation's admin can save a name (it is stored per
+  organisation), but the portal does not show it yet.
 
 Each needs a per-organisation setting before a customer can use that feature.
 
