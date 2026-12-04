@@ -711,18 +711,19 @@ and logs the variable name. A treasury wallet must not be named `Allowance`,
 or its automation payouts would rank as a person's zaps.
 
 In the portal, the pages in this tree (`tabs/src`: the feed, the leaderboard
-and the Wallet page's transaction log) still use that old view. The feed and
+and the Wallet page's transaction log) are still the old ones. The feed and
 the leaderboard both read `fetchZapActivity`
 (`tabs/src/utils/walletUtilities.ts`), which pages the portal gateway's
-`GET /api/lnbits/payments`, now served from Zaplie's zap records
-(`PAYMENT_PAGE_SIZE` 1000 rows, at most `PAYMENT_FETCH_CAP` 10,000), and
-emits one transfer per verified Allowance -> Private pair between two
-different people, so a self-zap is left out of both by the same rule and each
-says when the history was truncated. The transaction log reads
-`fetchZapActivity` only to name the counterparty on a row; its rows are the
-signed-in user's own wallet history from `getWalletTransactionsSince`, so a
-self-zap still appears there as a movement between that person's two wallets,
-with no counterparty.
+`GET /api/lnbits/payments` (`PAYMENT_PAGE_SIZE` 1000 rows, at most
+`PAYMENT_FETCH_CAP` 10,000) and emits a transfer only for a verified
+Allowance -> Private pair of legs between two different people. The gateway
+now serves that route from Zaplie's zap records, one sending leg per zap, so
+these old pages show no zap paid through the directory. The pages that read
+a single leg arrive with https://github.com/knowall-ai/zaplie-bot/pull/561,
+and the three PRs are deployed together (`docs/LNBITS_MIGRATION.adoc`,
+"Before you start"). The transaction log reads `fetchZapActivity` only to
+name the counterparty on a row; its rows are the signed-in user's own wallet
+history from `getWalletTransactionsSince`.
 
 === Scheduled top-ups are not bot code
 
@@ -784,7 +785,9 @@ step, run from `tabs/backend/scripts/allowance-sync.js`:
 * a schedule edited or paused by hand (it differs from what Zaplie last wrote,
   kept in `allowance-sync.json`): reported as drift or paused, never
   overwritten unless the admin opts in;
-* leaver: deleted. A person an admin removed (Settings, People) is a leaver
+* leaver: deleted, while the policy is enabled (a disabled policy only
+  pauses: no schedule is deleted until it is enabled again). A person an
+  admin removed (Settings, People) is a leaver
   at once, even when they were the last person in the list. Anyone else
   missing from the people directory counts as a leaver only once an admin
   has marked the list complete; until then their schedule is left as it is

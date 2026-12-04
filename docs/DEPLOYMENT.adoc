@@ -259,10 +259,11 @@ unit too:
   them again in Settings; links and receive addresses added since are gone
   and are added again; a payment key missing from
   `lnbits-zap-idempotency.json` is new work for the portal, so reconcile
-  any zap or reward the bot's ledgers hold as `processing`, `unknown` or
-  `uncertain` before accepting submissions. An older `zap-records.json`
-  only shortens the feed, the leaderboards and the reports: the payments
-  themselves are in the wallets.
+  every zap or reward the portal paid after the backup, and any zap or
+  reward the bot's ledgers hold as `processing`, `unknown` or `uncertain`,
+  against the LNbits wallets before accepting submissions. An older
+  `zap-records.json` only shortens the feed, the leaderboards and the
+  reports: the payments themselves are in the wallets.
 
 A ledger's `.lock` is only ever held across local file I/O (a read, a JSON
 serialise and one synced rename), so a healthy hold lasts milliseconds. A lock
