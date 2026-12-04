@@ -335,6 +335,14 @@ jq '.records |= with_entries(if .value.state == "unknown" then .value |= {state,
 +
 Check the result, then put it in place as `bot-zap-ledger.json` with the
 same restrictive permissions.
+. Put back the LNbits settings Phase C removed from the bot (the bot's
+  *Remove* list in `docs/LNBITS_MIGRATION.adoc`): the older build reads
+  `LNBITS_NODE_URL`, `LNBITS_USERNAME`, `LNBITS_PASSWORD`, `LNBITS_ADMINKEY`,
+  `REWARDS_TREASURY_ADMINKEY` and, if it was set, `LNBITS_INITIAL_ALLOWANCE`.
+  It finds wallets for zaps and rewards by logging in to LNbits with that
+  username and password, so the rollback restores payments only if these
+  settings are present and the login succeeds. With 2FA on the account it
+  does not (see "Rollback" in `docs/LNBITS_MIGRATION.adoc`).
 . Start the older build.
 
 Those records keep blocking their recipients and are reconciled by hand, as
