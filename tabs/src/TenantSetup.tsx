@@ -2,12 +2,17 @@ import React, {
   FunctionComponent,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import { useMsal } from '@azure/msal-react';
 import styles from './components/setting.module.css';
 import settingsStyles from './components/Settings.module.css';
-import { isSetupAdmin, signedInAccount } from './services/adminRole';
+import {
+  accountKey,
+  isSetupAdmin,
+  signedInAccount,
+} from './services/adminRole';
 import { parseBudget } from './components/AddPeopleDialog';
 import {
   enterpriseAppUsersLink,
@@ -23,10 +28,11 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Privileged Role, Cloud Application or Application Administrator, from the
 // token's wids) and for Zaplie admins. Everything here applies to the
 // signed-in admin's own organisation only; the backend enforces it.
-const TenantSetup: FunctionComponent = () => {
+const TenantSetupForm: FunctionComponent = () => {
   const { instance, accounts } = useMsal();
   // The account the API calls are made with (services/adminRole.ts).
   const allowed = isSetupAdmin(signedInAccount(instance, accounts));
+  const loadedFor = useRef(accountKey(signedInAccount(instance, accounts)));
   const [tenant, setTenant] = useState<TenantMe | null>(null);
   const [orgName, setOrgName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +88,12 @@ const TenantSetup: FunctionComponent = () => {
     // Nothing is saved before the settings have loaded: the empty form
     // would replace the group, the guest allow-list and the defaults.
     if (!tenant || budgetValue === null) return;
+    // The active account can change in another tab with no render here; the
+    // request below would go out with that account's token.
+    if (accountKey(signedInAccount(instance, accounts)) !== loadedFor.current) {
+      setError('The signed-in account changed. Reload the page before saving.');
+      return;
+    }
     setSaving(true);
     setError(null);
     setSaved(false);
@@ -316,6 +328,15 @@ const TenantSetup: FunctionComponent = () => {
         </button>
       </div>
     </div>
+  );
+};
+
+// Keyed by account and organisation: another account starts the form again,
+// so one organisation's settings are never saved with another's token.
+const TenantSetup: FunctionComponent = () => {
+  const { instance, accounts } = useMsal();
+  return (
+    <TenantSetupForm key={accountKey(signedInAccount(instance, accounts))} />
   );
 };
 

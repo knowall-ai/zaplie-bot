@@ -2,12 +2,17 @@ import React, {
   FunctionComponent,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import { useMsal } from '@azure/msal-react';
 import { Link } from 'react-router-dom';
 import styles from './setting.module.css';
-import { isZaplieAdmin, signedInAccount } from '../services/adminRole';
+import {
+  accountKey,
+  isZaplieAdmin,
+  signedInAccount,
+} from '../services/adminRole';
 import {
   getTenantMe,
   groupMembersLink,
@@ -41,10 +46,11 @@ type State =
 // appear only when the tenant granted the optional GroupMember.ReadWrite.All
 // and Graph lets this admin manage the group; otherwise the list is read-only
 // with a link to Entra.
-const AdminsSetting: FunctionComponent = () => {
+const AdminsSettingList: FunctionComponent = () => {
   const { instance, accounts } = useMsal();
   // The account the API calls are made with (services/adminRole.ts).
   const isAdmin = isZaplieAdmin(signedInAccount(instance, accounts));
+  const loadedFor = useRef(accountKey(signedInAccount(instance, accounts)));
   const [state, setState] = useState<State>({ status: 'loading' });
   const [newAdmin, setNewAdmin] = useState('');
   const [busy, setBusy] = useState(false);
@@ -88,6 +94,14 @@ const AdminsSetting: FunctionComponent = () => {
   if (!isAdmin) return null;
 
   const act = async (work: () => Promise<void>) => {
+    // The active account can change in another tab with no render here; the
+    // request below would go out with that account's token.
+    if (accountKey(signedInAccount(instance, accounts)) !== loadedFor.current) {
+      setActionError(
+        'The signed-in account changed. Reload the page before changing admins.',
+      );
+      return;
+    }
     setBusy(true);
     setActionError(null);
     try {
@@ -280,6 +294,15 @@ const AdminsSetting: FunctionComponent = () => {
         ) : null}
       </div>
     </section>
+  );
+};
+
+// Keyed by account and organisation: another account starts the list again,
+// so one organisation's group is never changed with another's token.
+const AdminsSetting: FunctionComponent = () => {
+  const { instance, accounts } = useMsal();
+  return (
+    <AdminsSettingList key={accountKey(signedInAccount(instance, accounts))} />
   );
 };
 

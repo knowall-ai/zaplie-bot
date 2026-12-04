@@ -12,6 +12,7 @@ jest.mock('@azure/msal-react', () => ({ useMsal: () => mockUseMsal() }));
 jest.mock('./services/adminRole', () => ({
   // The real choice of account, so the test sees which one is checked.
   signedInAccount: jest.requireActual('./services/adminRole').signedInAccount,
+  accountKey: jest.requireActual('./services/adminRole').accountKey,
   isSetupAdmin: (account: unknown) => mockIsSetupAdmin(account),
 }));
 jest.mock('./services/tenant', () => ({
@@ -204,6 +205,100 @@ describe('TenantSetup', () => {
     await settle();
     expect(button('Save')!.disabled).toBe(false);
     expect(button('Try again')).toBeUndefined();
+  });
+
+  const accountA = { homeAccountId: 'a.t1', tenantId: 't1' };
+  const accountB = { homeAccountId: 'b.t2', tenantId: 't2' };
+  const tenantFor = (tid: string, guest: string) => ({
+    ...tenantMe,
+    tid,
+    settings: { ...tenantMe.settings, guestAllowlist: [guest] },
+  });
+  const switchTo = async (account: object) => {
+    mockUseMsal.mockReturnValue({ accounts: [account] });
+    await act(async () => {
+      mount();
+    });
+    await settle();
+  };
+
+  test('another account starts the form again with its own organisation', async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    mockUseMsal.mockReturnValue({ accounts: [accountA] });
+    mockGetTenantMe.mockResolvedValue(tenantFor('t1', '@a.example'));
+    mockSave.mockResolvedValue({ settings: {} });
+    await render();
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#setup-guests')!.value,
+    ).toBe('@a.example');
+
+    mockGetTenantMe.mockResolvedValue(tenantFor('t2', '@b.example'));
+    await switchTo(accountB);
+
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#setup-guests')!.value,
+    ).toBe('@b.example');
+    expect(
+      container.querySelector('[data-testid="setup-tenant"]')?.textContent,
+    ).toContain('t2');
+    await act(async () => {
+      button('Save')!.click();
+    });
+    await settle();
+    expect(mockSave).toHaveBeenCalledTimes(1);
+    expect(mockSave).toHaveBeenCalledWith(
+      expect.objectContaining({ guestAllowlist: ['@b.example'] }),
+    );
+  });
+
+  test("an answer for the previous account does not land in the new account's form", async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    mockUseMsal.mockReturnValue({ accounts: [accountA] });
+    let answerA: (value: unknown) => void = () => undefined;
+    mockGetTenantMe.mockReturnValueOnce(
+      new Promise(resolve => {
+        answerA = resolve;
+      }),
+    );
+    await render();
+
+    mockGetTenantMe.mockResolvedValue(tenantFor('t2', '@b.example'));
+    await switchTo(accountB);
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#setup-guests')!.value,
+    ).toBe('@b.example');
+
+    await act(async () => {
+      answerA(tenantFor('t1', '@a.example'));
+    });
+    await settle();
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#setup-guests')!.value,
+    ).toBe('@b.example');
+  });
+
+  test('Save is refused when the active account changed without a render', async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    let active: object = accountA;
+    mockUseMsal.mockReturnValue({
+      accounts: [accountA, accountB],
+      instance: { getActiveAccount: () => active },
+    });
+    mockGetTenantMe.mockResolvedValue(tenantFor('t1', '@a.example'));
+    mockSave.mockResolvedValue({ settings: {} });
+    await render();
+
+    // Another tab signs in as someone else: MSAL's cache changes, nothing
+    // here renders.
+    active = accountB;
+    await act(async () => {
+      button('Save')!.click();
+    });
+    await settle();
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'account changed',
+    );
   });
 
   test('a budget that is not a whole number of sats is refused, not truncated', async () => {
