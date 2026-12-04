@@ -704,6 +704,41 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     expect(replies(mock)).not.toContain('Awesome!');
   });
 
+  const withoutWallet = (mock: MockContext): MockContext => {
+    (mock.context.turnState as Map<unknown, unknown>).set('user', {
+      id: 'user-1',
+      displayName: 'Alice',
+      aadObjectId: 'user-1',
+      canReceive: false,
+      allowanceWallet: null,
+    });
+    return mock;
+  };
+
+  test('a sender whose Allowance wallet was unlinked can still ask again', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-b4-reask').context);
+    const first = jest.mocked(payZap).mock.calls[0][0];
+
+    const again = withoutWallet(submit('card-b4-reask'));
+    await bot.run(again.context);
+    expect(payZap).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(payZap).mock.calls[1][0]).toEqual(first);
+    expect(replies(again)).toContain('Awesome! You sent 10');
+  });
+
+  test('a sender without an Allowance wallet is refused new payments', async () => {
+    const mock = withoutWallet(submit('card-b4-new'));
+    await new TeamsBot().run(mock.context);
+    expect(payZap).not.toHaveBeenCalled();
+    expect(mock.sendActivity).toHaveBeenCalledWith(
+      "D'oh! Your Allowance wallet has not been set up yet. Ask a Zaplie admin to set it up, then try again.",
+    );
+  });
+
   test('an unconfirmed zap is asked about again for 24 hours only', async () => {
     const bot = new TeamsBot();
     jest

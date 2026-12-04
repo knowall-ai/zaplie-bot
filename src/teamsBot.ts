@@ -236,13 +236,11 @@ export class TeamsBot extends TeamsActivityHandler {
           const zapAmount = context.activity.value.zapAmount;
 
           // The id is the sender's directory key: the portal pays from it and
-          // the re-ask digest below is made from it.
-          const sendingWallet = currentUser?.allowanceWallet;
+          // the re-ask digest below is made from it. The Allowance wallet is
+          // needed for new payments only (checked there): a re-ask goes
+          // ahead without it and the portal replays the stored outcome.
           if (!currentUser?.id) {
             throw new UserFacingError('senderUnverified');
-          }
-          if (!sendingWallet?.id) {
-            throw new UserFacingError('allowanceNotReady');
           }
 
           if (receiverIds.length === 0) {
@@ -385,6 +383,9 @@ export class TeamsBot extends TeamsActivityHandler {
           let newPayment: { amount: number; memo: string } | undefined;
           if (pendingReceiverIds.length > 0) {
             try {
+              if (!currentUser.allowanceWallet?.id) {
+                throw new UserFacingError('allowanceNotReady');
+              }
               if (cardExpired) {
                 throw new UserFacingError('zapCardExpired');
               }
