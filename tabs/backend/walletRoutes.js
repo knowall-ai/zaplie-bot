@@ -8,6 +8,7 @@ const { parseGuestAllowlist, tokenMemberVerdict } = require('./memberGate');
 const { currentTenant } = require('./tenantContext');
 const { readTenantSettings } = require('./tenantSettingsStore');
 const { homeTenant } = require('./tenantConfig');
+const { requireHomeTenant } = require('./tenantMiddleware');
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const INVOICE_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
@@ -175,7 +176,7 @@ const createWalletRouter = ({
     }
   });
 
-  // Directory, feed, leaderboard, rewards and per-wallet payment history are
+  // Directory, feed, leaderboard and per-wallet payment history are
   // intentionally tenant-visible. Every other wallet route resolves the wallet
   // through the caller's own directory entry, so a wallet id alone grants
   // nothing.
@@ -327,7 +328,10 @@ const createWalletRouter = ({
     );
   }));
 
-  router.get('/rewards/:stallId', asyncRoute(async (req, res) => {
+  // The store is read with the deployment's one key (ZAPLIE_REWARDS_STORE_INKEY),
+  // so it is the home organisation's until each organisation has its own
+  // (docs/MULTI_TENANT.adoc).
+  router.get('/rewards/:stallId', requireHomeTenant, asyncRoute(async (req, res) => {
     if (!validId(req.params.stallId)) {
       res.status(400).json({ error: 'invalid stall id' });
       return;

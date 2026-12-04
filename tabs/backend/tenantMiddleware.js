@@ -30,8 +30,8 @@ const isBotToken = (header, env = process.env) => {
 /**
  * For what the whole deployment shares and only the home organisation may
  * use yet (docs/MULTI_TENANT.adoc): the Fund wallet and allowance sync, the
- * GitHub App and its identity and repository links. Any other organisation,
- * and the platform operator acting for one, gets a 403.
+ * GitHub App and its identity and repository links, the rewards store. Any
+ * other organisation, and the platform operator acting for one, gets a 403.
  */
 const requireHomeTenant = (req, res, next) => {
   const home = homeTenant();
