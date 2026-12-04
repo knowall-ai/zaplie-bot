@@ -79,6 +79,18 @@ test('the pay link accepts a budget above the allowance ceiling', async () => {
   assert.equal(register.body.budgets[0].budget_msats, 250_000_000);
 });
 
+test('a malformed ALLOWANCE_MAX_AMOUNT_SATS fails before LNbits receives any request', async (t) => {
+  const saved = process.env.ALLOWANCE_MAX_AMOUNT_SATS;
+  t.after(() => {
+    if (saved === undefined) delete process.env.ALLOWANCE_MAX_AMOUNT_SATS;
+    else process.env.ALLOWANCE_MAX_AMOUNT_SATS = saved;
+  });
+  process.env.ALLOWANCE_MAX_AMOUNT_SATS = 'abc';
+  const lnbits = fakeLnbits();
+  await assert.rejects(provision(lnbits));
+  assert.deepEqual(lnbits.calls, []);
+});
+
 // The registered public key must be the one derived from the secret.
 function newNwcKeyPairPubOf(secretHex) {
   const crypto = require('crypto');

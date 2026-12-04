@@ -112,7 +112,17 @@ const createWalletDirectory = ({
     }
   };
 
-  const linkAllowanceWallet = async ({ oid: oidInput, displayName, nwcUrl, lightningAddress, onlyIfUnset = false }) => {
+  // removedAtStart: whether provisionPeople saw this person removed when its
+  // batch started (false/true), or null for an admin's own link, which is
+  // always a re-add.
+  const linkAllowanceWallet = async ({
+    oid: oidInput,
+    displayName,
+    nwcUrl,
+    lightningAddress,
+    onlyIfUnset = false,
+    removedAtStart = null,
+  }) => {
     const oid = normalizeOid(oidInput);
     if (!oid) throw fail('invalid Entra object id', 400);
     assertStoreCanSeal();
@@ -155,6 +165,12 @@ const createWalletDirectory = ({
       }
     }
 
+    // After the last await: a removal made while provisioning waited on the
+    // connection or the address stands.
+    if (removedAtStart === false && store().isRemoved?.(oid)) {
+      throw fail('this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
+    }
+
     // An admin linking a wallet is an admin adding the person (again).
     store().restore?.(oid);
     store().upsertProfile({ oid, displayName });
@@ -181,6 +197,14 @@ const createWalletDirectory = ({
   const provisionPeople = async ({ provisioner, people, budgetSats, refreshSeconds }) => {
     // Checked once, before the provisioner creates anything in LNbits.
     assertStoreCanSeal();
+    // Someone already removed when the batch started is an admin re-adding
+    // them; a removal made after that (while LNbits works on this person or
+    // on someone before them in the batch) must stand.
+    const removedAtStart = new Map();
+    for (const entry of people) {
+      const oid = normalizeOid(entry?.oid);
+      if (oid && !removedAtStart.has(oid)) removedAtStart.set(oid, Boolean(store().isRemoved?.(oid)));
+    }
     const results = [];
     for (const entry of people) {
       const oid = normalizeOid(entry?.oid);
@@ -207,12 +231,13 @@ const createWalletDirectory = ({
           results.push({ oid, displayName, status: 'already-linked', lightningAddress: current.allowance.lightningAddress });
           continue;
         }
-        // Someone already removed when the batch started is an admin re-adding
-        // them; a removal made while LNbits was working must stand.
-        const removedBefore = Boolean(store().isRemoved?.(oid));
+        const wasRemoved = removedAtStart.get(oid);
         try {
+          if (wasRemoved === false && store().isRemoved?.(oid)) {
+            throw fail('this person was removed meanwhile; nothing was created for them', 409);
+          }
           const made = await provisioner.provisionAllowance({ oid, displayName }, { budgetSats, refreshSeconds });
-          if (!removedBefore && store().isRemoved?.(oid)) {
+          if (wasRemoved === false && store().isRemoved?.(oid)) {
             throw fail('this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
           }
           let linked;
@@ -223,6 +248,7 @@ const createWalletDirectory = ({
               nwcUrl: made.nwcUrl,
               lightningAddress: made.lightningAddress,
               onlyIfUnset: true,
+              removedAtStart: wasRemoved,
             });
           } catch (error) {
             if (error.status === 409 && store().get(oid)?.allowance) {

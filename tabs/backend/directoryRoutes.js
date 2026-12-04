@@ -32,6 +32,7 @@ const { zapRecords: defaultZapRecords } = require('./zapRecordStore');
 const RECEIVE_BODY_KEYS = new Set(['lightningAddress']);
 const LINK_BODY_KEYS = new Set(['nwcUrl', 'lightningAddress', 'displayName']);
 const PROVISION_BODY_KEYS = new Set(['provisioner', 'token', 'people', 'budgetSats', 'period']);
+const PROVISION_PERSON_KEYS = new Set(['oid', 'displayName']);
 const MAX_PROVISION_BATCH = 25;
 const MAX_BUDGET_SATS = 10_000_000;
 const ENSURE_BODY_KEYS = new Set(['aadObjectId', 'displayName', 'email']);
@@ -224,7 +225,9 @@ const createDirectoryRouter = ({
         body.people.length <= MAX_PROVISION_BATCH &&
         body.people.every(
           (entry) =>
-            entry && typeof entry === 'object' && typeof entry.oid === 'string' && optionalString(entry.displayName, 256),
+            hasOnlyKeys(entry, PROVISION_PERSON_KEYS) &&
+            typeof entry.oid === 'string' &&
+            optionalString(entry.displayName, 256),
         ) &&
         Number.isSafeInteger(body.budgetSats) &&
         body.budgetSats > 0 &&

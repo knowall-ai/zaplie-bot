@@ -66,12 +66,14 @@ test('records project into the payment shape the portal reads', () => {
 test('record is synchronous: concurrent callers lose nothing', async (t) => {
   const { store } = tempStore(t);
   const hashes = Array.from({ length: 50 }, (_, i) => i.toString(16).padStart(64, '0'));
-  const results = await Promise.all(
+  await Promise.all(
     hashes.map(async (paymentHash) => {
       await new Promise(setImmediate);
-      return store.record({ paymentHash, amountSats: 1, from: { oid: 'a' }, to: { oid: 'b' } });
+      // The direct return value: Promise.all would unwrap a promise.
+      const result = store.record({ paymentHash, amountSats: 1, from: { oid: 'a' }, to: { oid: 'b' } });
+      assert.equal(typeof result?.then, 'undefined');
+      return result;
     }),
   );
-  for (const result of results) assert.equal(typeof result?.then, 'undefined');
   assert.equal(store.list().length, 50);
 });
