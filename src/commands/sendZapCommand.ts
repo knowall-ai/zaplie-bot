@@ -8,7 +8,6 @@ import {
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
 } from '../services/peopleDirectory';
-import { UserService } from '../services/userService';
 import { genericErrorMessage } from '../messages';
 import { LocaleTag, formatNumber, t } from '../i18n';
 import { MAX_ZAP_SATS, resolveZapMaxRecipients } from './zapBudget';
@@ -466,7 +465,7 @@ async function createZapCard(
   maxRecipients: number,
 ) {
   console.log('Creating Zap Card ...');
-  const walletChoices = await populateWalletChoices();
+  const walletChoices = await populateWalletChoices(sender);
   // No card when there is nobody to pick; the caller says why instead.
   if (walletChoices.length === 0) {
     return null;
@@ -557,21 +556,15 @@ async function createZapCard(
 }
 
 // Function to populate choices
-async function populateWalletChoices() {
+async function populateWalletChoices(sender: User) {
   console.log('Populating wallet choices ...');
   // Only people who can receive: choosing anyone else would fail on submit.
   const users = (await listPeople()).filter(user => user.canReceive);
 
-  // Get the current user
-  const userService = UserService.getInstance();
-  const currentUser = userService.getCurrentUser();
-
-  let filteresUsers = users;
-  if (currentUser) {
-    filteresUsers = users.filter(
-      user => user?.aadObjectId !== userService.getCurrentUser().aadObjectId,
-    );
-  }
+  // Everyone but the sender of this turn.
+  const filteresUsers = users.filter(
+    user => user?.aadObjectId !== sender.aadObjectId,
+  );
 
   if (filteresUsers) {
     return filteresUsers.map(user => ({

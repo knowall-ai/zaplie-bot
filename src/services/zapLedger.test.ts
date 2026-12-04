@@ -847,7 +847,8 @@ describe('ZapLedger startup lock recovery', () => {
     });
     const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
 
-    new ZapLedger({ storePath, staleLockMs: 30_000 });
+    // Inside the re-ask window of carol's record.
+    new ZapLedger({ storePath, staleLockMs: 30_000, now: () => 4 });
 
     expect(errors).toHaveBeenCalledTimes(1);
     const [line] = errorLines(errors);
@@ -861,6 +862,28 @@ describe('ZapLedger startup lock recovery', () => {
     // One line, no keys: the record keys are digests of Teams identifiers.
     expect(line).not.toContain(key('alice'));
     expect(line).not.toContain(key('bob'));
+  });
+
+  test('the startup log counts an unknown record older than the re-ask window as one to reconcile by hand', () => {
+    const storePath = newStorePath();
+    const at = 1_000_000;
+    writeStore(storePath, {
+      [key('carol')]: {
+        state: 'unknown',
+        at,
+        request: { amountSats: 5, memo: 'hi', senderDigest: 'd'.repeat(64) },
+      },
+    });
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    new ZapLedger({ storePath, now: () => at + 25 * 60 * 60 * 1000 });
+
+    expect(errors).toHaveBeenCalledTimes(1);
+    const [line] = errorLines(errors);
+    expect(line).toContain(
+      'holds 1 `processing` or `unknown` record(s) to reconcile by hand with LNbits',
+    );
+    expect(line).toContain('0 `unknown` record(s) with a stored request');
   });
 
   test('a store with only paid records logs nothing at startup', async () => {

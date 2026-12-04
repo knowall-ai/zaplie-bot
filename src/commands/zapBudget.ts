@@ -13,7 +13,8 @@ import { parseSatsAmount } from '../utils/satsAmount';
 // The recipient count is capped too: Teams ends a card submit's turn after 15
 // seconds, and every recipient is paid in sequence on that turn (each costs a
 // directory lookup, one portal zap request - asked a second time when the
-// first gets no answer, up to 25 s each - and two ledger writes), so one card
+// first ends uncertain (no answer, or an answer that says neither paid nor
+// not paid), up to 25 s each - and two ledger writes), so one card
 // pays a bounded number of people (issue 444, docs/SOLUTION_DESIGN.adoc).
 //
 // The errors carry message keys and raw numbers, not prose: the handler that

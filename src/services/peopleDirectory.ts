@@ -409,9 +409,10 @@ export interface ZapRecord {
   time: number; // Unix seconds
   amountSats: number;
   memo: string;
-  // displayName is not checked by listZaps and nothing reads it.
-  from: { oid: string | null; displayName?: string };
-  to: { oid: string | null; displayName?: string };
+  // displayName is not checked by listZaps (so it is whatever the portal
+  // sent) and nothing reads it.
+  from: { oid: string | null; displayName?: unknown };
+  to: { oid: string | null; displayName?: unknown };
 }
 
 /** Every zap and reward Zaplie paid, newest first, optionally since a time. */

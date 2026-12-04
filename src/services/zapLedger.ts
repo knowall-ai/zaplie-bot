@@ -331,7 +331,10 @@ export class ZapLedger {
     // An `unknown` record that kept its request can be re-asked by the sender
     // resubmitting the card (for REASK_WINDOW_MS); the rest only by hand.
     const reaskable = unsettled.filter(
-      entry => entry.state === 'unknown' && entry.request !== undefined,
+      entry =>
+        entry.state === 'unknown' &&
+        entry.request !== undefined &&
+        this.timestamp() - entry.at <= REASK_WINDOW_MS,
     ).length;
     const byHand = unsettled.length - reaskable;
     if (unsettled.length > 0) {
