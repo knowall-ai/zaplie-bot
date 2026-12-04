@@ -21,6 +21,22 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A request that never reached the service (the browser's fetch rejected:
+ * offline, DNS, a refused connection). Only the gateway raises it, so a
+ * TypeError from a bug in a screen is never taken for an outage.
+ */
+export class ServiceUnreachableError extends Error {
+  constructor(cause: unknown) {
+    super(
+      `The service could not be reached${
+        cause instanceof Error && cause.message ? ` (${cause.message})` : ''
+      }`,
+    );
+    this.name = 'ServiceUnreachableError';
+  }
+}
+
 export const classifyError = (error: unknown): ErrorKind => {
   const message = error instanceof Error ? error.message : String(error ?? '');
   const status = error instanceof ApiError ? error.status : undefined;
@@ -40,6 +56,7 @@ export const classifyError = (error: unknown): ErrorKind => {
   }
   if (status === 403) return 'forbidden';
   if (
+    error instanceof ServiceUnreachableError ||
     status === 502 ||
     status === 503 ||
     status === 504 ||

@@ -1,7 +1,7 @@
 import { loginRequest } from '../authConfig';
 import { getMsalInstance } from '../msalClient';
 import { apiUrl } from '../appLocation';
-import { ApiError } from '../../utils/appErrors';
+import { ApiError, ServiceUnreachableError } from '../../utils/appErrors';
 
 // No wallet backend is ever reached from the browser: every call below goes to the
 // same-origin Express gateway, which holds the credentials server-side.
@@ -72,7 +72,9 @@ export const apiRequestAt = async <T>(
       ]);
     } catch (error) {
       if (controller.signal.aborted) throw timedOut();
-      throw error;
+      // fetch itself rejected: the request never reached the gateway. Named,
+      // so screens show the unavailable state instead of a generic error.
+      throw new ServiceUnreachableError(error);
     }
     if (!response.ok) {
       let message = `Request failed with status ${response.status}`;

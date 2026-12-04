@@ -3,6 +3,7 @@ import {
   classifyError,
   newReferenceId,
   reportClientError,
+  ServiceUnreachableError,
 } from './appErrors';
 
 describe('classifyError', () => {
@@ -30,6 +31,19 @@ describe('classifyError', () => {
     ['string', 'unknown'],
   ])('%s is %s', (error, kind) => {
     expect(classifyError(error)).toBe(kind);
+  });
+
+  test('a request that never reached the service is unreachable; any other TypeError is not', () => {
+    expect(
+      classifyError(
+        new ServiceUnreachableError(new TypeError('Failed to fetch')),
+      ),
+    ).toBe('wallet-unreachable');
+    // A bug in a screen is not an outage.
+    expect(
+      classifyError(new TypeError('Cannot read properties of undefined')),
+    ).toBe('unknown');
+    expect(classifyError(new TypeError('Failed to fetch'))).toBe('unknown');
   });
 
   test('reference ids are short and unambiguous', () => {

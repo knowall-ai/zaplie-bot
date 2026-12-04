@@ -4,6 +4,7 @@ import {
   jsonResponse,
 } from '../../testUtils/fetchMock';
 import { apiRequest } from './gateway';
+import { classifyError } from '../../utils/appErrors';
 import { getMsalInstance } from '../msalClient';
 
 jest.mock('../msalClient', () => {
@@ -103,6 +104,19 @@ describe('lnbits gateway', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  test('a request that never reaches the gateway reads as an unreachable service', async () => {
+    mockFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    const error = await apiRequest('/wallets').catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).name).toBe('ServiceUnreachableError');
+    expect((error as Error).message).toContain('Failed to fetch');
+    expect(classifyError(error)).toBe('wallet-unreachable');
   });
 
   test('falls back to the status when the gateway sends no JSON', async () => {
