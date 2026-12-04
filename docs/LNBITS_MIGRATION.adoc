@@ -199,7 +199,10 @@ az webapp config appsettings delete -g ka-zaplie-prod -n zaplie-prod-webapp \
 . Deploy the portal from `main` by hand. Check `GET /healthz`, then sign in:
   the Wallet page shows *Where you receive zaps*; as a Zaplie admin,
   *Settings* shows *People and Allowance wallets*.
-. Deploy the bot from `main` (`teamsapp deploy`). Message it
+. Deploy the bot from `main` (`teamsapp deploy`) straight after the
+  portal. Until the new bot runs, the old one cannot pay or resolve a reward
+  recipient against the new portal (the portal no longer returns an LNbits
+  user id), so do not leave the gap open across a working day. Message it
   `show my balance`.
 
 [[onboarding]]
@@ -226,16 +229,22 @@ paused until the person's new pay link exists. The sync does not resume it:
 a schedule paused by hand shows in the preview as `paused`
 (`paused-by-hand`) and is left alone. Then:
 
-* *Fund reused, same address* (the usual case: `zaplie-<oid prefix>` on the
-  same LNbits instance): resume the schedule by hand.
-* *Fund reused, address changed* (a wallet on another backend): leave it
-  paused and apply the first sync with *Overwrite schedules edited by hand*
-  (`--overwrite-drift`). That writes the new address and resumes the
-  schedule, or replaces it from the next payout date if one passed while it
-  was paused. Read the preview's other `drift` lines first: overwrite applies
-  to all of them.
-* *Fund moved:* do not resume it. Delete the old Fund's schedules (see
-  *Schedules on an old Fund wallet* below) and the sync creates new ones.
+* *Fund reused* (same address, the usual case: `zaplie-<oid prefix>` on the
+  same LNbits instance; or a new address, a wallet on another backend): leave
+  the schedule paused and apply the first sync with *Overwrite schedules
+  edited by hand* (`--overwrite-drift`). That resumes it in place (writing
+  the new address if it changed) or, when a payout date passed while it was
+  paused, replaces it from the next payout date, so no missed period is paid
+  late. Do not resume it by hand once its next payment date has passed: the
+  extension pays a resumed schedule at once and again on the next date. Read
+  the preview's other `drift` lines first (overwrite applies to all of them),
+  and after the apply check the result for `defer` and failed lines: a
+  deferred schedule is still paused until the next run.
+* *Fund moved:* do not resume it. Pause the old Fund's schedules, but do not
+  delete them yet (see *Schedules on an old Fund wallet* below); the sync
+  creates new ones on the new Fund. Delete the old ones only with the old
+  Allowance wallets, after the verification: a paused schedule on the old
+  Fund pays nothing and keeps the rollback possible.
 
 Simplest: do Phase D outside the payout time.
 
@@ -275,9 +284,12 @@ About a minute for a whole batch.
   provisioned by another request"), and a finished one shows *Already set
   up*. Delete an unlinked LNbits wallet, or link it by hand (below), only
   after a retry for that person answers "LNbits already has a wallet named
-  …", which happens only when no run holds them. If a result says a wallet
-  "is unused, delete it in LNbits", first check in *People and Allowance
-  wallets* that the person's linked address is not that wallet's address.
+  …", which happens only when no run holds them. If a result says the person
+  "was removed meanwhile" and the new wallet "is unused, delete it in
+  LNbits", nothing was linked to it: delete it. If a result says a wallet was
+  "linked meanwhile", check in *People and Allowance wallets* that the
+  person's linked address is not the new wallet's address before deleting
+  that wallet.
 . Delete the ACL token in LNbits when you are done (it expires anyway).
 
 *Why the token is short-lived and never stored:* an LNbits 1.7.1 ACL grants
@@ -323,18 +335,23 @@ to someone else.
      *Receive*, enter the old balance exactly, copy the invoice. For a new
      wallet on another backend, create the invoice there for less than the
      old balance, leaving room for the routing fee (LNbits also holds back a
-     fee reserve); afterwards move or note whatever is left in the old
-     wallet before it is deleted.
+     fee reserve). Afterwards pay what is left with a second, smaller
+     invoice. An amount too small to cover its own fee cannot be moved:
+     write it down in the cutover notes and, if the person should not lose
+     it, top the new wallet up by that amount from the Fund.
   .. Open the *old* Allowance wallet (the person, or an LNbits admin over the
      VPN) and pay that invoice. Between two wallets on this instance it is an
      internal payment: no routing fee. To another backend it is not internal,
      and a routing fee may apply.
-  .. Confirm the new wallet shows the amount and the old one is empty.
+  .. Confirm the new wallet shows the amount and the old one is empty, or
+     holds only the remainder you wrote down.
 . *Schedules on an old Fund wallet.* The sync only sees schedules on the Fund
   wallet `ALLOWANCE_FUND_ADMINKEY` opens. If the Fund itself moved to
   `zaplie.service`, the old schedules (in the old Fund owner's allowance
-  extension) are invisible to Zaplie and would keep paying. Delete or pause
-  them there *before* the first apply below.
+  extension) are invisible to Zaplie and would keep paying. Pause them there
+  *before* the first apply below, and do not delete them yet: delete them
+  with the old Allowance wallets, after the verification. A paused schedule
+  on the old Fund pays nothing and keeps the rollback possible.
 . *Mark the people list complete.* Once everyone who should get an
   allowance is in *People and Allowance wallets*, choose *Mark the people
   list complete* and confirm. Until then the sync treats nobody missing from
@@ -352,7 +369,8 @@ to someone else.
   Lightning address of their own Private wallet. Until they do, the zap card
   does not list them, and zaps and rewards to them are refused before
   anything is paid (a retry is safe).
-. *Delete the old Allowance wallets* only after the verification below.
+. *Delete the old Allowance wallets* only after the verification below
+  (and, if the Fund moved, the old Fund's paused schedules with them).
 
 == Verification
 
@@ -366,6 +384,10 @@ to someone else.
   where they receive zaps yet" and pays nothing.
 * A test automation reward (1-2 sats) is paid from the Treasury and appears
   in *Automations* stats.
+* Reports and the Treasury figures count Zaplie's own records, which start
+  at cutover: rewards paid through LNbits earlier in the same budget period
+  are not in the portal's figures (the bot's reward budget ledger is not
+  reset by the cutover).
 * The allowance sync preview reports no `drift` and no `paused` line.
 * `show my balance` answers with the Allowance balance.
 
@@ -378,10 +400,20 @@ to someone else.
 * *Data:* `people.json` and `zap-records.json` are new. The old pay links are
   deleted at the start of Phase D and a code rollback does not restore them.
   To roll the pay links back, for each person, in this order: pause their
-  schedules; delete the new pay link (usernames are unique); recreate the old
-  pay link on the old wallet; resume the schedules. The old Allowance
-  wallets stay until the last Phase D step, which comes after verification.
-  A balance already moved can be moved back the same way.
+  schedule; delete the new pay link (usernames are unique); recreate the old
+  pay link on the old wallet; open the schedule in the allowance extension
+  and check the Lightning address it pays: if onboarding changed it (a wallet
+  on another backend), set it back to the old address, because recreating
+  the pay link does not change what the schedule pays; then resume the
+  schedule, but only while its next payment date is still ahead. If the date
+  has passed, delete the schedule and create it again by hand from the next
+  payout date. If the Fund moved: pause or delete the schedules the sync
+  created on the new Fund (allowance extension of `zaplie.service`), then
+  resume the old Fund's schedules (paused in Phase D) under the same date
+  rule. The old payment path is back only after these steps; Zaplie has no
+  command for them, they are done in the allowance extension. The old
+  Allowance wallets stay until the last Phase D step, which comes after
+  verification. A balance already moved can be moved back the same way.
 * *Store key:* if `ZAPLIE_STORE_KEY` is lost or changed, the NWC connections
   in `people.json` cannot be opened, and this cannot be worked around in
   Settings: linking reads every record first, so it fails too. Restore the

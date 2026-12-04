@@ -788,8 +788,8 @@ step, run from `tabs/backend/scripts/allowance-sync.js`:
   has marked the list complete; until then their schedule is left as it is
   and the preview warns (`people-incomplete`), while everything else
   applies. People in `excludedOids` are deleted too. More leaver deletes
-  than max(5, 10% of Zaplie's schedules) block apply unless the admin
-  confirms them (`mass-delete`);
+  than max(5, 10% of the people who have a Zaplie schedule) block apply
+  unless the admin confirms them (`mass-delete`);
 * a payment in flight (on the schedule or on a duplicate): deferred to the
   next run;
 * a schedule Zaplie paused, reactivated: updated in place while its
