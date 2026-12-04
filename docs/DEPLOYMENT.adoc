@@ -306,15 +306,30 @@ unit too:
   portal's file proves nothing. A payment that is in the wallet is paid:
   leave the bot's record in place, and do not redeliver its webhook or
   resend its request.
+* For a reward, check the portal's `pending-rewards.json` too, the file
+  now in place. A reward for a recipient who has not linked GitHub is
+  queued there, and no wallet shows it. Take the recipient's GitHub id and
+  the reason from the delivery or the request, and look for an entry with
+  that `providerId`, `amountSats` and `reason` (for a merged pull request
+  the reason names the PR number) and a `createdAt` from one hour before
+  the record's `at` onward. If it is there, the reward is queued: leave
+  the bot's record in place, and do not redeliver its webhook or resend
+  its request. The portal does not compare a new entry with the ones it
+  holds: a second delivery adds a second entry, and a queued reward is
+  paid by hand from that file.
 * Ask people to close any send-zap window of the portal that was open
   before the portal stopped. It keeps the key of its last attempt while it
   stays open, and pressing *Send* there again repeats that key.
 * If the bot's ledgers were lost as well, neither side holds the keys paid
-  since the backups. Keep the bot stopped until 24 hours after it stopped
-  (a card built more than 24 hours ago pays nobody new; a card built before
-  this release carries no build time and is not covered), and redeliver a
-  GitHub delivery or resend a reward request from that period only after
-  the Treasury wallet shows no payment for it.
+  since the backups, and the bot no longer knows which rewards it queued.
+  Keep the bot stopped until 24 hours after it stopped (a card built more
+  than 24 hours ago pays nobody new; a card built before this release
+  carries no build time and is not covered). Redeliver a GitHub delivery
+  or resend a reward request from that period only after both checks: the
+  Treasury wallet shows no payment for it, and `pending-rewards.json`
+  holds no entry for it (the same `providerId`, `amountSats` and `reason`,
+  with a `createdAt` at or after the time it was first sent). An entry
+  that is there is a queued reward: do not send it again.
 . Start the portal. Redo at once what the older files undid, removals
   first: a person removed since the backup is back in `people.json` with
   their wallet link (remove them again in Settings), and a webhook key
