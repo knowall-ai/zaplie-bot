@@ -108,7 +108,9 @@ const createWalletDirectory = ({
       store().assertCanSeal();
     } catch (error) {
       console.error('The people store cannot seal:', error.name);
-      throw fail('ZAPLIE_STORE_KEY is not set on the server; nothing was created.', 503, { expose: true });
+      throw fail('ZAPLIE_STORE_KEY is not set, or is not 64 hexadecimal characters, on the server; nothing was created.', 503, {
+        expose: true,
+      });
     }
   };
 
@@ -260,7 +262,10 @@ const createWalletDirectory = ({
           } catch (error) {
             if (error.status === 409 && store().get(oid)?.allowance) {
               // Linked by hand while LNbits was working: that link stays.
-              throw fail('an Allowance wallet was linked meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
+              throw fail(
+                'an Allowance wallet was linked meanwhile and stays; delete the new LNbits wallet only after checking that the linked address is not its own',
+                409,
+              );
             }
             throw error;
           }

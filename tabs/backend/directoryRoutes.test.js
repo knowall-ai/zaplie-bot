@@ -290,6 +290,15 @@ test('admins provision people with a token used for that request only', async ()
   }
 });
 
+test('the provision route refuses a period that is not a string', async () => {
+  const NEW = '44444444-5555-4666-8777-888888888888';
+  const before = provisionerCalls.length;
+  const body = { provisioner: 'lnbits', token: TOKEN, people: [{ oid: NEW }], budgetSats: 25000, period: ['weekly'] };
+  const response = await call('POST', '/admin/people/provision', 'Bearer admin', body);
+  assert.equal(response.status, 400);
+  assert.equal(provisionerCalls.length, before, 'nothing was provisioned');
+});
+
 test('the provision route refuses unknown keys inside a person entry', async () => {
   const NEW = '33333333-4444-4555-8666-777777777777';
   const before = provisionerCalls.length;
@@ -376,11 +385,17 @@ test('marking the people list complete is its own admin action', async () => {
   assert.equal((await call('POST', '/admin/people/complete', `Bearer ${ME}`)).status, 403);
   assert.equal((await call('GET', '/admin/people', 'Bearer admin')).body.complete, false);
   assert.equal(store.isComplete(), false);
+  // The route takes no body: anything but none or {} is refused, never ignored.
+  const refused = await call('POST', '/admin/people/complete', 'Bearer admin', { complete: false });
+  assert.equal(refused.status, 400);
+  assert.deepEqual(refused.body, { error: 'this request takes no body' });
+  assert.equal(store.isComplete(), false);
   const marked = await call('POST', '/admin/people/complete', 'Bearer admin', {});
   assert.equal(marked.status, 200);
   assert.deepEqual(marked.body, { complete: true });
   assert.equal(store.isComplete(), true);
   assert.equal((await call('GET', '/admin/people', 'Bearer admin')).body.complete, true);
+  assert.equal((await call('POST', '/admin/people/complete', 'Bearer admin')).status, 200);
 });
 
 // --- the bot's re-ask, against a real gateway over a fake wallet ------------

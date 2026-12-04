@@ -293,7 +293,7 @@ test('nothing is created in LNbits when the store cannot seal', async (t) => {
   const noKey = (error) =>
     error.status === 503 &&
     error.expose &&
-    error.message === 'ZAPLIE_STORE_KEY is not set on the server; nothing was created.';
+    error.message === 'ZAPLIE_STORE_KEY is not set, or is not 64 hexadecimal characters, on the server; nothing was created.';
   await assert.rejects(
     directory.provisionPeople({ provisioner, people: [{ oid: OID }], budgetSats: 1000, refreshSeconds: 604800 }),
     noKey,
@@ -337,7 +337,10 @@ test('provisioning never overwrites an Allowance wallet linked while LNbits was 
   };
   const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada Old' }], budgetSats: 1000, refreshSeconds: 604800 });
   assert.equal(result.status, 'failed');
-  assert.equal(result.message, 'an Allowance wallet was linked meanwhile; the new LNbits wallet is unused, delete it in LNbits');
+  assert.equal(
+    result.message,
+    'an Allowance wallet was linked meanwhile and stays; delete the new LNbits wallet only after checking that the linked address is not its own',
+  );
   assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-b@bank.example');
   // The refused link did not write the batch's older name over the newer one.
   assert.equal(store.get(OID).displayName, 'Ada New');
