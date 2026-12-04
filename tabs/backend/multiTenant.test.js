@@ -21,6 +21,7 @@ process.env.TAB_BACKEND_TOKEN = 'internal-test-token';
 const assert = require('node:assert/strict');
 const { after, before, test } = require('node:test');
 const express = require('express');
+const { rateLimit } = require('express-rate-limit');
 const { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } = require('jose');
 const { setKeyResolverForTests, verifyMsalPayload } = require('./msalValidator');
 const { createTenantMiddleware, requireHomeTenant, tenantMiddleware } = require('./tenantMiddleware');
@@ -32,6 +33,11 @@ const tenantRoutes = require('./tenantRoutes');
 const { runWithTenant } = require('./tenantContext');
 const { peopleStore, resetPeopleStoreForTests } = require('./peopleStore');
 const { resetTenantMarkerForTests } = require('./dataPaths');
+
+// server.js puts express-rate-limit in front of every route; the test apps
+// do the same (js/missing-rate-limiting), with a limit no test can reach.
+const testRateLimiter = () =>
+  rateLimit({ windowMs: 60 * 1000, limit: 10000, standardHeaders: false, legacyHeaders: false });
 
 const OID = (n) => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const keys = {};
@@ -64,6 +70,7 @@ before(async () => {
   runWithTenant(CUSTOMER, () => peopleStore().upsertProfile({ oid: OID(2), displayName: 'Customer Person' }));
 
   const app = express();
+  app.use(testRateLimiter());
   app.use(express.json());
   app.use('/api', tenantMiddleware);
   app.use('/api/tenant', tenantRoutes);
@@ -255,6 +262,7 @@ test('another organisation has no Treasury: its reward is refused before anythin
 // for (a different middleware); closed when the callback is done.
 const withApp = async (mount, run) => {
   const app = express();
+  app.use(testRateLimiter());
   app.use(express.json());
   mount(app);
   const other = await new Promise((resolve) => {
