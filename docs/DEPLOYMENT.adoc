@@ -371,8 +371,9 @@ it cannot validate rather than guessing.
 as the reward ledger. The period is the one current when the bot processes the
 delivery, not the merge time. The bot reserves the amount before paying and
 refuses a reward that would take the period over the cap (`402`, nothing
-paid). Paid, pending and uncertain rewards keep their reservation; only a failure known to
-be before the payment releases it. A reservation that could not be released is
+paid). Paid and uncertain rewards keep their reservation. A pending reward
+holds none until it is paid. Only a failure known to be before the payment
+releases a reservation. A reservation that could not be released is
 logged (`reward budget could not release an unpaid reward`) and over-counts
 the period: it never over-pays. Periods older than about 13 months are pruned.
 The cap comes from the portal's reward policy or the `REWARDS_BUDGET_*`
