@@ -393,8 +393,10 @@ The portal backend reads none of them, except `LNBITS_NODE_URL` when
 
 | `ZAPLIE_TREASURY_NWC`
 | NWC connection string of the Treasury wallet (owned by `zaplie.service`)
-  that automation rewards are paid from; budget = one reward period. The bot
-  holds no Treasury credential: it asks the portal to pay
+  that automation rewards are paid from; budget = one reward period. From the
+  bot of https://github.com/knowall-ai/zaplie-bot/pull/560 on, the bot holds no
+  Treasury credential: it asks the portal to pay. Until then it still reads
+  `REWARDS_TREASURY_ADMINKEY` (see below)
 | Portal backend
 
 | `ZAPLIE_NWC_RELAYS`
