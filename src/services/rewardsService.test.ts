@@ -141,6 +141,22 @@ describe('parseRewardRequest', () => {
       expect((error as RewardError).statusCode).toBe(400);
     }
   });
+
+  test('a reason over 500 characters (the portal memo limit) is refused; 500 is accepted', () => {
+    const long = { ...validReward, reason: 'x'.repeat(501) };
+    expect(() => parseRewardRequest(long)).toThrow(RewardError);
+    try {
+      parseRewardRequest(long);
+    } catch (error) {
+      expect((error as RewardError).statusCode).toBe(400);
+      expect((error as RewardError).message).toBe(
+        'reason must be at most 500 characters',
+      );
+    }
+    expect(
+      parseRewardRequest({ ...validReward, reason: 'x'.repeat(500) }).reason,
+    ).toHaveLength(500);
+  });
 });
 
 describe('resolveAmountSats', () => {

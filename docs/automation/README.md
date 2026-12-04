@@ -206,7 +206,7 @@ curl -s -X POST https://<bot-domain>/api/v1/rewards \
 | `recipientId` | GitHub's stable numeric user id; the identity graph is keyed on it. |
 | `eventType` | `githubPrMerged`, `githubIssueClosed` or `githubReviewSubmitted`. |
 | `repo` | `owner/repo`, exactly as connected under Automations. |
-| `reason` | Invoice memo. |
+| `reason` | Invoice memo, at most 500 characters. |
 | `source` | `github`. |
 | `labels` | Optional: up to 50 printable ASCII strings of 1 to 50 characters. |
 
@@ -381,20 +381,27 @@ Two checks protect against deleting schedules by mistake. A warning
 it is treated as a leaver; their schedules (duplicates included) are left as
 they are and the rest of the plan applies. To clear it, onboard everyone,
 press *Mark the people list complete* in Settings, People, then preview
-again. A person an admin removed is a proven leaver, so their schedule is
-deleted even while the list is incomplete, with the exceptions that apply to
-any leaver: a schedule edited by hand since Zaplie last wrote it stays, as a
-`drift` line (`leaver-edited`), until you apply with `--overwrite-drift`,
-which for a leaver deletes it; a schedule with a payment in flight is a
-`defer` line (`payment-in-flight`) and is deleted by a later sync once that
-payment has finished; a schedule on a Fund wallet Zaplie does not manage is a
-`skip`. After removing someone, look in the preview for a `drift`, `defer` or
-`skip` line with their id before you apply: while one is there, that schedule
-still pays.
+again. A person an admin removed is a proven leaver, so their main schedule
+(the oldest `zaplie:<oid>` row) is deleted even while the list is incomplete,
+with the exceptions that apply to any leaver's main schedule: a schedule
+edited by hand since Zaplie last wrote it stays, as a `drift` line
+(`leaver-edited`), until you apply with `--overwrite-drift`, which for a
+leaver deletes it; a schedule with a payment in flight is a `defer` line
+(`payment-in-flight`) and is deleted by a later sync once that payment has
+finished; a schedule on a Fund wallet Zaplie does not manage is a `skip`. Any
+further row for the same person is a duplicate and is deleted at apply as a
+`delete` line with reason `duplicate`, whether or not it was edited by hand;
+`--overwrite-drift` plays no part. Only a payment in flight (`defer`) or a
+Fund wallet Zaplie does not manage (`skip`) holds a duplicate back. After
+removing someone, look in the preview for lines with their id before you
+apply: a `delete` line for a duplicate is expected; a `drift`, `defer` or
+`skip` line means that schedule still pays.
 
 `BLOCKED: ... leaver schedules would be deleted` (`mass-delete`): more than
-max(5, 10%) of the schedules would go as leavers. Check that those people
-really left LNbits; only then apply with `--allow-mass-delete`.
+max(5, 10% of the people who have a Zaplie schedule) would lose their
+schedule as leavers. People are counted, not schedules: with 100 schedules
+for 50 people the limit is 5. Check that those people really left LNbits;
+only then apply with `--allow-mass-delete`.
 
 `drift` lines are schedules someone changed by hand in the extension; they are
 reported, not overwritten. `--overwrite-drift` puts them back to the policy.

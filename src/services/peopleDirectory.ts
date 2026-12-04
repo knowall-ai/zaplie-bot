@@ -21,7 +21,10 @@ import { isRecord } from '../utils/typeGuards';
 
 const DIRECTORY_TIMEOUT_MS = 10000;
 // A payment waits for the wallet (NWC over a relay) and the recipient's
-// Lightning address; longer than a read, shorter than Teams' patience.
+// Lightning address, so it gets longer than a read. It is longer than the 15
+// seconds Teams gives a card submit: when a payment is that slow Teams shows
+// its own error while the turn carries on, records the payment and sends its
+// reply (issue 573).
 const PAYMENT_TIMEOUT_MS = 25000;
 // After an uncertain answer the same request (same key) is posted again this
 // many times: the portal replays its stored outcome or joins the payment still

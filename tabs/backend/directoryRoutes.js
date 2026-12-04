@@ -182,7 +182,13 @@ const createDirectoryRouter = ({
   router.post(
     '/admin/people/complete',
     adminAuth,
-    route(async (_req, res) => {
+    route(async (req, res) => {
+      // No body, or {}: anything else (say { complete: false }) is refused
+      // rather than read as "mark it complete".
+      if (req.body !== undefined && !hasOnlyKeys(req.body, new Set())) {
+        res.status(400).json({ error: 'this request takes no body' });
+        return;
+      }
       res.json(directory().markComplete());
     }),
   );
@@ -240,6 +246,7 @@ const createDirectoryRouter = ({
         Number.isSafeInteger(body.budgetSats) &&
         body.budgetSats > 0 &&
         body.budgetSats <= MAX_BUDGET_SATS &&
+        typeof body.period === 'string' &&
         Object.prototype.hasOwnProperty.call(PERIOD_SECONDS, body.period);
       if (!valid) {
         res.status(400).json({

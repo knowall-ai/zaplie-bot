@@ -13,12 +13,12 @@ const OID = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const OTHER = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const ENV = { LNBITS_URL: 'https://bank.example' };
 
-const tempStore = (t, { now } = {}) => {
+const tempStore = (t, { now, cipher } = {}) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-directory-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return createPeopleStore({
     filePath: path.join(dir, 'people.json'),
-    cipher: createKeyCipher({ keyProvider: () => Buffer.alloc(32, 7) }),
+    cipher: cipher ?? createKeyCipher({ keyProvider: () => Buffer.alloc(32, 7) }),
     ...(now ? { now } : {}),
   });
 };
@@ -36,9 +36,9 @@ const resolveOk = async (address) => {
   return { address: parseLightningAddress(address, ENV).address };
 };
 
-const harness = (t, { env = ENV, now } = {}) => {
+const harness = (t, { env = ENV, now, cipher } = {}) => {
   const fake = createFakeNwc({ env });
-  const store = tempStore(t, { now });
+  const store = tempStore(t, { now, cipher });
   const directory = createWalletDirectory({
     store,
     env,
@@ -293,7 +293,7 @@ test('nothing is created in LNbits when the store cannot seal', async (t) => {
   const noKey = (error) =>
     error.status === 503 &&
     error.expose &&
-    error.message === 'ZAPLIE_STORE_KEY is not set on the server; nothing was created.';
+    error.message === 'ZAPLIE_STORE_KEY is not set, or is not 64 hexadecimal characters, on the server; nothing was created.';
   await assert.rejects(
     directory.provisionPeople({ provisioner, people: [{ oid: OID }], budgetSats: 1000, refreshSeconds: 604800 }),
     noKey,
@@ -326,14 +326,47 @@ test('provisioning never overwrites an Allowance wallet linked while LNbits was 
     id: 'fake',
     provisionAllowance: async (person) => {
       // An admin links wallet B by hand while the provisioner is busy.
-      await directory.linkAllowanceWallet({ oid: person.oid, nwcUrl: nwcUrlFor(2), lightningAddress: 'zaplie-b@bank.example' });
+      await directory.linkAllowanceWallet({
+        oid: person.oid,
+        displayName: 'Ada New',
+        nwcUrl: nwcUrlFor(2),
+        lightningAddress: 'zaplie-b@bank.example',
+      });
       return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
     },
   };
-  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada Old' }], budgetSats: 1000, refreshSeconds: 604800 });
   assert.equal(result.status, 'failed');
-  assert.equal(result.message, 'an Allowance wallet was linked meanwhile; the new LNbits wallet is unused, delete it in LNbits');
+  assert.equal(
+    result.message,
+    'an Allowance wallet was linked meanwhile and stays; delete the new LNbits wallet only after checking that the linked address is not its own',
+  );
   assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-b@bank.example');
+  // The refused link did not write the batch's older name over the newer one.
+  assert.equal(store.get(OID).displayName, 'Ada New');
+});
+
+test('a link whose wallet write fails leaves the removal in force', async (t) => {
+  const real = createKeyCipher({ keyProvider: () => Buffer.alloc(32, 7) });
+  // The seal probe passes; sealing the NWC string itself fails.
+  const cipher = {
+    ...real,
+    encrypt: (plaintext) => {
+      if (plaintext === 'zaplie-store-probe') return real.encrypt(plaintext);
+      throw new Error('cannot seal');
+    },
+  };
+  const { directory, fake, store } = harness(t, { cipher });
+  fake.add(nwcUrlFor(1));
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.remove(OID, { by: 'admin' });
+
+  await assert.rejects(
+    directory.linkAllowanceWallet({ oid: OID, displayName: 'Ada', nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' }),
+    /cannot seal/,
+  );
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.get(OID), null);
 });
 
 test('provisioning never undoes a removal made while LNbits was working', async (t) => {

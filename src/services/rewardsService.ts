@@ -17,6 +17,8 @@ import {
 } from './pendingRewardsService';
 import { positiveIntFromEnv } from './envNumbers';
 
+const MAX_REASON_LENGTH = 500; // the portal's memo limit (tabs/backend/walletGateway.js)
+
 const GITHUB_REWARD_EVENT_TYPES = [
   'githubPrMerged',
   'githubIssueClosed',
@@ -151,6 +153,9 @@ export function parseRewardRequest(body: unknown): RewardRequest {
   }
   if (typeof reason !== 'string' || reason.trim().length === 0) {
     throw new RewardError('reason must be a non-empty string', 400);
+  }
+  if (reason.trim().length > MAX_REASON_LENGTH) {
+    throw new RewardError('reason must be at most 500 characters', 400);
   }
   if (source !== 'github') {
     throw new RewardError('source must be github', 400);

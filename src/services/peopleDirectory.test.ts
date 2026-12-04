@@ -77,12 +77,15 @@ const lastCall = () => {
 describe('least privilege', () => {
   // An LNbits route, header, connection string or wallet credential setting.
   const CREDENTIAL_PATTERN =
-    /\/api\/v1\/(auth|wallets?|payments)\b|\/users\/api\/v1|X-Api-Key|nostr\+walletconnect|LNBITS_(USERNAME|PASSWORD|ADMINKEY|API_TOKEN)\b|TREASURY_(ADMINKEY|NWC)|ALLOWANCE_FUND_ADMINKEY|ZAPLIE_STORE_KEY/;
+    /\/api\/v1\/(auth|wallets?|payments)\b|\/users\/api\/v1|X-Api-Key|nostr\+walletconnect|LNBITS_(USERNAME|PASSWORD|ADMINKEY|API_TOKEN)\b|TREASURY_(ADMINKEY|NWC)|ALLOWANCE_FUND_ADMINKEY|ZAPLIE_(STORE_KEY|REWARDS_STORE_INKEY)/;
 
   test('the credential pattern matches a credential setting and not the portal URL', () => {
     expect(CREDENTIAL_PATTERN.test('process.env.ALLOWANCE_FUND_ADMINKEY')).toBe(
       true,
     );
+    expect(
+      CREDENTIAL_PATTERN.test('process.env.ZAPLIE_REWARDS_STORE_INKEY'),
+    ).toBe(true);
     expect(CREDENTIAL_PATTERN.test('process.env.WEBSITE_API_URL')).toBe(false);
   });
 

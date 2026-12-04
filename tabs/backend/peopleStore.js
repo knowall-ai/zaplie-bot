@@ -192,6 +192,43 @@ const createPeopleStore = ({
   };
 
   /**
+   * An admin's (or the provisioner's) link in one write: the profile, the
+   * sealed Allowance wallet and the end of a removal commit together or not
+   * at all. `onlyIfUnset` as in setAllowanceWallet, checked before anything
+   * changes.
+   */
+  const linkAllowance = (oidInput, { displayName, walletId, nwc, lightningAddress, source }, options = {}) => {
+    const unknown = Object.keys(options).filter((key) => key !== 'onlyIfUnset');
+    if (unknown.length > 0 || (options.onlyIfUnset !== undefined && typeof options.onlyIfUnset !== 'boolean')) {
+      throw new PeopleStoreError('unknown wallet-link option', 400);
+    }
+    const oid = normalizeOid(oidInput);
+    if (!oid) throw new PeopleStoreError('invalid Entra object id', 400);
+    const store = readRaw();
+    const current = store.people[oid] ? open(store.people[oid]) : null;
+    if (options.onlyIfUnset === true && current?.allowance) {
+      throw new PeopleStoreError('an Allowance wallet is already linked', 409);
+    }
+    const stamp = now();
+    // Sealed before anything in `store` changes, so a seal failure changes nothing.
+    const sealed = seal({
+      createdAt: stamp,
+      email: null,
+      receive: null,
+      ...current,
+      displayName: cleanText(displayName, MAX_DISPLAY_NAME) || current?.displayName || null,
+      allowance: { walletId, nwc, lightningAddress, source, linkedAt: stamp },
+      oid,
+      updatedAt: stamp,
+    });
+    store.people[oid] = sealed;
+    if (store.removed?.[oid]) delete store.removed[oid];
+    store.version = STORE_VERSION;
+    writeJsonSecure(filePath, store);
+    return open(sealed);
+  };
+
+  /**
    * Removes a person: their record (and so their sealed NWC string) goes, and
    * a tombstone `{ id, at, by }` stays so they are refused until an admin adds
    * them again. The id is new for every removal, so two removals in the same
@@ -274,6 +311,7 @@ const createPeopleStore = ({
     restore,
     upsertProfile,
     setAllowanceWallet,
+    linkAllowance,
     setReceiveTarget,
     findByAllowanceWalletId,
     findByAllowanceAddress,

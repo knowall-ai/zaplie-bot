@@ -105,6 +105,24 @@ const within = async (barrier: Promise<unknown>, what: string) => {
   }
 };
 
+// Waits for a started turn to finish, but never longer than 5 s, so a test
+// that fails while it holds the turn's I/O does not leave that turn running
+// into the next test. A rejection is the caller's to see (it awaits the turn
+// again afterwards).
+const joinTurn = async (turn: Promise<unknown>) => {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      turn.catch(() => undefined),
+      new Promise(resolve => {
+        timer = setTimeout(resolve, 5000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 type MockContext = {
   context: TurnContext;
   sendActivity: jest.Mock;
@@ -542,6 +560,7 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
       expect(replies(two)).not.toContain('Something went wrong');
     } finally {
       release('hash-race');
+      await joinTurn(first);
     }
     await first;
     await bot.settleBackgroundWork();
@@ -611,6 +630,7 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
       await ledger.markPaid(key, 'hash-other');
     } finally {
       lookups.release();
+      await joinTurn(turn);
     }
     await turn;
 
@@ -649,6 +669,7 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
       });
     } finally {
       lookups.release();
+      await joinTurn(turn);
     }
     await turn;
 
@@ -674,6 +695,7 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
       jest.spyOn(Date, 'now').mockReturnValue(at + REASK_WINDOW_MS + 1);
     } finally {
       lookups.release();
+      await joinTurn(turn);
     }
     await turn;
 
@@ -806,6 +828,29 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     ]);
   });
 
+  test('a success message Teams refuses still leaves the recipients notified', async () => {
+    const bot = new TeamsBot();
+    const mock = submit('card-r7-success-line');
+    mock.sendActivity.mockImplementation(async (...args: unknown[]) => {
+      const [line] = args;
+      if (typeof line === 'string' && line.includes('Awesome! You sent')) {
+        throw new Error('Teams refused the message');
+      }
+      return undefined;
+    });
+    await bot.run(mock.context);
+    await bot.settleBackgroundWork();
+
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(notified().map(({ recipient }) => recipient.displayName)).toEqual([
+      'Bob',
+    ]);
+    await expect(ledgerEntry('card-r7-success-line')).resolves.toMatchObject({
+      state: 'paid',
+    });
+    expect(replies(mock)).not.toContain('Something went wrong');
+  });
+
   test('the card stays when a selected recipient was released by another turn', async () => {
     const bot = new TeamsBot();
     const ledger = testLedger();
@@ -835,6 +880,7 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
       await ledger.releaseIfProcessing(bobKey);
     } finally {
       release('hash-carol');
+      await joinTurn(turn);
     }
     await turn;
 
