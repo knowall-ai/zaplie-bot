@@ -38,6 +38,13 @@ export const en = {
     'Could not verify your sender identity, so no zaps were sent.',
   noRecipients: 'No valid recipients were selected, so no zaps were sent.',
   zapNeedsMessage: 'Your zap needs a message, so no zaps were sent.',
+  zapMessageTooLong:
+    'Your message is longer than {{max}} characters, so no zaps were sent. Shorten it and try again.',
+  recipientNoReceiveTarget:
+    '{{name}} (has not set up where they receive zaps yet)',
+  recipientSelfZap: '{{name}} (you cannot zap yourself)',
+  notSentResubmit: 'Not sent, submit the card again: {{recipients}}.',
+  personRemoved: 'You are no longer set up in Zaplie. Ask a Zaplie admin.',
   selfZap: 'You cannot zap yourself, so no zaps were sent.',
   tooManyRecipients:
     'You can zap up to {{max}} people from one card, and {{count}} were selected. No zaps were sent — pick {{max}} or fewer and try again.',
@@ -45,6 +52,15 @@ export const en = {
     'One or more payments from this zap still need checking, so nothing was retried.',
   submitAlreadyHandled:
     'That zap card was already submitted, so nothing was sent again.',
+  reaskStillUnknown:
+    'I asked again and still could not confirm: {{recipients}}. Nothing was sent a second time. Try the card again later, or ask a Zaplie admin.',
+  zapCardExpired:
+    'This zap card has expired (it is more than 24 hours old), so no new zaps were sent from it. Start a new zap, unless an earlier payment from this card still needs checking: for that one, ask a Zaplie admin.',
+  zapCardExpiredNewOnly:
+    'This zap card is more than 24 hours old, so no new zaps were sent from it. Do not zap again for a payment that still needs checking: ask a Zaplie admin. For anyone else, start a new zap.',
+  restOfCard: 'For the rest of this card: {{message}}',
+  noOneCanReceiveYet:
+    'Nobody else can receive zaps yet. Each person first sets where they receive zaps, on the Wallet page of the Zaplie tab.',
   noZapsConfirmed: 'No zaps were confirmed.',
   noZapsSent: 'No zaps were sent.',
   couldNotComplete: 'Could not complete: {{recipients}}.',
@@ -64,6 +80,12 @@ export const en = {
   balanceLine:
     'Your {{walletName}} wallet has a balance of {{balance}} {{rewardName}}.',
   balanceError: 'Sorry, something went wrong while showing your balance.',
+  balancePrivateNotLinked:
+    'Zaps you receive go to your own Private wallet, which Zaplie does not read: check its balance in your wallet app.',
+  balanceBudgetLine:
+    'You can still send {{balance}} {{rewardName}} this period.',
+  allowanceNotReady:
+    'Your Allowance wallet has not been set up yet. Ask a Zaplie admin to set it up, then try again.',
   workSignalsConnected:
     'Work signals connected — ask me about recent meetings or collaborators!',
   signInFailed:
@@ -140,6 +162,14 @@ export const es: Record<MessageKey, string> = {
     'No se seleccionó ningún destinatario válido, así que no se envió ningún zap.',
   zapNeedsMessage:
     'Tu zap necesita un mensaje, así que no se envió ningún zap.',
+  zapMessageTooLong:
+    'Tu mensaje tiene más de {{max}} caracteres, así que no se envió ningún zap. Acórtalo e inténtalo de nuevo.',
+  recipientNoReceiveTarget:
+    '{{name}} (todavía no ha configurado dónde recibe zaps)',
+  recipientSelfZap: '{{name}} (no puedes enviarte un zap a ti mismo)',
+  notSentResubmit: 'No se envió; vuelve a enviar la tarjeta: {{recipients}}.',
+  personRemoved:
+    'Ya no estás dado de alta en Zaplie. Pídele ayuda a un administrador de Zaplie.',
   selfZap:
     'No puedes enviarte un zap a ti mismo, así que no se envió ningún zap.',
   tooManyRecipients:
@@ -148,6 +178,15 @@ export const es: Record<MessageKey, string> = {
     'Uno o más pagos de este zap todavía están por confirmar, así que no se reintentó nada.',
   submitAlreadyHandled:
     'Esa tarjeta de zap ya se había enviado, así que no se envió nada de nuevo.',
+  reaskStillUnknown:
+    'Volví a preguntar y todavía no pude confirmar: {{recipients}}. No se envió nada por segunda vez. Vuelve a enviar la tarjeta más tarde o consulta a un administrador de Zaplie.',
+  zapCardExpired:
+    'Esta tarjeta de zap ha caducado (tiene más de 24 horas), así que no se enviaron zaps nuevos desde ella. Empieza un zap nuevo, salvo que un pago anterior de esta tarjeta todavía esté por comprobar: para ese, consulta a un administrador de Zaplie.',
+  zapCardExpiredNewOnly:
+    'Esta tarjeta de zap tiene más de 24 horas, así que no se enviaron zaps nuevos desde ella. No vuelvas a enviar un zap que todavía está por comprobar: consulta a un administrador de Zaplie. Para cualquier otra persona, empieza un zap nuevo.',
+  restOfCard: 'Para el resto de esta tarjeta: {{message}}',
+  noOneCanReceiveYet:
+    'Todavía nadie más puede recibir zaps. Cada persona indica primero dónde recibe sus zaps, en la página Wallet de la pestaña de Zaplie.',
   noZapsConfirmed: 'No se confirmó ningún zap.',
   noZapsSent: 'No se envió ningún zap.',
   couldNotComplete: 'No se pudo completar: {{recipients}}.',
@@ -168,6 +207,12 @@ export const es: Record<MessageKey, string> = {
   balanceLine:
     'Tu cartera {{walletName}} tiene un saldo de {{balance}} {{rewardName}}.',
   balanceError: 'Lo siento, algo salió mal al mostrar tu saldo.',
+  balancePrivateNotLinked:
+    'Los zaps que recibes van a tu propia cartera Private, que Zaplie no lee: consulta su saldo en tu aplicación de cartera.',
+  balanceBudgetLine:
+    'Todavía puedes enviar {{balance}} {{rewardName}} en este periodo.',
+  allowanceNotReady:
+    'Tu cartera Allowance todavía no está configurada. Pide a un administrador de Zaplie que la configure y vuelve a intentarlo.',
   workSignalsConnected:
     'Señales de trabajo conectadas. Pregúntame por reuniones o colaboradores recientes.',
   signInFailed:

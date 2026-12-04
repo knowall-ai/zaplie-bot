@@ -26,13 +26,15 @@ pays from the "Automation" treasury wallet → recipient's Private wallet
 
 ## 1. Configure the bot
 
-Set these on the bot App Service, alongside the existing LNbits settings. Names
-only here; values live in App Service settings and nowhere else.
+Set these on the bot App Service, except `ZAPLIE_TREASURY_NWC`, which is set
+on the portal backend: the bot has no wallet setting. Names only here: the
+values live in App Service settings, and the webhook secret also in each
+repository's webhook on GitHub, never in this repository.
 
 | Variable | Purpose |
 | --- | --- |
 | `GITHUB_WEBHOOK_SECRET` | Shared secret GitHub signs each delivery with. Generate with `openssl rand -hex 32` and paste the same value into every repository webhook. Unset: the webhook answers 503 and pays nothing. |
-| `REWARDS_TREASURY_ADMINKEY` | Admin key of the treasury wallet that pays rewards (see below). |
+| `ZAPLIE_TREASURY_NWC` (portal backend) | NWC connection of the treasury wallet that pays rewards (see below). The bot asks the portal to pay and holds no treasury credential. |
 | `WEBSITE_API_URL` | Base URL of the portal backend API, including `/api` (for example `https://<portal-domain>/api`). The bot reads amounts, policy and identities from it. |
 | `TAB_BACKEND_TOKEN` | Shared secret the bot sends to the portal backend. Must be a real value, the same on both apps, or every reward fails before payment. |
 | `REWARDS_MAX_AMOUNT_SATS` | Ceiling for one reward (base plus bonus). Defaults to 10000. Set it on the bot and the portal backend. A malformed value fails closed. |
@@ -53,12 +55,6 @@ Rewards are paid from a dedicated treasury, never from a teammate's Allowance:
    Set `ZAPLIE_TREASURY_NWC` on the portal backend to its connection string.
    Rewards go only to directory members, at their registered Lightning
    address.
-4. Until the bot from https://github.com/knowall-ai/zaplie-bot/pull/560 is
-   deployed, the bot still reads `REWARDS_TREASURY_ADMINKEY` (that wallet's
-   **Admin key**) and fails every reward without it. It cannot pay a linked
-   person against this portal, whose `/api/identities/resolve` no longer
-   returns an LNbits user: deploy that bot together with this portal
-   (`docs/LNBITS_MIGRATION.adoc`, "Before you start").
 
 Payments carry the memo `GitHub: PR #<n> merged - <title>` and show as sent by
 "Automation" in the recipient's transaction log.
@@ -212,7 +208,7 @@ curl -s -X POST https://<bot-domain>/api/v1/rewards \
 | `recipientId` | GitHub's stable numeric user id; the identity graph is keyed on it. |
 | `eventType` | `githubPrMerged`, `githubIssueClosed` or `githubReviewSubmitted`. |
 | `repo` | `owner/repo`, exactly as connected under Automations. |
-| `reason` | Invoice memo. |
+| `reason` | Invoice memo, at most 500 characters. |
 | `source` | `github`. |
 | `labels` | Optional: up to 50 printable ASCII strings of 1 to 50 characters. |
 

@@ -1,22 +1,20 @@
 import { SSOCommand } from './SSOCommandMap';
 import { TurnContext, CardFactory, MessageFactory } from 'botbuilder';
 import {
-  getUsers,
-  payInvoice,
-  createInvoice,
-  getWalletBalance,
-} from '../services/lnbitsService';
-import { UserService } from '../services/userService';
+  getBalances,
+  listPeople,
+  payZap,
+  PaymentNotAttemptedError,
+  PaymentNotSentError,
+  PaymentOutcomeUncertainError,
+} from '../services/peopleDirectory';
 import { genericErrorMessage } from '../messages';
 import { LocaleTag, formatNumber, t } from '../i18n';
 import { MAX_ZAP_SATS, resolveZapMaxRecipients } from './zapBudget';
-import {
-  ZapPaymentExtra,
-  toPaymentExtraWallet,
-} from '../services/paymentExtra';
-
-const adminKey = process.env.LNBITS_ADMINKEY as string;
 const lnbitsLabel = process.env.LNBITS_POINTS_LABEL as string;
+
+// The portal refuses a memo longer than this (tabs/backend/walletGateway.js).
+export const MAX_ZAP_MEMO_LENGTH = 500;
 
 export class SendZapCommand extends SSOCommand {
   async execute(context: TurnContext): Promise<void> {
@@ -31,12 +29,24 @@ export class SendZapCommand extends SSOCommand {
       // fail a turn, and the error path below runs for any failure. The raw
       // tag is kept so the card's numbers follow the client's region.
       const locale = context.activity?.locale;
+      // No Allowance wallet yet (no API token, and no operator has linked
+      // one): say so instead of failing on the balance read.
+      if (!currentUser?.allowanceWallet) {
+        await context.sendActivity(t(locale, 'allowanceNotReady'));
+        return;
+      }
       const card = await createZapCard(
         currentUser,
         globalRewardName,
         locale,
         resolveZapMaxRecipients(),
       );
+      // Nobody else can receive yet (on cutover day nobody has set a receive
+      // address): a card with an empty required picker cannot be submitted.
+      if (card === null) {
+        await context.sendActivity(t(locale, 'noOneCanReceiveYet'));
+        return;
+      }
       console.log('createZapCard:', card); // Log the card content
 
       // Create the message with the adaptive card
@@ -68,8 +78,19 @@ export interface ZapReceipt {
   uncertainRecipients?: string[];
   message: string;
   amount: number;
+  // NaN when the balance could not be read: the row is left out.
   remainingBalance: number;
   rewardName: string;
+  // Each confirmed payment with its own amount and message. A re-asked zap
+  // keeps what it first asked for, so one receipt can mix amounts. Absent, or
+  // all alike, the card is the same as with `amount` and `message` alone.
+  payments?: ZapReceiptPayment[];
+}
+
+export interface ZapReceiptPayment {
+  name: string;
+  amount: number;
+  message: string;
 }
 
 // One key/value row of the receipt: bold label on the left, value on the
@@ -117,15 +138,43 @@ export function buildZapReceiptCard(
     amount,
     remainingBalance,
     rewardName,
+    payments = [],
   } = receipt;
 
   const receiverLabel =
     recipients.length > 1
       ? t(locale, 'receiptReceivers')
       : t(locale, 'receiptReceiver');
-  const totalAmountSent = recipients.length * amount;
+  // Payments that differ in amount or message are listed one line each, and
+  // the total is their sum; otherwise the shared amount and message rows.
+  const mixed = payments.some(
+    payment => payment.amount !== amount || payment.message !== message,
+  );
+  const totalAmountSent = mixed
+    ? payments.reduce((sum, payment) => sum + payment.amount, 0)
+    : recipients.length * amount;
   const bulletList = (names: string[]): string =>
     names.map(name => `- ${name}`).join('\n');
+  const amountRows = mixed
+    ? [
+        {
+          type: 'TextBlock',
+          text: payments
+            .map(
+              payment =>
+                `- ${payment.name}: ${formatNumber(payment.amount, locale)} - ${payment.message}`,
+            )
+            .join('\n'),
+          wrap: true,
+        },
+      ]
+    : [
+        receiptRow(t(locale, 'receiptMessage'), message),
+        receiptRow(
+          t(locale, 'receiptAmount', { rewardName }),
+          formatNumber(amount, locale),
+        ),
+      ];
 
   return {
     type: 'AdaptiveCard',
@@ -165,12 +214,8 @@ export function buildZapReceiptCard(
             },
           ]
         : []),
-      receiptRow(t(locale, 'receiptMessage'), message),
-      receiptRow(
-        t(locale, 'receiptAmount', { rewardName }),
-        formatNumber(amount, locale),
-      ),
-      ...(recipients.length > 1
+      ...amountRows,
+      ...(recipients.length > 1 || mixed
         ? [
             receiptRow(
               t(locale, 'receiptTotal', { rewardName }),
@@ -178,18 +223,23 @@ export function buildZapReceiptCard(
             ),
           ]
         : []),
-      receiptRow(
-        t(locale, 'receiptRemaining', { rewardName }),
-        formatNumber(remainingBalance, locale),
-      ),
+      // An unreadable balance is left out rather than shown as NaN.
+      ...(Number.isFinite(remainingBalance)
+        ? [
+            receiptRow(
+              t(locale, 'receiptRemaining', { rewardName }),
+              formatNumber(remainingBalance, locale),
+            ),
+          ]
+        : []),
     ],
     $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
     version: '1.5',
   };
 }
 
-// Thrown only once payInvoice has been called: at that point the payment may
-// have settled even though we failed to confirm it, so a retry is unsafe.
+// The payment may have left: the portal could not confirm it, or its answer
+// never arrived. A retry is unsafe; the ledger keeps it for reconciliation.
 export class PaymentOutcomeUnknownError extends Error {
   constructor(
     message: string,
@@ -200,6 +250,15 @@ export class PaymentOutcomeUnknownError extends Error {
   }
 }
 
+/**
+ * The sender's live Allowance balance in sats, or NaN when it cannot be read
+ * (callers already treat a non-finite balance as unreadable).
+ */
+export async function allowanceBalanceSats(user: User): Promise<number> {
+  const { allowanceSats } = await getBalances(user.id);
+  return allowanceSats === null ? Number.NaN : allowanceSats;
+}
+
 export async function SendZap(
   sender: User,
   receiver: User,
@@ -208,62 +267,56 @@ export async function SendZap(
   context: TurnContext,
   updateCard: boolean = true,
   globalRewardName: string,
+  // Required: one key per card and recipient, so every retry and every
+  // re-ask of the same zap reaches the portal under the same key.
+  idempotencyKey: string,
 ): Promise<SendZapResult> {
   try {
     console.log('Sending zap ...');
 
-    // Metadata LNbits stores on the invoice and the payment so the portal
-    // can show who zapped whom. Wallet objects carry keys, so only the
-    // projection goes in, and a missing wallet fails before any LNbits call.
-    const extra: ZapPaymentExtra = {
-      tag: 'zap',
-      from: toPaymentExtraWallet(
-        sender.allowanceWallet,
-        'sender Allowance',
-        sender.displayName,
-      ),
-      to: toPaymentExtraWallet(
-        receiver.privateWallet,
-        'receiver Private',
-        receiver.displayName,
-      ),
-    };
-
-    // Create an invoice for the amount in the recipient's wallet
-    const paymentRequest = await createInvoice(
-      receiver.privateWallet.inkey,
-      receiver.privateWallet.id,
-      zapAmount,
-      zapMessage,
-      extra,
-    );
-
-    if (!paymentRequest) {
-      throw new Error('Failed to create an invoice.');
+    if (!sender.allowanceWallet) {
+      throw new Error('Cannot send a zap: sender Allowance wallet is missing');
+    }
+    // Refused before the portal is asked, as a plain error: nothing left this
+    // process, so the caller frees the slot (never an uncertain outcome).
+    if (
+      !Number.isSafeInteger(zapAmount) ||
+      zapAmount < 1 ||
+      zapAmount > MAX_ZAP_SATS
+    ) {
+      throw new Error(
+        `Cannot send a zap: the amount must be a whole number from 1 to ${MAX_ZAP_SATS}`,
+      );
     }
 
-    // Pay the invoice
-
-    let result;
+    // The portal pays from the sender's Allowance wallet to the receiver's
+    // registered address, both resolved from the directory by Entra id: the
+    // bot never supplies an invoice or an address. One key per zap, so a
+    // retry of the same card never pays twice.
+    let paymentHash: string;
     try {
-      result = await payInvoice(
-        sender.allowanceWallet.adminkey,
-        paymentRequest,
-        extra,
-      );
+      paymentHash = await payZap({
+        senderOid: sender.id,
+        recipientOid: receiver.id,
+        amountSats: zapAmount,
+        memo: zapMessage,
+        idempotencyKey,
+      });
     } catch (error) {
+      if (
+        error instanceof PaymentNotSentError ||
+        error instanceof PaymentNotAttemptedError
+      ) {
+        throw error;
+      }
+      if (error instanceof PaymentOutcomeUncertainError) {
+        throw new PaymentOutcomeUnknownError(error.message, error);
+      }
       throw new PaymentOutcomeUnknownError(
-        'The payment request failed after being sent to LNbits.',
+        'The zap request failed after being sent to the portal.',
         error,
       );
     }
-
-    if (!result?.payment_hash) {
-      throw new PaymentOutcomeUnknownError(
-        'The payment returned no payment hash, so it cannot be confirmed.',
-      );
-    }
-    const paymentHash: string = result.payment_hash;
 
     console.log('Payment result: settled');
 
@@ -276,8 +329,15 @@ export async function SendZap(
     const updateReceiptCard = async (): Promise<void> => {
       // Updated adaptive card (read-only)
       //fetch remainingBalance
-      const remainingBalance = await getWalletBalance(
-        sender.allowanceWallet.inkey,
+      // An unreadable balance leaves the row out; the receipt still goes.
+      const remainingBalance = await allowanceBalanceSats(sender).catch(
+        error => {
+          console.error(
+            'The balance could not be read for the receipt.',
+            error,
+          );
+          return Number.NaN;
+        },
       );
       console.log('Remaining Balance:', remainingBalance);
 
@@ -405,9 +465,13 @@ async function createZapCard(
   maxRecipients: number,
 ) {
   console.log('Creating Zap Card ...');
-  const walletChoices = await populateWalletChoices();
+  const walletChoices = await populateWalletChoices(sender);
+  // No card when there is nobody to pick; the caller says why instead.
+  if (walletChoices.length === 0) {
+    return null;
+  }
 
-  const currentBalance = await getWalletBalance(sender.allowanceWallet.inkey);
+  const currentBalance = await allowanceBalanceSats(sender);
   // A balance that cannot be read is the same failure as a rejected read:
   // no card, the generic error, nothing to fill in for nothing.
   if (!Number.isFinite(currentBalance)) {
@@ -439,6 +503,8 @@ async function createZapCard(
       size: 'medium',
       id: 'zapMessage',
       isRequired: true,
+      // The portal refuses a longer memo; the submit handler checks it too.
+      maxLength: MAX_ZAP_MEMO_LENGTH,
       placeholder: t(locale, 'cardMessagePlaceholder'),
       errorMessage: t(locale, 'cardMessageError'),
     },
@@ -476,8 +542,11 @@ async function createZapCard(
       {
         type: 'Action.Submit',
         title: t(locale, 'cardSendButton'),
+        // issuedAt: when the bot built the card. The submit handler refuses
+        // new payments from a card older than 24 hours.
         data: {
           action: 'submitZaps',
+          issuedAt: Date.now(),
         },
       },
     ],
@@ -487,20 +556,15 @@ async function createZapCard(
 }
 
 // Function to populate choices
-async function populateWalletChoices() {
+async function populateWalletChoices(sender: User) {
   console.log('Populating wallet choices ...');
-  const users = await getUsers(adminKey, null);
+  // Only people who can receive: choosing anyone else would fail on submit.
+  const users = (await listPeople()).filter(user => user.canReceive);
 
-  // Get the current user
-  const userService = UserService.getInstance();
-  const currentUser = userService.getCurrentUser();
-
-  let filteresUsers = users;
-  if (currentUser) {
-    filteresUsers = users.filter(
-      user => user?.aadObjectId !== userService.getCurrentUser().aadObjectId,
-    );
-  }
+  // Everyone but the sender of this turn.
+  const filteresUsers = users.filter(
+    user => user?.aadObjectId !== sender.aadObjectId,
+  );
 
   if (filteresUsers) {
     return filteresUsers.map(user => ({

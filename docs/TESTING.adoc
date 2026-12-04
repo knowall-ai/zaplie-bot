@@ -51,14 +51,6 @@ closing the gaps.
   receipt, and that a failing or rejecting notifier never reaches the sender;
   `src/services/fetchUserMiddleware.proactive.test.ts` pins that the
   synthetic proactive event skips the Teams and LNbits lookups.
-- `src/services/userService.test.ts` pins `LNBITS_INITIAL_ALLOWANCE`: unset
-  or blank grants nothing, `15000` (or ` 15000 `) tops up the new Allowance
-  wallet with exactly that, and `1e3`, `25,000`, `+1`, `0x10`, `-5`, `0`,
-  `1.5` or `abc` stop `UserService` from constructing, naming the variable,
-  before any LNbits user or wallet is created. `25000` is accepted and
-  `25001` refused, naming the variable and the range. An existing user
-  missing an Allowance wallet gets the grant once; one who has it is not
-  funded again.
 - `src/commands/zapBudget.test.ts` pins the recipient cap
   (`validateRecipientCount` and `ZAP_MAX_RECIPIENTS` parsing: default three,
   an override, and `0`, `-1`, `1e1`, `3.0` or `abc` refused naming the
@@ -100,8 +92,18 @@ closing the gaps.
   message starts a new Foundry conversation. The `TeamsBot records
   AgentActivity events` block pins that such a failure is recorded as
   `chat.failed` at warning level, with no `chat.answered`.
-- `src/services/lnbitsService.test.ts` mocks `fetch` and exercises the real
-  service logic for wallet, invoice, and payment calls.
+- `src/services/peopleDirectory.test.ts` mocks `fetch` and exercises the
+  bot's only boundary, the portal's people directory: people, `payZap` /
+  `payReward` and their paid / not_paid / unknown outcomes, balances and zap
+  records. It also scans the bot's sources and fails on any LNbits route,
+  API key header, NWC connection or wallet credential.
+- Portal backend wallet tests (`npm run test:backend` in `tabs/`) drive a
+  fake NWC wallet service (`tabs/backend/testSupport/fakeNwc.js`) and a fake
+  LNbits for the provisioner. They cover:
+  * payment outcomes (refused / unknown / looked up);
+  * the payment policy (only directory members; never a client-supplied
+    invoice or address, never the sender);
+  * that a provisioning token is never stored, logged or echoed.
 - `src/i18n/i18n.test.ts` pins language resolution and rendering (Spanish
   for `es-*`, English otherwise, placeholder parity, fallback with a warning,
   a missing parameter left visible with a warning) and `formatNumber`

@@ -56,7 +56,7 @@ describe('positiveIntFromEnv', () => {
 });
 
 describe('boundedPositiveIntFromEnv', () => {
-  const BOUNDED_NAME = 'LNBITS_INITIAL_ALLOWANCE';
+  const BOUNDED_NAME = 'ZAPLIE_TEST_BOUNDED_INT';
   const original = process.env[BOUNDED_NAME];
 
   afterEach(() => {

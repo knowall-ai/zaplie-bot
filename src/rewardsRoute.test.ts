@@ -24,10 +24,11 @@ import { RewardBudgetLedger } from './services/rewardBudget';
 import { RewardBudget } from './services/fetchRewardPolicy';
 import { RewardAmount, RewardError } from './services/rewardsService';
 import {
-  createInvoice,
-  getUserWalletsByUserId,
-  payInvoice,
-} from './services/lnbitsService';
+  payReward as payRewardThroughPortal,
+  PaymentNotAttemptedError,
+  PaymentNotSentError,
+  PaymentOutcomeUncertainError,
+} from './services/peopleDirectory';
 import { resolveRewardRecipientByGithubId } from './services/identityService';
 import {
   createPendingReward,
@@ -36,10 +37,11 @@ import {
 
 // The real payReward runs; only its LNbits and portal calls are stubbed, so
 // "payInvoice was called once" means the treasury paid once.
-jest.mock('./services/lnbitsService', () => ({
-  getUserWalletsByUserId: jest.fn(),
-  createInvoice: jest.fn(),
-  payInvoice: jest.fn(),
+jest.mock('./services/peopleDirectory', () => ({
+  ...jest.requireActual<typeof import('./services/peopleDirectory')>(
+    './services/peopleDirectory',
+  ),
+  payReward: jest.fn(),
 }));
 jest.mock('./services/identityService', () => ({
   resolveRewardRecipientByGithubId: jest.fn(),
@@ -53,9 +55,8 @@ jest.mock('./services/fetchWebhookKeys', () => ({
 }));
 
 type AsyncMock = jest.Mock<(...args: unknown[]) => Promise<unknown>>;
-const mockedPayInvoice = payInvoice as unknown as AsyncMock;
-const mockedCreateInvoice = createInvoice as unknown as AsyncMock;
-const mockedGetWallets = getUserWalletsByUserId as unknown as AsyncMock;
+// The portal's pay-reward call: "called once" means the treasury paid once.
+const mockedPayInvoice = payRewardThroughPortal as unknown as AsyncMock;
 const mockedResolveRecipient =
   resolveRewardRecipientByGithubId as unknown as AsyncMock;
 const mockedCreatePendingReward = createPendingReward as unknown as AsyncMock;
@@ -174,12 +175,8 @@ beforeEach(() => {
     })),
   };
   process.env.REWARDS_TREASURY_ADMINKEY = 'treasury-admin-key';
-  mockedResolveRecipient.mockResolvedValue({ lnbitsUserId: 'user-1' });
-  mockedGetWallets.mockResolvedValue([
-    { id: 'wallet-private', name: 'Private', user: 'user-1', inkey: 'in' },
-  ]);
-  mockedCreateInvoice.mockResolvedValue('lnbc-invoice');
-  mockedPayInvoice.mockResolvedValue({ payment_hash: 'hash-1' });
+  mockedResolveRecipient.mockResolvedValue({ personAad: 'oid-1' });
+  mockedPayInvoice.mockResolvedValue('hash-1');
   mockedCreatePendingReward.mockResolvedValue(undefined);
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
 });
@@ -251,6 +248,24 @@ describe('POST /api/v1/rewards idempotency', () => {
 
     expect(response.status).toBe(400);
     expect(fs.existsSync(storePath)).toBe(false);
+  });
+
+  test('a reason over 500 characters is a 400 and neither ledger is written', async () => {
+    const url = await startServer();
+
+    const response = await post(url, {
+      body: { ...validBody, reason: 'x'.repeat(501) },
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.text).toContain('reason must be at most 500 characters');
+    expect(fs.existsSync(storePath)).toBe(false);
+    expect(
+      fs.existsSync(
+        path.join(path.dirname(storePath), 'bot-reward-budget.json'),
+      ),
+    ).toBe(false);
+    expect(mockedPayInvoice).not.toHaveBeenCalled();
   });
 
   test('the first request pays once and returns 200', async () => {
@@ -349,7 +364,9 @@ describe('POST /api/v1/rewards idempotency', () => {
   });
 
   test('a failure before payInvoice releases the key so a retry can pay', async () => {
-    mockedCreateInvoice.mockResolvedValueOnce(new Error('LNbits down'));
+    mockedPayInvoice.mockRejectedValueOnce(
+      new PaymentNotSentError('LNbits down'),
+    );
     const url = await startServer();
 
     const failed = await post(url);
@@ -361,7 +378,8 @@ describe('POST /api/v1/rewards idempotency', () => {
       expect.objectContaining({ status: 'failed' }),
     );
     expect(retried.status).toBe(200);
-    expect(mockedPayInvoice).toHaveBeenCalledTimes(1);
+    // The refused attempt reached the portal, which paid nothing; the retry paid.
+    expect(mockedPayInvoice).toHaveBeenCalledTimes(2);
   });
 
   test('a payInvoice that throws is uncertain and never paid again', async () => {
@@ -387,7 +405,9 @@ describe('POST /api/v1/rewards idempotency', () => {
   });
 
   test('a payInvoice with no payment hash is uncertain too', async () => {
-    mockedPayInvoice.mockResolvedValueOnce({});
+    mockedPayInvoice.mockRejectedValueOnce(
+      new PaymentOutcomeUncertainError('no payment hash'),
+    );
     const url = await startServer();
 
     const failed = await post(url);
@@ -396,6 +416,30 @@ describe('POST /api/v1/rewards idempotency', () => {
     expect(failed.status).toBe(500);
     expect(redelivered.status).toBe(409);
     expect(mockedPayInvoice).toHaveBeenCalledTimes(1);
+  });
+
+  test('a payment request that could not be built releases the key and the budget', async () => {
+    mockedPayInvoice.mockRejectedValueOnce(
+      new PaymentNotAttemptedError(
+        'The portal connection is not configured, so no payment was requested.',
+      ),
+    );
+    const url = await startServer({
+      now: () => Date.parse('2026-10-29T12:00:00Z'),
+    });
+
+    const failed = await post(url);
+
+    expect(failed.status).not.toBe(409);
+    expect(JSON.parse(failed.text)).not.toMatchObject({ status: 'uncertain' });
+    await expect(ledger.get(rewardKey('delivery-1'))).resolves.toBeUndefined();
+    await expect(budgetLedger.spent('week:2026-W44')).resolves.toBe(0);
+
+    // Once the setting is fixed, the same delivery pays.
+    const redelivered = await post(url);
+    expect(redelivered.status).toBe(200);
+    expect(mockedPayInvoice).toHaveBeenCalledTimes(2);
+    await expect(budgetLedger.spent('week:2026-W44')).resolves.toBe(21);
   });
 
   test('a pending reward returns 202 and replays 202 without queueing twice', async () => {
@@ -658,7 +702,9 @@ describe('POST /api/v1/rewards: budget cap', () => {
   test('a failure known to be before payment releases the reservation', async () => {
     deps.getRewardBudget.mockResolvedValue(budget(1000));
     deps.resolveAmountSats.mockResolvedValue(amount(600));
-    mockedCreateInvoice.mockResolvedValueOnce(new Error('LNbits down'));
+    mockedPayInvoice.mockRejectedValueOnce(
+      new PaymentNotSentError('LNbits down'),
+    );
     const url = await startServer({ now: () => WEEK_44 });
 
     const failed = await post(url);

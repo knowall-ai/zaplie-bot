@@ -8,11 +8,10 @@ Zaplie (formerly Zapp.ie) is a Microsoft Teams application that lets teams send
 each other Bitcoin micro-payments ("Zaps" of Sats) as recognition and reward.
 It combines a conversational Teams bot, a set of React web tabs, and serverless
 HTTP endpoints, all backed by an https://lnbits.com/[LNbits] Lightning wallet
-and account system. Every Teams user is automatically provisioned with two
-LNbits wallets: an *Allowance* wallet (a spending budget; the bot attempts a
-one-off grant of `LNBITS_INITIAL_ALLOWANCE`, if set, when it is created, and
-weekly top-ups come from the LNbits allowance extension, not the bot) and a
-*Private* wallet (where received Zaps accumulate).
+and account system. Every Teams user gets an *Allowance* wallet (a spending
+budget owned by Zaplie's `zaplie.service` account; top-ups come from the
+LNbits allowance extension, not the bot) and receives Zaps in their own
+*Private* wallet, which Zaplie can pay into but never spend from.
 
 == Architecture
 
@@ -26,7 +25,7 @@ flowchart TB
         Express[Express :3978 /api/messages]
         TB[TeamsBot - TeamsActivityHandler]
         MW[FetchUserMiddleware]
-        LNS[lnbitsService]
+        PD[peopleDirectory]
         BZL[(Durable Bot Zap Ledger)]
     end
     subgraph Tabs["Web App (tabs/)"]
@@ -41,12 +40,12 @@ flowchart TB
     LN[(LNbits instance)]
     AAD[Microsoft Entra ID]
 
-    User -->|messages, adaptive cards| Restify --> TB
-    TB --> MW --> LNS
+    User -->|messages, adaptive cards| Express --> TB
+    TB --> MW --> PD
     TB --> BZL
     User -->|static tabs| CRA
     CRA -->|same origin, Entra token| BE
-    LNS -->|REST API| LN
+    PD -->|/api/directory/internal, TAB_BACKEND_TOKEN| BE
     BE -->|NWC NIP-47, Lightning addresses| LN
     F1 --> LN
     F2 --> LN
@@ -74,7 +73,7 @@ flowchart TB
 | Azure Functions v3 programming model (function.json), TypeScript, extension bundle 4.x
 
 | Wallet layer
-| LNbits 1.0+ (core Users API) on the Bitcoin Lightning Network
+| LNbits (tested with 1.7.1). Payments go over Nostr Wallet Connect (NIP-47); Zaplie never logs in and never calls the admin Users API. The portal backend keeps the NWC connections and the Fund wallet's admin key (allowance extension only); the bot holds no wallet credential
 
 | Identity
 | Microsoft Entra ID (AAD) — multi-tenant bot registration, SSO, MSAL in the tabs
@@ -90,9 +89,11 @@ flowchart TB
 `src/index.ts` starts an Express server (default port 3978) and wires a
 `CloudAdapter` with multi-tenant credentials. All turns pass through
 `FetchUserMiddleware`, which resolves the Teams member and calls
-`UserService.ensureUserSetup()` — creating the LNbits user (keyed by the AAD
-object id stored in an LNbits extra field) and ensuring the Allowance and
-Private wallets exist.
+`UserService.ensureUserSetup()`: the portal's people directory adds the
+sender, keyed by Entra object id, on their first turn. Nothing is created in
+LNbits; an admin links or provisions the Allowance wallet, and the person
+registers the Lightning address of their own Private wallet. A person an admin
+removed is answered once and goes no further.
 
 `src/teamsBot.ts` extends `TeamsActivityHandler`. Text commands are registered
 in a static `SSOCommandMap` keyed by lower-case message text:
@@ -107,7 +108,7 @@ in a static `SSOCommandMap` keyed by lower-case message text:
 
 | `show my balance`
 | `src/commands/showMyBalanceCommand.ts`
-| Lists the user's LNbits wallets with balances (msat/1000)
+| Shows the Allowance balance (and the remaining budget when the wallet reports one), read through the portal
 
 | `show leaderboard`
 | `src/commands/showLeaderboardCommand.ts`
@@ -137,15 +138,19 @@ The bot also implements Teams SSO handlers (`handleTeamsSigninVerifyState`,
 sequenceDiagram
     participant S as Sender (Teams)
     participant B as Bot
+    participant P as Portal backend
     participant L as LNbits
     participant T as Teams
     participant R as Recipient (Teams)
 
     S->>B: Submit "Send Zap" card
-    B->>L: createInvoice (receiver Private wallet)
-    L-->>B: bolt11 invoice
-    B->>L: payInvoice (sender Allowance wallet, admin key)
-    L-->>B: payment confirmed
+    B->>P: POST /api/directory/internal/zaps (both people by Entra id, idempotency key)
+    P->>L: Invoice from the recipient's Lightning address (LNURL-pay)
+    L-->>P: bolt11 invoice, checked for the exact amount
+    P->>L: pay_invoice over NWC (sender's Allowance wallet, budget enforced)
+    L-->>P: preimage
+    P->>P: Record the zap (zap-records.json)
+    P-->>B: paid + payment hash (or not_paid / unknown; the bot asks once more with the same key)
     B->>B: Record the payment in the zap ledger
     B->>S: Update card with result + remaining balance
     B->>T: Open the recipient's personal chat (AAD object id)
@@ -153,19 +158,19 @@ sequenceDiagram
     B->>R: One-line notice: sender, amount, message
 ....
 
-=== LNbits Integration
+=== Wallet Integration (LNbits over NWC)
 
-The portal backend runs with least privilege against its wallet backend,
-LNbits today (`docs/LNBITS_MIGRATION.adoc`). It never logs in (no
-`POST /api/v1/auth`: LNbits 1.7's mandatory 2FA refuses a password login) and
-never calls the admin Users API (`/users/api/v1/*`). The LNbits account
-`zaplie.service`, an ordinary user, owns:
+Zaplie runs with least privilege against its wallet backend, LNbits today
+(`docs/LNBITS_MIGRATION.adoc`). It never logs in (no `POST /api/v1/auth`:
+LNbits 1.7's mandatory 2FA refuses a password login) and never calls the
+admin Users API (`/users/api/v1/*`). The LNbits account `zaplie.service`, an
+ordinary user, owns:
 
 - one *Allowance* wallet per person (the budget they zap from);
 - the *Fund* wallet the allowance extension pays schedules from;
 - the *Treasury* wallet automation rewards are paid from.
 
-The portal spends only through Nostr Wallet Connect (NIP-47). Each Allowance
+Zaplie spends only through Nostr Wallet Connect (NIP-47). Each Allowance
 wallet and the Treasury is an NWC connection string with a budget the wallet
 backend enforces (`tabs/backend/nwcWallet.js` over `@getalby/sdk`, pinned).
 The Fund keeps its admin key, for the LNbits allowance extension only
@@ -214,29 +219,11 @@ owns it:
   is LNbits-specific: the allowance extension, the optional rewards store and
   the provisioner.
 
-The bot does not go through the portal yet. Until the bot from
-https://github.com/knowall-ai/zaplie-bot/pull/560 is deployed it keeps its own
-LNbits client, with the service account and the admin key:
-
-- `src/services/lnbitsService.ts` — bot-side (~20 exported helpers). Auth is
-  either an `X-Api-Key` header (admin or wallet invoice key) or a Bearer token
-  obtained from `POST /api/v1/auth` (cached at module level with concurrent
-  request de-duplication). Uses the core API (`/api/v1/wallet`, `/payments`,
-  `/wallets/{id}`) and the core Users API (`/users/api/v1/user`,
-  `/users/api/v1/user/{id}/wallet`). The user list is read page by page
-  (`sortby=id`, `limit`/`offset`, 100 per request, until `total` is reached
-  or a page comes back empty) because LNbits 1.6 returns ten accounts per
-  request by default and orders nothing unless `sortby` is set. Attempts a
-  one-off grant of
-  `LNBITS_INITIAL_ALLOWANCE` to a new user's Allowance wallet (`topUpWallet`,
-  called from `UserService`); the grant is skipped when the setting is
-  unset or blank, any other value that is not a positive whole number up to
-  25,000 (`MAX_INITIAL_ALLOWANCE`) stops the bot at startup
-  (`resolveInitialAllowance`, when `UserService` is constructed), and a failed
-  LNbits request is logged rather than retried. Recurring replenishment is not
-  bot code (see Design Decisions).
-- `functions/services/lnbitsService.ts` — request-scoped variant; the LNbits
-  base URL and credentials arrive with each HTTP request.
+The bot (`src/services/peopleDirectory.ts`) holds no wallet credential. It
+asks the portal to pay zaps (`payZap`, one idempotency key per card and
+recipient) and rewards (`payReward`, one per delivery). It reads balances and
+zap records the same way. `functions/services/lnbitsService.ts` is the legacy
+request-scoped client (issue #438) and is not part of this design.
 
 === Submit Duration
 
@@ -245,11 +232,12 @@ response to `POST /api/messages` has not gone out by then, the sender sees an
 error even though the payments carry on server-side, and a resubmit is
 refused as already submitted. Everything the submit handler awaits counts
 against that budget, and the recipients are paid one after another. Each
-recipient costs four LNbits calls (`getUser`, which also reads the user's
-wallets, then `createInvoice` and `payInvoice`) and two ledger transitions
-(`tryAcquire`, `markPaid`), each of them a lock and an fsync-bound atomic
-write on the `%HOME%` share. Around the loop sit a fixed cost (the middleware's
-member lookup and LNbits user setup, the pending-recipient ledger read and the
+recipient costs a directory read (`getPerson`), one zap request to the
+portal (`payZap`, `/api/directory/internal/zaps`; the portal resolves the
+recipient's Lightning address over HTTPS and pays over an NWC relay) and two
+ledger transitions (`tryAcquire`, `markPaid`), each of them a lock and an
+fsync-bound atomic write on the `%HOME%` share. Around the loop sit a fixed cost (the middleware's
+member lookup and the directory ensure call, the pending-recipient ledger read and the
 live balance read) and the receipt (a balance read, the card update and the
 success line).
 
@@ -265,6 +253,8 @@ so an over-cap submit costs no LNbits call, leaves no ledger record, and gets
 the same refusal when resubmitted. The count is the whole card after
 de-duplication, not only the recipients still pending. Recipient
 notifications are no longer part of the turn (see Recipient Notifications).
+The estimates above predate the move to NWC, so re-measure before raising
+`ZAP_MAX_RECIPIENTS`.
 None of this bounds a single LNbits call that stalls: those calls have no
 request timeout of their own.
 
@@ -275,16 +265,23 @@ recipient slot in `${ZAPLIE_DATA_DIR}/bot-zap-ledger.json`. The slot key is a
 SHA-256 digest over the Teams tenant, conversation, card activity, recipient,
 and `submitZaps` action. Those Teams identifiers are never stored in plaintext;
 records contain only the digest, state, timestamp, and, for a confirmed
-payment, its bounded payment hash. Wallet objects and wallet keys are not
-persisted.
+payment, its bounded payment hash. An `unknown` record may also keep its
+`request`: the amount, the sender's message (plain text, up to 500
+characters) and a digest of the sender, so the same payment can be asked
+about again; handle the ledger and its backups with that in mind. Wallet
+objects and wallet keys are not persisted.
 
 The first submit writes `processing` before any LNbits payment can begin. A
 confirmed payment becomes `paid`; a failure after the outgoing payment request
 becomes `unknown`. A failure known to occur before that request removes the
 `processing` record so the recipient can be tried again. `processing`,
 `unknown`, and `paid` records have no time-to-live: all survive restart, and a
-duplicate submit is blocked without another LNbits payment. Operators may
-repair an uncertain record only after reconciling it against the LNbits ledger.
+duplicate submit is blocked without another LNbits payment. An `unknown` zap
+that kept its request can be asked about again by the sender resubmitting the
+card, for 24 hours after the first attempt, with the same idempotency key, so
+the portal replays what happened; after that, or without a stored request, an
+operator reconciles it. Operators may repair an uncertain record only after
+reconciling it against the LNbits ledger.
 
 Every state transition takes the exclusive `bot-zap-ledger.json.lock` lock,
 with an owner token and a five-second timeout, so processes sharing the same
@@ -388,9 +385,10 @@ states are:
   not linked GitHub yet. The record stores the exact response body, so a
   repeat gets the same `200` or `202` body with `Idempotency-Replayed: true`
   and nothing is paid or queued again.
-* `uncertain` — the call to LNbits `payInvoice` threw or returned no payment
-  hash, or the portal's pending-reward `POST` failed in flight or answered
-  with a 5xx (`RewardPaymentUncertainError`). The reward may have been paid,
+* `uncertain` — the portal's answer to the reward payment was not `paid` or
+  `not_paid`, or never arrived (`RewardPaymentUncertainError`), or the
+  portal's pending-reward `POST` failed in flight or answered with a 5xx. The
+  reward may have been paid,
   or queued to be paid when the recipient links GitHub, and that `POST` is not
   idempotent. A repeat gets a `409` until an operator reconciles it (see
   `docs/DEPLOYMENT.adoc`).
@@ -398,10 +396,11 @@ states are:
 A repeat whose fingerprint differs from the record's is a different reward
 under a reused key and gets a `409` without replaying anyone's result. A
 failure known to have taken no effect (repository not connected, no
-configured amount, an LNbits error while resolving wallets or creating the
-invoice, a pending-reward request that was never sent or that the portal
-refused with a 4xx) removes the `processing` record so the caller's retry can
-pay. Once a
+configured amount, a portal `not_paid` (`PaymentNotSentError`: no receive
+address, Treasury budget used up), a payment request that could not be built
+(`PaymentNotAttemptedError`: `WEBSITE_API_URL` or `TAB_BACKEND_TOKEN`), a
+pending-reward request that was never sent or that the portal refused with a
+4xx) removes the `processing` record so the caller's retry can pay. Once a
 payment has settled, a failure to record it leaves the key `processing`, which
 blocks redelivery: the response still reports the payment, and the operator
 reconciles the record.
@@ -526,7 +525,7 @@ signed out locally, because MSAL clears its cache before opening the popup, but
 route. The call is shared by every guarded route and keyed to the signed-in
 account: a different person signing in without a reload is set up afresh, and
 a failed call is retried on the next guarded route instead of being remembered.
-Sign-in only adds a directory entry:
+Sign-in, like the bot's first turn with a person, only adds a directory entry:
 nothing is created in LNbits. An admin provisions the person's Allowance
 wallet in Settings, and the person registers their own receive address on the
 Wallet page. The route is the only one mounted before the gateway's
@@ -661,46 +660,50 @@ writer depends on the `Wallet` type for metadata.
 automation summary, transaction log) already use only those fields.
 Payments written before this decision cannot be rewritten through the
 LNbits API; rotating the affected wallet keys is an operator decision.
-The one exception is the automation reward: the bot holds only the treasury
-wallet's admin key (`REWARDS_TREASURY_ADMINKEY`), not its wallet object, so
-its `extra.from` carries `displayName` (`Automation`) alone; a lookup to fill
-the other fields would add an LNbits round trip to the payment path for fields
-no reader uses.
+The one exception is the automation reward: the bot holds no wallet
+credential; the portal pays rewards from the Treasury and records `from` as
+`Automation` (`tabs/backend/walletGateway.js`, `createPayReward`).
 
 === LNbits as the wallet backend
 
 *Context:* The system needs per-user custodial Lightning wallets with an
 admin API.
 
-*Decision:* Use LNbits with its core Users API rather than building a
-ledger.
+*Decision:* Use LNbits rather than building a ledger, with an ordinary
+service account (`zaplie.service`) that owns only Zaplie's own wallets,
+never the admin Users API (see LNbits Integration).
 
 *Rationale:* Open source, self-hostable, proven Lightning integration, and a
-REST API that supports programmatic user/wallet creation and payments.
+REST API for wallets and payments. Mandatory 2FA (LNbits 1.7) closed the
+password login and the Users API to services, and least privilege is the
+better design anyway: a leaked Zaplie credential reaches allowance budgets,
+not anyone's own wallet.
 
 === Two wallets per user (Allowance vs Private)
 
 *Context:* Users need both a budget to give from and a balance they have earned.
 
-*Decision:* Provision each user an Allowance wallet (granted
-`LNBITS_INITIAL_ALLOWANCE` once at creation, best-effort; weekly top-ups
-come from the LNbits allowance extension) and a Private wallet (receives
-Zaps).
+*Decision:* Each person has an Allowance wallet owned by `zaplie.service`
+(funded only by the LNbits allowance extension from the Fund wallet; nothing
+is minted) and their own Private wallet, which receives zaps through a
+Lightning address they register.
 
 *Rationale:* Cleanly separates "money to give" from "money earned". The
 Private wallet is private: its balance is never surfaced or ranked.
-Leaderboards measure zaps sent out of Allowance wallets that landed in a
-Private wallet, excluding the `Weekly Allowance cleared` sweep, so they
-reward giving rather than receiving or hoarding. Self-zaps do not count.
+Leaderboards measure zaps sent out of Allowance wallets, excluding the
+`Weekly Allowance cleared` sweep, so they reward giving rather than receiving
+or hoarding. Self-zaps do not count. The bot ranks from Zaplie's zap records
+(below). The portal pages in this tree are still the old ones: they count
+only a zap with both of its legs in view, so none paid through the directory
+(see the end of this section).
 
-In the bot, payments are read through the instance-wide paginated payments
-endpoint (`PAYMENTS_PAGE_SIZE` 1000 rows per request, at most
-`MAX_PAYMENT_PAGES` 100 pages), falling back to paged per-wallet reads on an
-LNbits that lacks it. A wallet that cannot be read, or a read that stops at the page limit, marks the
-result partial, and the card and the assistant both say the ranking may be
-incomplete rather than presenting a floor as the total. The ranking is only as
-complete as the user list `getUsers` returns: someone missing from that list is
-missing from the leaderboard too. The window is bounded, 1 to 365 days
+In the bot, the leaderboard reads Zaplie's zap records from the portal
+(`listZaps` in `src/services/peopleDirectory.ts`, `/api/directory/internal/zaps`)
+and the people directory (`listPeople`); a self-zap does not count, by the
+same rule as the portal feed. A record that cannot be read is dropped, and the
+card and the assistant say when a read was partial rather than presenting a
+floor as the total. Someone missing from the directory is missing from the
+leaderboard too. The window is bounded, 1 to 365 days
 (`MAX_LEADERBOARD_WINDOW_DAYS`, shared by `LEADERBOARD_WINDOW_DAYS` and the
 assistant tool's `days`), with no "all time" value: an unbounded read of a
 team's whole history is the slowest read the bot can make, and a very large
@@ -746,17 +749,9 @@ Lightning address on a schedule. Each Allowance wallet's LNURL pay link
 (Lightning address) is created when the wallet is onboarded (Settings, People
 and Allowance wallets) and recorded in the people directory; the allowance
 sync, which the Automations panel, the CLI and the timer run, schedules
-payments to it. See `docs/automation/README.md`, "Weekly allowances". The bot only
-attempts to fund a wallet once, when it is created: `applyInitialAllowance`
-skips the grant when `LNBITS_INITIAL_ALLOWANCE` is unset or blank; any other
-value that is not a positive whole number up to `MAX_INITIAL_ALLOWANCE`
-(25,000 sats, one week's Allowance) stops the bot at startup (so a typo cannot
-pay the wrong amount to every new user), and `topUpWallet` logs a failed balance request
-instead of retrying, so a failed balance update does not reject user setup
-and no later balance check enforces it. (Authentication runs before the
-balance request and outside that catch; on this path it has already
-succeeded in the `getUsers` call that opens `ensureUserSetup`.)
-Weekly top-ups are the allowance extension's job.
+payments to it. See `docs/automation/README.md`, "Weekly allowances". Zaplie mints nothing: the one-off
+`LNBITS_INITIAL_ALLOWANCE` grant (an admin-only balance top-up) is gone, and
+an opening allowance is the extension's first payment from the Fund wallet.
 
 *Consequences:* No scheduler, host wallet or sweep logic lives in the bot.
 The leaderboard keeps excluding payments whose memo contains
@@ -922,8 +917,10 @@ and manifest packaging across local/dev environments.
   Service instance but are not a multi-instance transactional datastore.
 - The bot's durable ledger depends on a shared, durable filesystem within its
   App Service; it is not a cross-App-Service or cross-region database.
-- Recovery of a bot Zap left `processing` or `unknown`, or an automation
-  reward left `processing` or `uncertain`, requires manual reconciliation with
-  the LNbits payment ledger (and, for a reward to an unlinked recipient, the
-  portal's pending rewards). The application deliberately does not guess the
-  outcome.
+- An `unknown` bot Zap that kept its request can be asked about again by the
+  sender resubmitting the card, for 24 hours after the first attempt, with the
+  same idempotency key. After that, or without a stored request, recovery of a
+  bot Zap left `processing` or `unknown`, or of an automation reward left
+  `processing` or `uncertain`, requires manual reconciliation with the LNbits
+  payment ledger (and, for a reward to an unlinked recipient, the portal's
+  pending rewards). The application deliberately does not guess the outcome.

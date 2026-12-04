@@ -11,9 +11,9 @@
 // a cap ends up somewhere nobody chose.
 //
 // The fallback may be something other than a number (`null` for "unset means
-// none", as LNBITS_INITIAL_ALLOWANCE uses it); the portal twin already takes
-// `null` (`positiveIntFromEnv('ZAP_MAX_AMOUNT_SATS', null)` in
-// `tabs/backend/lnbitsGatewayService.js`), so this keeps the two at parity.
+// none"); the portal twin already takes `null`
+// (`positiveIntFromEnv('ZAP_MAX_AMOUNT_SATS', null)` in
+// `tabs/backend/walletGateway.js`), so this keeps the two at parity.
 export function positiveIntFromEnv<F = number>(
   name: string,
   fallback: F,

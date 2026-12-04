@@ -28,8 +28,10 @@
   README.md)
 - Teams Toolkit VS Code extension ≥ 5.0.0 or the TeamsFx CLI (`teamsapp`)
 - An M365 tenant with permission to upload custom Teams apps
-- An LNbits 1.0+ instance (the shared test instance runs 1.5.6); the core Users
-  API replaced the User Manager extension, so no extension is required
+- An LNbits instance (tested with LNbits 1.7.1) where the ordinary account
+  `zaplie.service` has the `lnurlp`, `allowance` and `nwcprovider`
+  extensions enabled. Zaplie does not use the admin Users API
+  (docs/LNBITS_MIGRATION.adoc).
 - Azure subscription (for dev/prod provisioning)
 
 == Provisioning (Teams Toolkit)
@@ -38,8 +40,10 @@
 
 . `aadApp/create` — AAD app registration ("Zapp.ie", single-tenant sign-in
   audience, generates a client secret)
-. `cli/runNpmCommand` — `npm run write-env` (copies the LNBITS_*, LEADERBOARD_*
-  and URL values into the env file) and `npm run build-manifest` (renders
+. `cli/runNpmCommand` — `npm run write-env` (copies `TAB_BACKEND_TOKEN`,
+  `WEBSITE_API_URL`, `LNBITS_POINTS_LABEL`, the LEADERBOARD_* values and the
+  tab URLs into the env file; `scripts/writeEnv.js` has the full list) and
+  `npm run build-manifest` (renders
   `manifest.template.json` → `appPackage/manifest.json` via `build.js`)
 . `teamsApp/create` and `botAadApp/create`
 . `arm/deploy` — `infra/azure.bicep` with `infra/azure.parameters.json`:
@@ -61,6 +65,12 @@ teamsapp provision --env dev
 teamsapp deploy --env dev      # npm install + build, then zipDeploy to the App Service
 teamsapp preview --env dev
 ----
+
+After `teamsapp provision`, set `WEBSITE_API_URL` and `TAB_BACKEND_TOKEN` on
+the bot's App Service (`az webapp config appsettings set`).
+`infra/azure.bicep` does not declare them and its `appsettings` resource
+replaces the whole collection, so set them again after every provision;
+without them every turn fails.
 
 The bot runs under iisnode on Windows App Service; `web.config` rewrites
 static content to `public/` and everything else to `lib/src/index.js`.
@@ -157,10 +167,8 @@ are meant to land there.
 
 People are kept in Zaplie's own directory (`people.json` under
 `ZAPLIE_DATA_DIR`, NWC connections encrypted with `ZAPLIE_STORE_KEY`), keyed
-by the Entra `oid`. The portal never creates wallet-backend users and never
-logs in to the wallet backend (see `docs/LNBITS_MIGRATION.adoc`); the bot
-still does both until the bot from
-https://github.com/knowall-ai/zaplie-bot/pull/560 is deployed. On first sign-in
+by the Entra `oid`. Zaplie never creates wallet-backend users and never logs
+in to the wallet backend (see `docs/LNBITS_MIGRATION.adoc`). On first sign-in
 `POST /api/wallet/users/me` (the one gateway route that does not require an
 existing directory entry; `/api/lnbits/...` is still served as an alias)
 adds the person. An admin then gives them an Allowance wallet in *Settings →
@@ -168,9 +176,7 @@ People and Allowance wallets → Add people*, either with the LNbits
 provisioner and a short-lived token, or by pasting an NWC connection. It
 moves no sats: the opening allowance is paid from the Fund wallet by the
 allowance extension. Each person registers the Lightning address of their own
-Private wallet on the portal's *Wallet* page. Those two pages arrive with
-https://github.com/knowall-ai/zaplie-bot/pull/561; the routes behind them
-(`/api/directory/admin`, `/api/directory/me`) are already served.
+Private wallet on the portal's *Wallet* page.
 
 The route serves exactly the people the bot serves. `tabs/backend/memberGate.js`
 mirrors `src/services/memberGate.ts`: members of the home tenant are
@@ -229,6 +235,11 @@ Back up and restore the data directory as an application-consistent unit:
   submissions: a reward key missing from a restored file pays again when its
   webhook is redelivered. Never delete or rewrite `processing`, `unknown` or
   `uncertain` records merely to make a retry succeed.
+  Never move `bot-reward-budget.json` backward: put the current file back
+  over the restored one, from the copy you preserved, if it still reads. An
+  older file lacks the rewards paid since the backup, so the cap admits
+  those sats again. If the current file is lost, reserve the whole cap
+  before the bot starts (<<The reward budget ledger>>).
 
 The portal backend keeps its own stores under its own `ZAPLIE_DATA_DIR`, on
 the portal App Service, not the bot's. Back them up and restore them as one
@@ -278,9 +289,54 @@ unit too:
   cannot be written back by hand (a record is filed under a digest of the
   payer and the key), so stop each repeat where it starts, before the
   portal starts:
+* Leave the bot's ledgers as they are; never restore them backward in the
+  same operation. A zap or reward the bot holds as `paid` or `pending` is
+  answered from its own ledger, and one it holds as `processing` or
+  `uncertain` is refused, so none of them reaches the portal again.
+* The one repeat the bot sends on its own is a zap it holds as `unknown`
+  with a `request`: the sender can ask again from the card for 24 hours
+  after the first attempt. Start the bot only when every such record in
+  `bot-zap-ledger.json` has an `at` (milliseconds since the epoch) more
+  than 24 hours old. To start it sooner, remove the `request` field from
+  those records with the `jq` command under <<Rolling the bot back>>: each
+  stays `unknown`, still blocks its recipient, and can no longer be asked
+  again from the card.
+* Clear a `processing`, `unknown` or `uncertain` record of the bot only
+  after the paying wallet (the Treasury for a reward, the sender's
+  Allowance wallet for a zap) shows no payment for that recipient and
+  amount from one hour before the record's `at` onward. Never search from
+  `at` itself: an `uncertain` reward, and an `unknown` zap written before
+  this release, carry the time the failure was recorded, which is after
+  the payment was sent. After this restore, a key missing from the
+  portal's file proves nothing. A payment that is in the wallet is paid:
+  leave the bot's record in place, and do not redeliver its webhook or
+  resend its request.
+* For a reward, check the portal's `pending-rewards.json` too, the file
+  now in place. A reward for a recipient who has not linked GitHub is
+  queued there, and no wallet shows it. Take the recipient's GitHub id and
+  the reason from the delivery or the request, and look for an entry with
+  that `providerId`, `amountSats` and `reason` (for a merged pull request
+  the reason names the PR number) and a `createdAt` from one hour before
+  the record's `at` onward. If it is there, the reward is queued: leave
+  the bot's record in place, and do not redeliver its webhook or resend
+  its request. The portal does not compare a new entry with the ones it
+  holds: a second delivery adds a second entry, and a queued reward is
+  paid by hand from that file.
 * Ask people to close any send-zap window of the portal that was open
   before the portal stopped. It keeps the key of its last attempt while it
   stays open, and pressing *Send* there again repeats that key.
+* If the bot's ledgers were lost as well, neither side holds the keys paid
+  since the backups, and the bot no longer knows which rewards it queued.
+  Keep the bot stopped until 24 hours after it stopped (a card built more
+  than 24 hours ago pays nobody new; a card built before this release
+  carries no build time and is not covered). Redeliver a GitHub delivery
+  or resend a reward request from that period only after both checks: the
+  Treasury wallet shows no payment for it, and `pending-rewards.json`
+  holds no entry for it (the same `providerId`, `amountSats` and `reason`,
+  with a `createdAt` at or after the time it was first sent). An entry
+  that is there is a queued reward: do not send it again.
+  A lost `bot-reward-budget.json` starts empty, so reserve the whole cap for
+  the current period before the bot starts (<<The reward budget ledger>>).
 . Start the portal. Redo at once what the older files undid, removals
   first: a person removed since the backup is back in `people.json` with
   their wallet link (remove them again in Settings), and a webhook key
@@ -314,8 +370,11 @@ recycle) that kills the bot mid-transition. The rule is:
 * *Records are never cleared automatically.* Recovery frees the lock, not the
   payment: a `processing`, `unknown` or `uncertain` record left by the same
   crash keeps blocking that payment. At startup the zap ledger logs how many
-  `processing` or `unknown` records it holds (a count, never the keys); each
-  one needs reconciling with LNbits.
+  `processing` or `unknown` records it holds (counts, never the keys): those
+  to reconcile with LNbits by hand, and apart from them the `unknown`
+  records that kept their request. For those the sender can resubmit the
+  card for 24 hours after the first attempt and the bot asks the portal again
+  with the same key; after that, the record is reconciled by hand.
 
 Manual recovery, when the startup rule did not apply (the lock was younger
 than the threshold at boot, recovery is turned off, or a lock appeared while
@@ -331,6 +390,44 @@ starts, so a crash between writing a temporary and renaming it cannot
 accumulate ledger snapshots on the share; nothing younger is touched, because
 it may belong to a write in flight.
 
+==== Rolling the bot back
+
+From this release an `unknown` zap record also keeps what it asked the portal
+for (`request`: the amount, the message and a digest of the sender), so the
+sender can resubmit the card and the bot asks again with the same key. An
+older bot build does not know that field and refuses to start on such a file
+(`Zap ledger unsettled entry is invalid`). Nothing is paid while it refuses.
+
+To roll back:
+
+. Stop every bot process sharing the data directory.
+. Copy `bot-zap-ledger.json` aside.
+. Remove only the `request` field from each `unknown` record, leaving the
+  record itself (`state`, `at`) in place:
++
+[source,bash]
+----
+jq '.records |= with_entries(if .value.state == "unknown" then .value |= {state, at} else . end)' \
+  bot-zap-ledger.json > bot-zap-ledger.rollback.json
+----
++
+Check the result, then put it in place as `bot-zap-ledger.json` with the
+same restrictive permissions.
+. Put back the LNbits settings Phase C removed from the bot (the bot's
+  *Remove* list in `docs/LNBITS_MIGRATION.adoc`): the older build reads
+  `LNBITS_NODE_URL`, `LNBITS_USERNAME`, `LNBITS_PASSWORD`, `LNBITS_ADMINKEY`,
+  `REWARDS_TREASURY_ADMINKEY` and, if it was set, `LNBITS_INITIAL_ALLOWANCE`.
+  It finds wallets for zaps and rewards by logging in to LNbits with that
+  username and password, so the rollback restores payments only if these
+  settings are present and the login succeeds. With 2FA on the account it
+  does not (see "Rollback" in `docs/LNBITS_MIGRATION.adoc`).
+. Start the older build.
+
+Those records keep blocking their recipients and are reconciled by hand, as
+before; they can no longer be re-asked from the card. Never delete an
+`unknown` record, and never restore an older copy of the ledger to get past
+this: both remove the evidence that stops a second payment.
+
 ==== Reconciling the reward ledger
 
 `bot-reward-ledger.json` records one entry per reward key (stored as a
@@ -340,11 +437,31 @@ GitHub webhook. `paid`
 and `pending` entries hold the response a repeat replays and are pruned after
 90 days. Two states never expire and always need a person:
 
-* `uncertain`: the payment call to LNbits failed or returned no payment hash,
+* `uncertain`: the portal did not confirm the reward payment either way,
   so the reward may have been paid. Every redelivery gets a `409`. Search the
   treasury wallet's outgoing payments in LNbits around the entry's `at` time
   (milliseconds since the epoch) for the recipient and amount. If it settled,
-  the entry can stay as it is, since the reward is paid. If it did not, stop
+  the entry can stay as it is, since the reward is paid. If it did not, note
+  first that the portal holds its own key for this reward in
+  `lnbits-zap-idempotency.json` (under the portal's `ZAPLIE_DATA_DIR`): one
+  entry under `records`. Find it by its key, never by the invoice. With `B`
+  the key of the entry in `bot-reward-ledger.json` (64 hexadecimal
+  characters), the portal's key is the output of:
++
+[source,bash]
+----
+K=$(printf '%s' "$B" | sha256sum | cut -d' ' -f1)
+printf 'treasury\0%s' "$K" | sha256sum | cut -d' ' -f1
+----
++
+The entry is there even when the portal stopped before it made an invoice
+(it then has no `payment`). When it has one, `payment.paymentRequest` is the
+invoice to check for settlement and `createdAt` is the time. If no entry has
+that key, the portal holds nothing for this reward. If you cannot establish
+that nothing settled, change nothing: the hold stays. While its `state` is
+`pending`, `failed` or `outcome_unknown` the portal refuses a redelivery.
+Once non-settlement is established, stop the portal, remove that one entry
+and start the portal again. Then stop
   the bot, delete that one entry from `records`, delete the reservation with
   the same digest from `bot-reward-budget.json` (under the period that holds
   it), start the bot, and redeliver the delivery from GitHub (*Settings →
@@ -379,6 +496,40 @@ the period: it never over-pays. Periods older than about 13 months are pruned.
 The cap comes from the portal's reward policy or the `REWARDS_BUDGET_*`
 settings; with neither, every reward answers `503`.
 
+Never move this file backward, and keep the current one across any restore of
+the data directory: an older copy lacks the rewards paid since the backup, and
+the cap admits those sats again. Each reservation stands alone, so the newest
+file is correct beside older copies of the other ledgers.
+
+If the current file is lost, does not read, or was moved backward with no copy
+kept, do not rebuild its total by hand: a reward still in flight at the portal
+is in no wallet total yet. With the bot stopped, reserve the whole cap for the
+current period instead: one reservation of the cap, under the key of the
+period now in force (`week` or `month`, in the budget's time zone) and a
+reward key that no reward uses, such as 64 zeros. For a monthly cap of 50,000
+sats, as the whole file when it was lost:
+
+[source,json]
+----
+{
+  "version": 1,
+  "periods": {
+    "month:2026-12": {
+      "reservations": {
+        "0000000000000000000000000000000000000000000000000000000000000000": 50000
+      }
+    }
+  }
+}
+----
+
+Every reward is then refused (`402`, nothing paid) until the next period
+begins, so the cap cannot be overspent. If the cap is raised in that period,
+raise this reservation to the new cap. A refused reward keeps nothing in
+either ledger (the bot releases its key), so the same delivery redelivered
+from GitHub, or the same API request sent again, once the next period has
+begun is paid then. The webhook refuses a merge more than 30 days old (`422`).
+
 === Azure Functions
 
 [source,bash]
@@ -392,13 +543,6 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 (no dedicated CI workflow yet).
 
 == Environment Variables
-
-NOTE: Until the bot from https://github.com/knowall-ai/zaplie-bot/pull/560 is
-deployed, the bot still logs in to LNbits. The rows marked _Bot_ for
-`LNBITS_NODE_URL`, `LNBITS_USERNAME`/`LNBITS_PASSWORD`, `LNBITS_ADMINKEY`,
-`LNBITS_INITIAL_ALLOWANCE` and `REWARDS_TREASURY_ADMINKEY` are its settings.
-The portal backend reads none of them, except `LNBITS_NODE_URL` when
-`LNBITS_URL` is unset.
 
 [cols="2,3,1"]
 |===
@@ -423,10 +567,8 @@ The portal backend reads none of them, except `LNBITS_NODE_URL` when
 
 | `ZAPLIE_TREASURY_NWC`
 | NWC connection string of the Treasury wallet (owned by `zaplie.service`)
-  that automation rewards are paid from; budget = one reward period. From the
-  bot of https://github.com/knowall-ai/zaplie-bot/pull/560 on, the bot holds no
-  Treasury credential: it asks the portal to pay. Until then it still reads
-  `REWARDS_TREASURY_ADMINKEY` (see below)
+  that automation rewards are paid from; budget = one reward period. The bot
+  holds no Treasury credential: it asks the portal to pay
 | Portal backend
 
 | `ZAPLIE_NWC_RELAYS`
@@ -456,27 +598,6 @@ The portal backend reads none of them, except `LNBITS_NODE_URL` when
   Off by default; an instance without the extension shows an empty store
 | Portal backend
 
-| `LNBITS_NODE_URL`
-| Base URL of the LNbits instance
-| Bot
-
-| `LNBITS_USERNAME`, `LNBITS_PASSWORD`
-| LNbits service-account credentials (`POST /api/v1/auth`) — server-side only,
-  never with a `REACT_APP_` prefix
-| Bot
-
-| `LNBITS_ADMINKEY`
-| LNbits admin API key for wallet operations — server-side only, never with a
-  `REACT_APP_` prefix
-| Bot
-
-| `LNBITS_INITIAL_ALLOWANCE`
-| Sats the bot grants to each user's Allowance wallet when it is created.
-Unset or blank means no grant. Otherwise it must be a positive whole number no
-greater than 25,000 (one week's Allowance, `MAX_INITIAL_ALLOWANCE`); any other
-value stops the bot at startup. A failed grant is logged, not retried
-| Bot
-
 | `LNBITS_POINTS_LABEL`
 | Default reward-unit label (renamable in Settings)
 | Bot, Tabs
@@ -493,11 +614,15 @@ value stops the bot at startup. A failed grant is logged, not retried
 | `ZAP_MAX_RECIPIENTS`
 | Most people one zap card may pay (default `3`). A whole number of `1` or
   more; anything else makes the bot refuse to start. The card shows the limit
-  and the submit refuses more before reading the ledger or LNbits. Each
-  recipient costs four LNbits calls and two ledger writes on the sender's
-  turn, which Teams ends after 15 seconds, so raise it only after measuring a
-  submit in your tenant; from `4` up the estimated slow case crosses the
-  limit. Not declared in `infra/azure.bicep`, whose `appsettings` resource
+  and the submit refuses more before reading the ledger or LNbits. Each new
+  recipient costs a directory lookup, one portal zap request (asked a second
+  time when the first ends uncertain (no answer, or an answer that says
+  neither paid nor not paid), up to 25 seconds each) and two ledger
+  writes on the sender's turn. Teams shows its own error on the card after 15
+  seconds, and one slow payment can already take longer than that
+  (https://github.com/knowall-ai/zaplie-bot/issues/573); every further
+  recipient adds to it, so raise it only after measuring a submit in your
+  tenant. Not declared in `infra/azure.bicep`, whose `appsettings` resource
   replaces the whole collection, so a value set by hand with `az webapp
   config appsettings set` is lost on the next `teamsapp provision`; set it
   again afterwards
@@ -524,7 +649,8 @@ value stops the bot at startup. A failed grant is logged, not retried
 
 | `WEBSITE_API_URL`
 | Portal backend API base URL used by the bot; include the `/api` prefix
-  (`https://<portal-domain>/api`), routes are appended to it verbatim
+  (`https://<portal-domain>/api`), routes are appended to it verbatim.
+  Must be https; plain http is accepted only for localhost outside production
 | Bot
 
 | `TAB_BACKEND_TOKEN`
@@ -541,10 +667,6 @@ value stops the bot at startup. A failed grant is logged, not retried
 | `REWARDS_API_KEY`
 | Static API key accepted by the bot's rewards endpoint (in addition to
   portal-managed keys created in Automations). GitHub does not use it
-| Bot
-
-| `REWARDS_TREASURY_ADMINKEY`
-| Admin key of the LNbits treasury wallet that reward payouts are drawn from
 | Bot
 
 | `ZAPLIE_REWARDS_STORE_INKEY`
@@ -873,17 +995,12 @@ Complete these once per new environment, right after the first deployment:
      Keep that role to a few trusted accounts, and test the gate with an
      ordinary unassigned user, not an administrator.
   .. Keep this list in step with the Teams app's availability (below).
-. *Prepare LNbits.* Follow `docs/LNBITS_MIGRATION.adoc`: the portal uses an
+. *Prepare LNbits.* Follow `docs/LNBITS_MIGRATION.adoc`: Zaplie uses an
   ordinary, non-admin account (`zaplie.service`) and never logs in. Enable
   the `lnurlp`, `allowance` and `nwcprovider` extensions for that account,
   and create the Fund and Treasury wallets under it. Fund the Treasury with
   one budget period at most, and put its NWC connection into
-  `ZAPLIE_TREASURY_NWC` (portal). Until the bot from
-  https://github.com/knowall-ai/zaplie-bot/pull/560 is deployed, the bot still
-  creates users through the core Users API with an LNbits admin account and
-  still reads `REWARDS_TREASURY_ADMINKEY` (bot), the Treasury wallet's admin
-  key. It cannot pay a reward against this portal, so deploy the two
-  together (`docs/LNBITS_MIGRATION.adoc`, "Before you start"). Then follow `docs/automation/README.md` to set
+  `ZAPLIE_TREASURY_NWC` (portal). Then follow `docs/automation/README.md` to set
   `GITHUB_WEBHOOK_SECRET`, the reward amount, the budget and each repository
   webhook; nothing pays until the amount and the budget are set. Weekly
   allowances are paid by the LNbits
@@ -895,16 +1012,17 @@ Complete these once per new environment, right after the first deployment:
   `REACT_APP_LNBITS_PASSWORD` and `REACT_APP_LNBITS_ADMINKEY` into the
   portal's public JavaScript bundle, so any admin key or service-account
   password that ever reached a deployed environment must be treated as
-  compromised. Rotate both in LNbits and update the server-side app settings
-  (`LNBITS_PASSWORD`, `LNBITS_ADMINKEY`) — never reuse the old values.
-. *Provisioning caveat.* A user's LNbits wallets are provisioned the first
-  time the bot sees them (the Teams install event or their first message),
-  so the tab cannot resolve a wallet for someone the bot has never seen.
+  compromised. Rotate both in LNbits; Zaplie no longer reads either
+  (`docs/LNBITS_MIGRATION.adoc`), so delete them from the app settings.
+. *Provisioning caveat.* A person is added to the directory the first time
+  the bot sees them (the Teams install event or their first message) or they
+  sign in to the portal; an admin then gives them an Allowance wallet in
+  *Settings → People and Allowance wallets → Add people*.
   Only *members* of the bot's own tenant (`userRole` `user`, `tenantId` =
   `AAD_APP_TENANT_ID`) and guests listed in `ZAPLIE_GUEST_ALLOWLIST` are
   provisioned or answered. Anyone else (an unlisted guest, an anonymous
   meeting participant, an unlisted user from another tenant, or a sender
-  Teams cannot resolve) gets no LNbits account, no reply and no error
+  Teams cannot resolve) gets no directory entry, no reply and no error
   message (`src/services/memberGate.ts`).
 . *Who can use the Teams app (Teams admin centre, Manage apps, Zaplie).*
   *Availability* decides who can use it, *Installs* who gets it without
