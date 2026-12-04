@@ -382,9 +382,10 @@ states are:
   not linked GitHub yet. The record stores the exact response body, so a
   repeat gets the same `200` or `202` body with `Idempotency-Replayed: true`
   and nothing is paid or queued again.
-* `uncertain` — the call to LNbits `payInvoice` threw or returned no payment
-  hash, or the portal's pending-reward `POST` failed in flight or answered
-  with a 5xx (`RewardPaymentUncertainError`). The reward may have been paid,
+* `uncertain` — the portal's answer to the reward payment was not `paid` or
+  `not_paid`, or never arrived (`RewardPaymentUncertainError`), or the
+  portal's pending-reward `POST` failed in flight or answered with a 5xx. The
+  reward may have been paid,
   or queued to be paid when the recipient links GitHub, and that `POST` is not
   idempotent. A repeat gets a `409` until an operator reconciles it (see
   `docs/DEPLOYMENT.adoc`).
@@ -392,10 +393,11 @@ states are:
 A repeat whose fingerprint differs from the record's is a different reward
 under a reused key and gets a `409` without replaying anyone's result. A
 failure known to have taken no effect (repository not connected, no
-configured amount, an LNbits error while resolving wallets or creating the
-invoice, a pending-reward request that was never sent or that the portal
-refused with a 4xx) removes the `processing` record so the caller's retry can
-pay. Once a
+configured amount, a portal `not_paid` (`PaymentNotSentError`: no receive
+address, Treasury budget used up), a payment request that could not be built
+(`PaymentNotAttemptedError`: `WEBSITE_API_URL` or `TAB_BACKEND_TOKEN`), a
+pending-reward request that was never sent or that the portal refused with a
+4xx) removes the `processing` record so the caller's retry can pay. Once a
 payment has settled, a failure to record it leaves the key `processing`, which
 blocks redelivery: the response still reports the payment, and the operator
 reconciles the record.

@@ -308,7 +308,7 @@ GitHub webhook. `paid`
 and `pending` entries hold the response a repeat replays and are pruned after
 90 days. Two states never expire and always need a person:
 
-* `uncertain`: the payment call to LNbits failed or returned no payment hash,
+* `uncertain`: the portal did not confirm the reward payment either way,
   so the reward may have been paid. Every redelivery gets a `409`. Search the
   treasury wallet's outgoing payments in LNbits around the entry's `at` time
   (milliseconds since the epoch) for the recipient and amount. If it settled,

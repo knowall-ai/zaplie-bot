@@ -40,9 +40,6 @@
 | Reward name does not load / defaults to "Sats"
 | The Express backend (`tabs/backend/server.js`, port 5000) is not running, or `WEBSITE_API_URL` (bot side) points to the wrong host
 
-| Jest fails at the repo root
-| Expected — the root `test` script is unwired and `jest.config.ts` has no ts-jest transform; run `npx jest src/services/lnbitsService.test.ts` directly
-
 | PDF docs fail to build
 | Install the toolchain: `gem install asciidoctor-pdf asciidoctor-diagram` and `npm i -g @mermaid-js/mermaid-cli`; then run `bash docs/generate-docs.sh`
 

@@ -200,8 +200,6 @@ table):
 
 ## Known Gotchas (do not "fix" silently — raise or ticket them)
 
-- `src/setupProxy.js` references `NBITS_NODE_URL` (missing `L`) — likely dead
-  code.
 - The reward-name API has two halves with different access: `GET
   /api/reward-name` is open (the portal reads the label before sign-in) and
   `POST /api/reward-name` needs a verified MSAL ID token with the

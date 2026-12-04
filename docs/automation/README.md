@@ -238,10 +238,12 @@ persist them alongside the automation event.
 
 Every person's Allowance wallet is topped up on a schedule by the LNbits
 [allowance extension](https://github.com/BenGWeeks/allowance), paying from a
-"Fund" wallet. Zaplie never pays: the portal backend only keeps one schedule
-per person in the extension (named `zaplie:<oid>`) and one pay link per
-Allowance wallet (Lightning address `zaplie-<first 12 hex of the oid>@<LNbits
-host>`). See `docs/SOLUTION_DESIGN.adoc`, "Weekly allowances".
+"Fund" wallet. Zaplie never pays: the sync keeps one schedule per person in
+the extension (named `zaplie:<oid>`), paying the Lightning address recorded
+for that person's Allowance wallet when they were onboarded (`zaplie-<first 12
+hex of the oid>@<LNbits host>` when *Add people* created it). The sync does
+not create or edit pay links. See `docs/SOLUTION_DESIGN.adoc`, "Weekly
+allowances".
 
 Nothing is created or paid until an admin stores an **enabled** policy with an
 amount, period, anchor, time and time zone. There are no built-in amounts or
