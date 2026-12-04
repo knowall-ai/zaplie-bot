@@ -273,4 +273,5 @@ Those calls carry the portal's internal token or reach wallets, so a raw
 
 User-typed amounts are parsed with `parseSatsAmount`
 (`src/utils/satsAmount.ts`), never `Number()` or `parseInt` alone; env
-ceilings with `positiveIntFromEnv` (including `ZAP_MAX_RECIPIENTS`).
+ceilings with `positiveIntFromEnv`/`boundedPositiveIntFromEnv` (including
+`ZAP_MAX_RECIPIENTS` and the `LEADERBOARD_*` ranges).
