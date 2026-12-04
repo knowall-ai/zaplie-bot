@@ -220,6 +220,36 @@ Back up and restore the data directory as an application-consistent unit:
   webhook is redelivered. Never delete or rewrite `processing`, `unknown` or
   `uncertain` records merely to make a retry succeed.
 
+The portal backend keeps its own stores under its own `ZAPLIE_DATA_DIR`, on
+the portal App Service, not the bot's. Back them up and restore them as one
+unit too:
+
+. Stop the portal backend before copying.
+. Copy `people.json` (the people directory), `zap-records.json` (Zaplie's
+  record of every zap and reward) and `lnbits-zap-idempotency.json` (the
+  portal's payment keys) together with the other JSON stores in that
+  directory; never copy `.lock` or `.tmp` artifacts.
+. Keep `ZAPLIE_STORE_KEY` with the backup, but not in it. The NWC
+  connections in `people.json` are sealed with that key, and in a deployed
+  backend it is an app setting (a Key Vault reference), not a file in the
+  directory. Keep it in Key Vault with soft delete on, and restore
+  `people.json` only together with the same value. With another key no
+  stored connection opens and every Allowance wallet must be linked again
+  (`docs/LNBITS_MIGRATION.adoc`, Rollback, *Store key*); the wallets and
+  their sats are not affected.
+. To restore, keep the portal stopped, preserve a copy of the current
+  directory, restore the backup, check that `ZAPLIE_STORE_KEY` is the value
+  the backup was made under, and then start the portal.
+. If a restore moves these files backward in time: a person removed since
+  the backup is back in `people.json` with their wallet link, so remove
+  them again in Settings; links and receive addresses added since are gone
+  and are added again; a payment key missing from
+  `lnbits-zap-idempotency.json` is new work for the portal, so reconcile
+  any zap or reward the bot's ledgers hold as `processing`, `unknown` or
+  `uncertain` before accepting submissions. An older `zap-records.json`
+  only shortens the feed, the leaderboards and the reports: the payments
+  themselves are in the wallets.
+
 A ledger's `.lock` is only ever held across local file I/O (a read, a JSON
 serialise and one synced rename), so a healthy hold lasts milliseconds. A lock
 survives only when the process dies holding it, typically an App Service
