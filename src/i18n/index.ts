@@ -55,7 +55,7 @@ export const en = {
   reaskStillUnknown:
     'I asked again and still could not confirm: {{recipients}}. Nothing was sent a second time. Try the card again later, or ask a Zaplie admin.',
   zapCardExpired:
-    'This zap card has expired (it is more than 24 hours old), so nothing was sent. Start a new zap.',
+    'This zap card has expired (it is more than 24 hours old), so no new zaps were sent from it. Start a new zap, unless an earlier payment from this card still needs checking: for that one, ask a Zaplie admin.',
   zapCardExpiredNewOnly:
     'This zap card is more than 24 hours old, so no new zaps were sent from it. Do not zap again for a payment that still needs checking: ask a Zaplie admin. For anyone else, start a new zap.',
   restOfCard: 'For the rest of this card: {{message}}',
@@ -181,7 +181,7 @@ export const es: Record<MessageKey, string> = {
   reaskStillUnknown:
     'Volví a preguntar y todavía no pude confirmar: {{recipients}}. No se envió nada por segunda vez. Vuelve a enviar la tarjeta más tarde o consulta a un administrador de Zaplie.',
   zapCardExpired:
-    'Esta tarjeta de zap ha caducado (tiene más de 24 horas), así que no se envió nada. Empieza un zap nuevo.',
+    'Esta tarjeta de zap ha caducado (tiene más de 24 horas), así que no se enviaron zaps nuevos desde ella. Empieza un zap nuevo, salvo que un pago anterior de esta tarjeta todavía esté por comprobar: para ese, consulta a un administrador de Zaplie.',
   zapCardExpiredNewOnly:
     'Esta tarjeta de zap tiene más de 24 horas, así que no se enviaron zaps nuevos desde ella. No vuelvas a enviar un zap que todavía está por comprobar: consulta a un administrador de Zaplie. Para cualquier otra persona, empieza un zap nuevo.',
   restOfCard: 'Para el resto de esta tarjeta: {{message}}',
