@@ -164,6 +164,37 @@ test('removedAt names which removal is in force', (t) => {
   assert.notEqual(second, first);
 });
 
+test('removalId tells two removals apart on a stopped clock', (t) => {
+  const AT = '2026-01-01T00:00:00.000Z';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-people-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const filePath = path.join(dir, 'people.json');
+  const store = createPeopleStore({ filePath, cipher: createKeyCipher({ keyProvider: keyOf('c') }), now: () => AT });
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  assert.equal(store.removalId('7c9e6679-7425-40de-944b-e07fc1f90ae8'), null, 'unknown');
+  assert.equal(store.removalId(OID), null, 'listed');
+
+  store.remove(OID, { by: 'admin-oid' });
+  const first = store.removalId(OID);
+  assert.equal(typeof first, 'string');
+  assert.ok(first.length > 0);
+  assert.equal(store.removalId(OID.toUpperCase()), first, 'the same removal reads the same');
+
+  store.restore(OID);
+  assert.equal(store.removalId(OID), null);
+
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.remove(OID, { by: 'admin-oid' });
+  const second = store.removalId(OID);
+  assert.equal(typeof second, 'string');
+  assert.notEqual(second, first);
+  assert.equal(store.removedAt(OID), AT);
+
+  // A tombstone written before tombstones had ids is told apart by its time.
+  fs.writeFileSync(filePath, JSON.stringify({ version: 1, people: {}, removed: { [OID]: { at: AT, by: null } } }));
+  assert.equal(store.removalId(OID), AT);
+});
+
 test('a malformed tombstone list is refused like any malformed store', (t) => {
   const { filePath, store } = tempStore(t);
   fs.writeFileSync(filePath, JSON.stringify({ version: 1, people: {}, removed: [OID] }));
