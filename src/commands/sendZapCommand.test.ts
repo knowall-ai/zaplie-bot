@@ -629,7 +629,10 @@ describe('the zap card caps the amount at the live balance', () => {
   test('the submit carries the time the bot built the card', async () => {
     jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
     const { actions } = await cardFor(250);
-    expect(actions?.[0].data).toEqual({
+    const submitAction = actions?.find(
+      action => action.data?.action === 'submitZaps',
+    );
+    expect(submitAction?.data).toEqual({
       action: 'submitZaps',
       issuedAt: 1_700_000_000_000,
     });

@@ -531,13 +531,19 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     });
     const one = submit('card-w2-race');
     const two = submit('card-w2-race');
-    const both = Promise.all([bot.run(one.context), bot.run(two.context)]);
+    const first = bot.run(one.context);
     try {
       await within(arrival, 'the re-ask to reach the portal');
+      // While that re-ask is still held at the portal, a second submit of the
+      // card runs to the end: it asks the portal nothing and claims nothing.
+      await within(bot.run(two.context), 'the second submit');
+      expect(payZap).toHaveBeenCalledTimes(2);
+      expect(replies(two)).not.toContain('Awesome! You sent 10');
+      expect(replies(two)).not.toContain('Something went wrong');
     } finally {
       release('hash-race');
     }
-    await both;
+    await first;
     await bot.settleBackgroundWork();
 
     // One re-ask asked the portal; the other never did.
