@@ -739,6 +739,43 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     );
   });
 
+  test('an expired card with a payment still to check does not say nothing was sent', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-b5-expired').context);
+    const at = (await ledgerEntry('card-b5-expired'))!.at;
+
+    jest.spyOn(Date, 'now').mockReturnValue(at + REASK_WINDOW_MS + 1);
+    const late = submit('card-b5-expired', {
+      zapReceiverId: 'recipient-1,recipient-2',
+    });
+    await bot.run(late.context);
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(replies(late)).not.toContain('nothing was sent. Start a new zap');
+    expect(replies(late)).toContain('no new zaps were sent');
+  });
+
+  test('a refusal after a recovered payment is about the rest of the card', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-b5-rest').context);
+
+    const again = submit('card-b5-rest', {
+      zapReceiverId: 'recipient-1,recipient-2',
+      zapMessage: 'x'.repeat(MAX_ZAP_MEMO_LENGTH + 1),
+    });
+    await bot.run(again.context);
+    expect(payZap).toHaveBeenCalledTimes(2);
+    const text = replies(again);
+    expect(text).toContain('Awesome! You sent 10');
+    expect(text).toContain('For the rest of this card:');
+    expect(text).not.toContain("D'oh!");
+  });
+
   test('an unconfirmed zap is asked about again for 24 hours only', async () => {
     const bot = new TeamsBot();
     jest

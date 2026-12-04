@@ -387,7 +387,14 @@ export class TeamsBot extends TeamsActivityHandler {
                 throw new UserFacingError('allowanceNotReady');
               }
               if (cardExpired) {
-                throw new UserFacingError('zapCardExpired');
+                // While a payment of this card is still unresolved, "nothing
+                // was sent, start a new zap" would invite a second payment.
+                const unresolved = Array.from(earlier.values()).some(
+                  entry => entry.state !== 'paid',
+                );
+                throw new UserFacingError(
+                  unresolved ? 'zapCardExpiredNewOnly' : 'zapCardExpired',
+                );
               }
               // The card marks the message required, but that check is
               // client-side and forgeable, and the message reaches both the
@@ -416,7 +423,9 @@ export class TeamsBot extends TeamsActivityHandler {
                 throw error;
               }
               if (error instanceof UserFacingError) {
-                newPaymentRefusal = t(locale, 'userFacingError', {
+                // Next to a recovery outcome: not "D'oh! ... no zaps were
+                // sent" right after a confirmed payment.
+                newPaymentRefusal = t(locale, 'restOfCard', {
                   message: error.localized(locale),
                 });
               } else {
