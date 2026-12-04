@@ -155,14 +155,22 @@ The backend already answers cross-origin requests (`cors()` in
 `https://getzapl.ie/portal` once the GitHub identity and connection redirects
 are meant to land there.
 
-People who have never used the bot in Teams have no LNbits user. The portal
-provisions one on first sign-in: `POST /api/lnbits/users/me` (the one gateway
-route that does not require an existing LNbits user) creates the user, keyed
-by the Entra `oid` in `external_id` like the bot does, and its empty
-`Allowance` and `Private` wallets. It moves no sats: the opening allowance
-(`LNBITS_INITIAL_ALLOWANCE`) remains the bot's doing, so a person set up this
-way can receive zaps at once and send them once their Allowance wallet is
-funded.
+People are kept in Zaplie's own directory (`people.json` under
+`ZAPLIE_DATA_DIR`, NWC connections encrypted with `ZAPLIE_STORE_KEY`), keyed
+by the Entra `oid`. The portal never creates wallet-backend users and never
+logs in to the wallet backend (see `docs/LNBITS_MIGRATION.adoc`); the bot
+still does both until the bot from
+https://github.com/knowall-ai/zaplie-bot/pull/560 is deployed. On first sign-in
+`POST /api/wallet/users/me` (the one gateway route that does not require an
+existing directory entry; `/api/lnbits/...` is still served as an alias)
+adds the person. An admin then gives them an Allowance wallet in *Settings →
+People and Allowance wallets → Add people*, either with the LNbits
+provisioner and a short-lived token, or by pasting an NWC connection. It
+moves no sats: the opening allowance is paid from the Fund wallet by the
+allowance extension. Each person registers the Lightning address of their own
+Private wallet on the portal's *Wallet* page. Those two pages arrive with
+https://github.com/knowall-ai/zaplie-bot/pull/561; the routes behind them
+(`/api/directory/admin`, `/api/directory/me`) are already served.
 
 The route serves exactly the people the bot serves. `tabs/backend/memberGate.js`
 mirrors `src/services/memberGate.ts`: members of the home tenant are
@@ -175,8 +183,10 @@ idToken: `tid` is the tenant and the optional claim `acct` is the role
 that is applied to the app registration (`teamsapp provision` outside
 production, or *Token configuration* in the Entra portal; see Day One for
 production) no token carries it and the route
-refuses everyone, by design. People who already have an LNbits user are not
-affected: only creation is gated.
+answers 403 for everyone, by design, including people who are already in
+the directory: `POST /api/wallet/users/me` is the portal's sign-in step, so
+nobody completes it while `acct` is missing. Pages that are guarded on
+their own still render.
 
 === Persistent application state
 
@@ -219,6 +229,65 @@ Back up and restore the data directory as an application-consistent unit:
   submissions: a reward key missing from a restored file pays again when its
   webhook is redelivered. Never delete or rewrite `processing`, `unknown` or
   `uncertain` records merely to make a retry succeed.
+
+The portal backend keeps its own stores under its own `ZAPLIE_DATA_DIR`, on
+the portal App Service, not the bot's. Back them up and restore them as one
+unit too:
+
+. Stop the portal backend before copying.
+. Copy `people.json` (the people directory), `zap-records.json` (Zaplie's
+  record of every zap and reward) and `lnbits-zap-idempotency.json` (the
+  portal's payment keys) together with the other JSON stores in that
+  directory; never copy `.lock` or `.tmp` artifacts.
+. Keep `ZAPLIE_STORE_KEY` with the backup, but not in it. The NWC
+  connections in `people.json` are sealed with that key, and in a deployed
+  backend it is an app setting (a Key Vault reference), not a file in the
+  directory. Keep it in Key Vault with soft delete on, and restore
+  `people.json` only together with the same value. With another key no
+  stored connection opens and every Allowance wallet must be linked again
+  (`docs/LNBITS_MIGRATION.adoc`, Rollback, *Store key*); the wallets and
+  their sats are not affected.
+. To restore, stop the bot and then the portal, and keep both stopped until
+  the last step. Preserve a copy of the current directory.
+. Restore the backup, and check that `ZAPLIE_STORE_KEY` is the value the
+  backup was made under.
+. Put the current `lnbits-zap-idempotency.json` and `pending-rewards.json`
+  back over the restored ones, from the copy you preserved, if they still
+  read (valid JSON; the first has `"version": 1` and a `records` object at
+  the top, the second a `pendingRewards` list). Never move these two
+  backward by choice. Each record in them stands alone, so the newest file
+  is correct beside older copies of the other stores: every key paid since
+  the backup still replays its first answer, and every reward queued since
+  is still queued.
+. If the current `pending-rewards.json` was lost or does not read, the
+  rewards queued since the backup are gone from the portal, and the bot
+  does not queue them again: it holds each as `pending` in
+  `bot-reward-ledger.json` and answers a redelivery from there. Compare the
+  ledger's `pending` entries (`response.recipient`,
+  `response.amountSats`) with the restored file (`recipientLabel`,
+  `amountSats`), counting repeats; the ones the file lacks are the newest
+  by `at`. For each, find its delivery in GitHub (*Settings → Webhooks →
+  Recent deliveries*) or the API request that sent it. If it can be sent
+  again, delete that ledger entry (it holds no budget reservation) and send
+  it again after the last step: the reward is queued again, or paid if the
+  recipient has linked GitHub since. If it cannot, leave the entry: it is
+  the only record of that recipient and amount.
+. If the current `lnbits-zap-idempotency.json` was lost or does not read,
+  the portal has forgotten every key it paid after the backup, and a
+  request that repeats one is new work: it pays again. A forgotten key
+  cannot be written back by hand (a record is filed under a digest of the
+  payer and the key), so stop each repeat where it starts, before the
+  portal starts:
+* Ask people to close any send-zap window of the portal that was open
+  before the portal stopped. It keeps the key of its last attempt while it
+  stays open, and pressing *Send* there again repeats that key.
+. Start the portal. Redo at once what the older files undid, removals
+  first: a person removed since the backup is back in `people.json` with
+  their wallet link (remove them again in Settings), and a webhook key
+  revoked since works again (revoke it again). Links and receive addresses
+  added since are gone and are added again. An older `zap-records.json`
+  only shortens the feed, the leaderboards and the reports: the payments
+  themselves are in the wallets. Then start the bot.
 
 A ledger's `.lock` is only ever held across local file I/O (a read, a JSON
 serialise and one synced rename), so a healthy hold lasts milliseconds. A lock
@@ -302,8 +371,9 @@ it cannot validate rather than guessing.
 as the reward ledger. The period is the one current when the bot processes the
 delivery, not the merge time. The bot reserves the amount before paying and
 refuses a reward that would take the period over the cap (`402`, nothing
-paid). Paid, pending and uncertain rewards keep their reservation; only a failure known to
-be before the payment releases it. A reservation that could not be released is
+paid). Paid and uncertain rewards keep their reservation. A pending reward
+holds none until it is paid. Only a failure known to be before the payment
+releases a reservation. A reservation that could not be released is
 logged (`reward budget could not release an unpaid reward`) and over-counts
 the period: it never over-pays. Periods older than about 13 months are pruned.
 The cap comes from the portal's reward policy or the `REWARDS_BUDGET_*`
@@ -323,6 +393,13 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 
 == Environment Variables
 
+NOTE: Until the bot from https://github.com/knowall-ai/zaplie-bot/pull/560 is
+deployed, the bot still logs in to LNbits. The rows marked _Bot_ for
+`LNBITS_NODE_URL`, `LNBITS_USERNAME`/`LNBITS_PASSWORD`, `LNBITS_ADMINKEY`,
+`LNBITS_INITIAL_ALLOWANCE` and `REWARDS_TREASURY_ADMINKEY` are its settings.
+The portal backend reads none of them, except `LNBITS_NODE_URL` when
+`LNBITS_URL` is unset.
+
 [cols="2,3,1"]
 |===
 | Variable | Description | Component
@@ -338,19 +415,60 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 | Entra ID app registration for SSO
 | Bot
 
+| `LNBITS_URL`
+| Base URL of the LNbits instance: the allowance extension (Fund), the
+  optional rewards store and the LNbits provisioner. `LNBITS_NODE_URL` is
+  still read when this is unset
+| Portal backend
+
+| `ZAPLIE_TREASURY_NWC`
+| NWC connection string of the Treasury wallet (owned by `zaplie.service`)
+  that automation rewards are paid from; budget = one reward period. From the
+  bot of https://github.com/knowall-ai/zaplie-bot/pull/560 on, the bot holds no
+  Treasury credential: it asks the portal to pay. Until then it still reads
+  `REWARDS_TREASURY_ADMINKEY` (see below)
+| Portal backend
+
+| `ZAPLIE_NWC_RELAYS`
+| Relays an NWC connection may use, comma-separated (`*` allows any).
+  Default: `wss://<public LNbits host>/nostrclient/api/v1/relay`
+| Portal backend
+
+| `ZAPLIE_STORE_KEY`
+| 64 hex characters (`openssl rand -hex 32`) that encrypt the NWC connections in
+  the people directory (`people.json`). Unset, one is generated into
+  `secrets.json` beside the data, in local development only: a deployed
+  backend (`NODE_ENV=production` or Azure App Service) refuses to open the
+  directory without it. Set it as a Key Vault reference so the data share
+  alone does not open the keys. Changing it makes the stored keys unreadable
+| Portal backend
+
+| `ZAPLIE_LIGHTNING_ADDRESS_DOMAINS`
+| Domains a person's Lightning address may use, comma-separated; `*` allows
+  any public domain. Default: the public LNbits host only, so zaps stay on
+  the instance. `*` checks DNS when the address is saved and paid, not at
+  connection time; use it only where the portal's outbound network cannot
+  reach private services
+| Portal backend
+
+| `ZAPLIE_REWARDS_STORE_ENABLED`
+| `true` turns on the rewards store, which needs the nostrmarket extension.
+  Off by default; an instance without the extension shows an empty store
+| Portal backend
+
 | `LNBITS_NODE_URL`
 | Base URL of the LNbits instance
-| Bot, Portal backend
+| Bot
 
 | `LNBITS_USERNAME`, `LNBITS_PASSWORD`
 | LNbits service-account credentials (`POST /api/v1/auth`) — server-side only,
   never with a `REACT_APP_` prefix
-| Bot, Portal backend
+| Bot
 
 | `LNBITS_ADMINKEY`
 | LNbits admin API key for wallet operations — server-side only, never with a
   `REACT_APP_` prefix
-| Bot, Portal backend
+| Bot
 
 | `LNBITS_INITIAL_ALLOWANCE`
 | Sats the bot grants to each user's Allowance wallet when it is created.
@@ -429,6 +547,11 @@ value stops the bot at startup. A failed grant is logged, not retried
 | Admin key of the LNbits treasury wallet that reward payouts are drawn from
 | Bot
 
+| `ZAPLIE_REWARDS_STORE_INKEY`
+| Invoice key the optional rewards store (nostrmarket) is read with, when
+  `ZAPLIE_REWARDS_STORE_ENABLED=true`
+| Portal backend
+
 | `REWARDS_MAX_AMOUNT_SATS`
 | Upper bound in sats for a single automated reward, base plus level bonus
   (default 10000). A malformed value fails closed — reward rules are rejected
@@ -452,6 +575,13 @@ value stops the bot at startup. A failed grant is logged, not retried
   rather than falling back to a wider ceiling
 | Portal backend
 
+| `ZAP_IDEMPOTENCY_TTL_DAYS`
+| How long the portal remembers a paid zap's idempotency key, in days
+  (default 30, minimum 2). A replayed key answers the stored payment; a
+  forgotten key is new work. The bot asks again about an unconfirmed zap for
+  24 hours, so a value below 2 is refused with a 503
+| Portal backend
+
 | `ALLOWANCE_FUND_ADMINKEY`
 | Admin key of the LNbits wallet the allowance extension pays weekly
   allowances from (the "Fund" wallet on the Zaplie account; never a wallet
@@ -470,7 +600,7 @@ value stops the bot at startup. A failed grant is logged, not retried
 
 | `LNBITS_PUBLIC_HOST`
 | Public host of LNbits that Lightning addresses are served on (for example
-  `bank.knowall.ai`). Defaults to the host of `LNBITS_NODE_URL`. The extension
+  `bank.knowall.ai`). Defaults to the host of `LNBITS_URL`. The extension
   pays over public HTTPS, so it must not be an internal address
 | Portal backend
 
@@ -535,10 +665,6 @@ value stops the bot at startup. A failed grant is logged, not retried
   manifest registers. The stored App client always uses the manifest callback
 | Portal backend
 
-| `TREASURY_USERNAME`
-| LNbits account that owns the treasury wallet used by portal payouts
-| Portal backend
-
 | `IDENTITY_STATE_SECRET`
 | HMAC key that signs the short-lived state token in the GitHub OAuth /
   identity-linking round trip (`backend/githubOAuthState.js`). If unset the
@@ -556,11 +682,16 @@ value stops the bot at startup. A failed grant is logged, not retried
   portable spelling: the bot expands `%HOME%` itself, so one value is correct
   on either OS and on any stamp. Consumers: every portal backend
   store honours it (`data.json`, identities, connections, pending rewards,
-  secrets, webhook keys, GitHub App credentials, the LNbits user directory);
+  secrets, webhook keys, GitHub App credentials, the people directory
+  `people.json`);
   the bot's zap and reward ledgers (`bot-zap-ledger.json`,
   `bot-reward-ledger.json`) read it too, and outside
   explicit development mode the bot refuses to start without it. Set it on
   both — a component that does not read it yet simply ignores it.
+  `people.json` and `zap-records.json` are written by one backend process. Do
+  not run two backend processes on the same `ZAPLIE_DATA_DIR`: there is no
+  lock on those files yet, and the later writer replaces the earlier one's
+  changes (https://github.com/knowall-ai/zaplie-bot/issues/570).
 | Bot, Portal backend
 
 | `ZAPLIE_LEDGER_STALE_LOCK_MS`
@@ -590,7 +721,7 @@ value stops the bot at startup. A failed grant is logged, not retried
   its own tenant. Comma-separated: `person@example.com`, `@example.com` for a
   whole domain, or an Entra object id. Empty or unset (the default): members
   only. Anonymous meeting participants are never served. The portal backend
-  reads the same setting for `POST /api/lnbits/users/me`
+  reads the same setting for `POST /api/wallet/users/me`
 | Bot, Portal backend
 
 | `FOUNDRY_PROJECT_ENDPOINT`, `FOUNDRY_MODEL`
@@ -616,7 +747,11 @@ never in tracked files.
 
 `REACT_APP_*` is a public compile-time namespace, not a secret store. The
 portal has no references to `REACT_APP_LNBITS_PASSWORD` or
-`REACT_APP_LNBITS_ADMINKEY`; build workflows must not supply them.
+`REACT_APP_LNBITS_ADMINKEY`; build workflows must not supply them. The deploy
+workflows fail if the built bundle names any LNbits credential
+(`LNBITS_API_TOKEN`, the Treasury or Fund credentials, `ZAPLIE_STORE_KEY`)
+or contains a `nostr+walletconnect://` string with a secret, so keep
+those names out of browser code, comments included: source maps carry them.
 
 [[Telemetry]]
 == Telemetry (Agents Portal)
@@ -738,11 +873,17 @@ Complete these once per new environment, right after the first deployment:
      Keep that role to a few trusted accounts, and test the gate with an
      ordinary unassigned user, not an administrator.
   .. Keep this list in step with the Teams app's availability (below).
-. *Prepare LNbits.* No extension is needed for provisioning: the bot creates
-  users through the core Users API, which requires an LNbits admin account.
-  Create the treasury wallet that funds automation rewards, fund it with one
-  budget period at most, and copy its admin key into
-  `REWARDS_TREASURY_ADMINKEY`. Then follow `docs/automation/README.md` to set
+. *Prepare LNbits.* Follow `docs/LNBITS_MIGRATION.adoc`: the portal uses an
+  ordinary, non-admin account (`zaplie.service`) and never logs in. Enable
+  the `lnurlp`, `allowance` and `nwcprovider` extensions for that account,
+  and create the Fund and Treasury wallets under it. Fund the Treasury with
+  one budget period at most, and put its NWC connection into
+  `ZAPLIE_TREASURY_NWC` (portal). Until the bot from
+  https://github.com/knowall-ai/zaplie-bot/pull/560 is deployed, the bot still
+  creates users through the core Users API with an LNbits admin account and
+  still reads `REWARDS_TREASURY_ADMINKEY` (bot), the Treasury wallet's admin
+  key. It cannot pay a reward against this portal, so deploy the two
+  together (`docs/LNBITS_MIGRATION.adoc`, "Before you start"). Then follow `docs/automation/README.md` to set
   `GITHUB_WEBHOOK_SECRET`, the reward amount, the budget and each repository
   webhook; nothing pays until the amount and the budget are set. Weekly
   allowances are paid by the LNbits

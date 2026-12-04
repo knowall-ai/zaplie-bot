@@ -94,6 +94,17 @@ test('planner: a new person gets a pay link and a schedule from the next anchor'
   assert.equal(result.summary.changes, 2);
 });
 
+test('planner: a recorded Allowance address needs no pay link and is what the schedule pays', () => {
+  // Since NWC Zaplie holds no Allowance wallet key: the operator created the
+  // pay link in LNbits and the directory recorded its address.
+  const result = plan({
+    people: [{ ...person(OID_A), lightningAddress: `team-a@${HOST}` }],
+    payLinks: {},
+  });
+  assert.deepEqual(kinds(result), ['create:']);
+  assert.equal(result.actions[0].body.lightning_address, `team-a@${HOST}`);
+});
+
 test('planner table: create, update, recreate, delete, dedupe, drift, paused, leaver, fund-full', () => {
   const cases = [
     {
@@ -397,7 +408,7 @@ test('planner: an empty LNbits user list never deletes every schedule', () => {
   assert.ok(result.blockers.some((blocker) => blocker.code === 'no-people'));
 });
 
-test('planner: an incomplete LNbits user list deletes no leaver and blocks apply', () => {
+test('planner: an incomplete people list deletes no unknown leaver and warns', () => {
   const allowances = [rowFor(OID_A), rowFor(OID_B, { id: 'r-bbbb' })];
   const state = {
     byPerson: { [OID_A]: written(rowFor(OID_A)), [OID_B]: written(rowFor(OID_B, { id: 'r-bbbb' })) },
@@ -405,7 +416,8 @@ test('planner: an incomplete LNbits user list deletes no leaver and blocks apply
   const result = plan({ allowances, state, peopleComplete: false });
   assert.deepEqual(kinds(result), ['defer:people-incomplete', 'noop:']);
   assert.equal(result.summary.deletes, 0);
-  assert.deepEqual(result.blockers.map((blocker) => blocker.code), ['people-incomplete']);
+  assert.deepEqual(result.blockers, []);
+  assert.deepEqual(result.warnings.map((warning) => warning.code), ['people-incomplete']);
   // Excluded people are the admin's choice, not inferred from the list.
   const excluded = plan({
     people: [person(OID_A), person(OID_B)],
@@ -448,18 +460,18 @@ test('planner output never contains a key', () => {
   assert.equal(/adminkey|inkey|X-Api-Key/i.test(text), false);
 });
 
-test('peopleFromUsers keeps oid users and flags duplicate LNbits users', () => {
+test('peopleFromUsers keeps directory entries keyed by Entra id and flags duplicates', () => {
   const people = peopleFromUsers([
-    { id: 'u1', external_id: OID_A.toUpperCase(), extra: { display_name: 'Ada' } },
-    { id: 'u2', external_id: OID_A },
+    { id: OID_A, external_id: OID_A.toUpperCase(), extra: { display_name: 'Ada' } },
+    { id: OID_A, external_id: OID_A },
     { id: 'u3', external_id: 'not-an-oid' },
-    { id: 'u4', extra: JSON.stringify({ aadObjectId: OID_B }) },
+    { id: OID_B, external_id: OID_B },
   ]);
   assert.deepEqual(
     people.map((p) => [p.oid, p.userId, p.displayName, Boolean(p.duplicate)]),
     [
-      [OID_A, 'u1', 'Ada', true],
-      [OID_B, 'u4', OID_B, false],
+      [OID_A, OID_A, 'Ada', true],
+      [OID_B, OID_B, OID_B, false],
     ],
   );
 });
@@ -857,7 +869,7 @@ test('run: only one sync at a time', async () => {
   await first;
 });
 
-test('run: a user list short of its total deletes nobody and refuses apply', async () => {
+test('run: a user list short of its total deletes nobody; apply leaves the unknown schedule untouched', async () => {
   const world = createWorld({ users: USERS });
   const store = tempStore();
   const data = { allowancePolicy: POLICY };
@@ -869,14 +881,22 @@ test('run: a user list short of its total deletes nobody and refuses apply', asy
   world.total = 2;
   const preview = await runAllowanceSync({ mode: 'dry' }, world.deps(data, store));
   assert.equal(preview.summary.deletes, 0);
-  assert.deepEqual(preview.blockers.map((blocker) => blocker.code), ['people-incomplete']);
+  assert.deepEqual(preview.blockers, []);
+  assert.deepEqual(preview.warnings.map((warning) => warning.code), ['people-incomplete']);
+  const rowB = world.rows.find((row) => row.name === `zaplie:${OID_B}`);
+  const before = JSON.stringify(rowB);
   const callsBefore = world.calls.length;
-  await assert.rejects(
-    () => runAllowanceSync({ mode: 'apply', confirmTotalSats: 50000 }, world.deps(data, store)),
-    (error) => error.status === 409 && error.code === 'people-incomplete',
+  await runAllowanceSync(
+    { mode: 'apply', confirmTotalSats: preview.summary.totalPerPeriodSats },
+    world.deps(data, store),
   );
-  assert.equal(world.calls.length, callsBefore);
+  assert.equal(
+    world.calls.slice(callsBefore).some((call) => call[1] === rowB.id),
+    false,
+    'the deferred row gets no call',
+  );
   assert.equal(world.rows.length, 2, 'no schedule was deleted');
+  assert.equal(JSON.stringify(world.rows.find((row) => row.id === rowB.id)), before);
 });
 
 test('run: lifting the kill switch after an anchor passed recreates from the next anchor', async () => {
@@ -982,4 +1002,237 @@ test('store: the lock is exclusive, names its holder, and only its holder releas
   held.release();
   assert.equal(fs.existsSync(clocked.lockPath), true, 'the old holder cannot release the new lock');
   taken.release();
+});
+
+test('planner: one person in an incomplete directory never turns six schedules into leavers', () => {
+  const oids = [OID_A, OID_B, OID_C, 'dddddddd-0000-4000-8000-000000000004', 'eeeeeeee-0000-4000-8000-000000000005', 'ffffffff-0000-4000-8000-000000000006'];
+  const result = plan({
+    people: [person(OID_A)],
+    payLinks: { [`w-${OID_A.slice(0, 4)}`]: linkFor(OID_A) },
+    allowances: oids.map((oid) => rowFor(oid)),
+    peopleComplete: false,
+  });
+  assert.equal(result.actions.filter((action) => action.kind === 'delete').length, 0);
+  assert.equal(result.actions.filter((action) => action.reason === 'people-incomplete').length, 5);
+  assert.deepEqual(result.blockers, []);
+  assert.deepEqual(result.warnings.map((w) => w.code), ['people-incomplete']);
+});
+
+test('planner: a removed person\'s schedule is a leaver even while the directory is not complete', () => {
+  const allowances = [rowFor(OID_A), rowFor(OID_B, { id: 'r-bbbb' }), rowFor(OID_C, { id: 'r-cccc' })];
+  const state = {
+    byPerson: {
+      [OID_A]: written(rowFor(OID_A)),
+      [OID_B]: written(rowFor(OID_B, { id: 'r-bbbb' })),
+      [OID_C]: written(rowFor(OID_C, { id: 'r-cccc' })),
+    },
+  };
+  const payLinks = { [`w-${OID_A.slice(0, 4)}`]: linkFor(OID_A), [`w-${OID_B.slice(0, 4)}`]: linkFor(OID_B) };
+  // Directory {A, B}, not complete, with a schedule for C: C is deferred.
+  const before = plan({ people: [person(OID_A), person(OID_B)], payLinks, allowances, state, peopleComplete: false });
+  assert.deepEqual(
+    before.actions.filter((action) => action.oid === OID_C).map((action) => `${action.kind}:${action.reason}`),
+    ['defer:people-incomplete'],
+  );
+  assert.deepEqual(before.blockers, []);
+  assert.deepEqual(before.warnings.map((warning) => warning.code), ['people-incomplete']);
+
+  // B is removed: B's schedule goes; C still waits for the list to be marked complete.
+  const after = plan({ people: [person(OID_A)], payLinks, allowances, state, peopleComplete: false, removedOids: [OID_B] });
+  const byOid = (oid) => after.actions.filter((action) => action.oid === oid).map((action) => `${action.kind}:${action.reason}`);
+  assert.deepEqual(byOid(OID_B), ['delete:leaver']);
+  assert.deepEqual(byOid(OID_C), ['defer:people-incomplete']);
+
+  // Once an admin marks the list complete, C is a leaver too.
+  const complete = plan({ people: [person(OID_A)], payLinks, allowances, state, peopleComplete: true, removedOids: [OID_B] });
+  assert.deepEqual(
+    complete.actions.filter((action) => action.kind === 'delete').map((action) => action.oid).sort(),
+    [OID_B, OID_C].sort(),
+  );
+  assert.deepEqual(complete.blockers, []);
+});
+
+test('planner: a removed person\'s schedule still waits for a payment in flight or an edit', () => {
+  const row = rowFor(OID_B, { id: 'r-bbbb', amount: 1 });
+  const result = plan({
+    allowances: [rowFor(OID_A), row],
+    state: { byPerson: { [OID_A]: written(rowFor(OID_A)), [OID_B]: written(rowFor(OID_B, { id: 'r-bbbb' })) } },
+    peopleComplete: false,
+    removedOids: [OID_B],
+  });
+  assert.deepEqual(
+    result.actions.filter((action) => action.oid === OID_B).map((action) => `${action.kind}:${action.reason}`),
+    ['drift:leaver-edited'],
+  );
+
+  const inFlight = plan({
+    allowances: [rowFor(OID_A), rowFor(OID_B, { id: 'r-bbbb', pending_payment_hash: 'h' })],
+    state: { byPerson: { [OID_A]: written(rowFor(OID_A)), [OID_B]: written(rowFor(OID_B, { id: 'r-bbbb' })) } },
+    peopleComplete: false,
+    removedOids: [OID_B],
+  });
+  assert.deepEqual(
+    inFlight.actions.filter((action) => action.oid === OID_B).map((action) => `${action.kind}:${action.reason}`),
+    ['defer:payment-in-flight'],
+  );
+});
+
+test('run: the tombstones the directory reports reach the planner', async () => {
+  const { gatherSnapshot: gather } = require('./allowanceSync');
+  const gathered = await gather({
+    policy: POLICY,
+    env: {},
+    listUsers: async () => ({ users: [], total: 0, complete: false, removed: [OID_B, 'not-an-oid'] }),
+    listWallets: async () => [],
+  });
+  assert.deepEqual(gathered.snapshot.removedOids, [OID_B]);
+});
+
+test('planner: without a public host nothing is blocked when every address is recorded', () => {
+  const recorded = plan({
+    people: [{ ...person(OID_A), lightningAddress: `team-a@${HOST}` }],
+    payLinks: {},
+    publicHost: undefined,
+  });
+  assert.deepEqual(recorded.blockers, []);
+  const unrecorded = plan({ publicHost: undefined });
+  assert.deepEqual(unrecorded.blockers.map((blocker) => blocker.code), ['no-public-host']);
+});
+
+test('planner: removing the last person deletes their schedule', () => {
+  const result = plan({
+    people: [],
+    allowances: [rowFor(OID_A)],
+    state: { byPerson: { [OID_A]: written(rowFor(OID_A)) } },
+    peopleComplete: false,
+    removedOids: [OID_A],
+  });
+  assert.deepEqual(kinds(result), ['delete:leaver']);
+  assert.deepEqual(result.blockers, []);
+});
+
+test('planner: an empty list still blocks schedules nobody removed', () => {
+  const allowances = [rowFor(OID_A), rowFor(OID_B, { id: 'r-bbbb' })];
+  const state = {
+    byPerson: { [OID_A]: written(rowFor(OID_A)), [OID_B]: written(rowFor(OID_B, { id: 'r-bbbb' })) },
+  };
+  const result = plan({ people: [], allowances, state, removedOids: [OID_A], peopleComplete: true });
+  assert.ok(result.blockers.some((blocker) => blocker.code === 'no-people'));
+  assert.match(
+    result.blockers.find((blocker) => blocker.code === 'no-people').message,
+    /The people list is empty while schedules exist; refusing to delete them all/,
+  );
+});
+
+test('planner: an incomplete list leaves an unlisted person\'s duplicate schedules alone', () => {
+  const dupe = (oid) => rowFor(oid, { id: `r-${oid.slice(0, 4)}-2`, created_at: '2026-10-28T11:00:00+00:00' });
+  const byOid = (result, oid) => result.actions.filter((action) => action.oid === oid).map((action) => `${action.kind}:${action.reason}`);
+  const allowances = [rowFor(OID_A), dupe(OID_A), rowFor(OID_B), dupe(OID_B)];
+  const state = { byPerson: { [OID_A]: written(rowFor(OID_A)), [OID_B]: written(rowFor(OID_B)) } };
+
+  // A is listed, B is not, and the list is short of its total.
+  const result = plan({ allowances, state, peopleComplete: false });
+  assert.deepEqual(byOid(result, OID_B).sort(), ['defer:people-incomplete', 'defer:people-incomplete']);
+  assert.equal(result.actions.some((action) => action.kind === 'delete' && action.oid === OID_B), false);
+  assert.match(result.warnings.find((warning) => warning.code === 'people-incomplete').message, /^2 schedule/);
+  // A listed person's duplicate is still reconciled.
+  assert.ok(byOid(result, OID_A).includes('delete:duplicate'));
+
+  // A removed person's duplicates both go.
+  const removed = plan({ allowances, state, peopleComplete: false, removedOids: [OID_B] });
+  assert.deepEqual(byOid(removed, OID_B).sort(), ['delete:duplicate', 'delete:leaver']);
+
+  // A complete directory reconciles the duplicate too.
+  const complete = plan({ allowances, state, peopleComplete: true });
+  assert.ok(byOid(complete, OID_B).includes('delete:duplicate'));
+});
+
+test('planner: an empty incomplete list lets an admin\'s removal through and defers the unknown', () => {
+  const allowances = [rowFor(OID_B), rowFor(OID_C)];
+  const state = { byPerson: { [OID_B]: written(rowFor(OID_B)), [OID_C]: written(rowFor(OID_C)) } };
+  const result = plan({ people: [], payLinks: {}, allowances, state, peopleComplete: false, removedOids: [OID_B] });
+  assert.deepEqual(result.blockers, []);
+  assert.deepEqual(
+    result.actions.map((action) => `${action.oid}:${action.kind}`),
+    [`${OID_B}:delete`, `${OID_C}:defer`],
+  );
+
+  // A complete empty list with a schedule nobody removed is still refused.
+  const complete = plan({ people: [], payLinks: {}, allowances: [rowFor(OID_C)], state, peopleComplete: true });
+  assert.deepEqual(complete.blockers.map((blocker) => blocker.code), ['no-people']);
+});
+
+test('run: an empty incomplete list deletes a removed person\'s schedule and leaves the unknown one', async () => {
+  const users = [...USERS, { id: 'u3', external_id: OID_C, extra: { display_name: 'Cy' } }];
+  const world = createWorld({ users });
+  const store = tempStore();
+  const data = { allowancePolicy: POLICY };
+  await runAllowanceSync({ mode: 'apply', confirmTotalSats: 75000 }, world.deps(data, store));
+  const rowOf = (oid) => world.rows.find((row) => row.name === `zaplie:${oid}`);
+  const rowA = rowOf(OID_A).id;
+  const rowB = rowOf(OID_B).id;
+  const rowC = rowOf(OID_C).id;
+
+  // Nobody listed, A and B removed by an admin, C unknown, list not complete.
+  world.listUsers = async () => ({ users: [], total: 3, complete: false, removed: [OID_A, OID_B] });
+  const preview = await runAllowanceSync({ mode: 'dry' }, world.deps(data, store));
+  assert.deepEqual(preview.blockers, []);
+  const callsBefore = world.calls.length;
+  await runAllowanceSync(
+    { mode: 'apply', confirmTotalSats: preview.summary.totalPerPeriodSats },
+    world.deps(data, store),
+  );
+  const made = world.calls.slice(callsBefore);
+  assert.ok(made.some((call) => call[0] === 'delete' && call[1] === rowA));
+  assert.ok(made.some((call) => call[0] === 'delete' && call[1] === rowB));
+  assert.equal(made.some((call) => call[1] === rowC), false, 'C\'s row gets no call');
+  assert.ok(rowOf(OID_C));
+});
+
+test('run: removing the last person deletes their schedule on apply', async () => {
+  const world = createWorld({ users: USERS.slice(0, 1) });
+  const store = tempStore();
+  const data = { allowancePolicy: POLICY };
+  await runAllowanceSync({ mode: 'apply', confirmTotalSats: 25000 }, world.deps(data, store));
+  assert.equal(world.rows.length, 1);
+  const rowId = world.rows[0].id;
+
+  // The directory is empty now, with a tombstone for the one person.
+  world.listUsers = async () => ({ users: [], total: 0, complete: true, removed: [OID_A] });
+  const preview = await runAllowanceSync({ mode: 'dry' }, world.deps(data, store));
+  assert.deepEqual(preview.blockers, []);
+  await runAllowanceSync(
+    { mode: 'apply', confirmTotalSats: preview.summary.totalPerPeriodSats },
+    world.deps(data, store),
+  );
+  assert.ok(world.calls.some((call) => call[0] === 'delete' && call[1] === rowId));
+  assert.equal(world.rows.length, 0);
+});
+
+test('run: an explicit removal applies while another schedule is unknown to an incomplete list', async () => {
+  const users = [...USERS, { id: 'u3', external_id: OID_C, extra: { display_name: 'Cy' } }];
+  const world = createWorld({ users });
+  const store = tempStore();
+  const data = { allowancePolicy: POLICY };
+  await runAllowanceSync({ mode: 'apply', confirmTotalSats: 75000 }, world.deps(data, store));
+  assert.equal(world.rows.length, 3);
+  const rowOf = (oid) => world.rows.find((row) => row.name === `zaplie:${oid}`);
+  const rowB = rowOf(OID_B).id;
+  const rowC = rowOf(OID_C).id;
+
+  // Directory {A}, B removed by an admin, C unknown, list not complete.
+  world.listUsers = async () => ({ users: users.slice(0, 1), total: 3, complete: false, removed: [OID_B] });
+  const preview = await runAllowanceSync({ mode: 'dry' }, world.deps(data, store));
+  assert.deepEqual(preview.blockers, []);
+  assert.ok(preview.warnings.some((warning) => warning.code === 'people-incomplete'));
+  const callsBefore = world.calls.length;
+  await runAllowanceSync(
+    { mode: 'apply', confirmTotalSats: preview.summary.totalPerPeriodSats },
+    world.deps(data, store),
+  );
+  const made = world.calls.slice(callsBefore);
+  assert.ok(made.some((call) => call[0] === 'delete' && call[1] === rowB), 'B\'s schedule is deleted');
+  assert.equal(made.some((call) => call[1] === rowC), false, 'C\'s row gets no call');
+  assert.ok(rowOf(OID_C), 'C\'s schedule is untouched');
+  assert.equal(rowOf(OID_B), undefined);
 });

@@ -36,6 +36,8 @@ tabs/backend/lnbits-zap-idempotency.json
 tabs/backend/lnbits-zap-idempotency.json.lock
 tabs/backend/lnbits-zap-idempotency.json.lock.stale.*
 tabs/backend/lnbits-zap-idempotency.json.*.tmp
+tabs/backend/zap-records.json
+tabs/backend/*.json.*.tmp
 tabs/backend/webhook-keys.json
 tabs/backend/data.json
 tabs/backend/allowance-sync.json
@@ -60,6 +62,8 @@ docs/TECHNICAL_SOLUTION_DOCUMENT.pdf
 docs/.asciidoctor/
 tabs/backend/github-app-credentials.json
 tabs/backend/secrets.json
+tabs/backend/people.json
+tabs/backend/people.json.*.tmp
 
 # Python cache (assets/agent/scripts)
 __pycache__/

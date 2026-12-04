@@ -43,12 +43,22 @@ only here; values live in App Service settings and nowhere else.
 
 Rewards are paid from a dedicated treasury, never from a teammate's Allowance:
 
-1. In LNbits, create a user named `automation` (lower case) with one wallet.
-   Do not name it `Allowance`. The portal finds the treasury by that username;
-   set `TREASURY_USERNAME` on the portal backend if you use another name.
+1. In LNbits, signed in as `zaplie.service`, create a wallet named
+   `Treasury` (the existing `Zaplie` wallet may be reused). Do not name it
+   `Allowance`.
 2. Fund it with **one budget period at most**. The bot's budget ledger is the
    first limit; the wallet balance is the second, independent one.
-3. Set `REWARDS_TREASURY_ADMINKEY` to that wallet's **Admin key**.
+3. On that wallet create an NWC connection (*NWC Provider*): permissions pay,
+   invoice, lookup, history, balance and info; budget = one budget period.
+   Set `ZAPLIE_TREASURY_NWC` on the portal backend to its connection string.
+   Rewards go only to directory members, at their registered Lightning
+   address.
+4. Until the bot from https://github.com/knowall-ai/zaplie-bot/pull/560 is
+   deployed, the bot still reads `REWARDS_TREASURY_ADMINKEY` (that wallet's
+   **Admin key**) and fails every reward without it. It cannot pay a linked
+   person against this portal, whose `/api/identities/resolve` no longer
+   returns an LNbits user: deploy that bot together with this portal
+   (`docs/LNBITS_MIGRATION.adoc`, "Before you start").
 
 Payments carry the memo `GitHub: PR #<n> merged - <title>` and show as sent by
 "Automation" in the recipient's transaction log.
@@ -234,10 +244,12 @@ persist them alongside the automation event.
 
 Every person's Allowance wallet is topped up on a schedule by the LNbits
 [allowance extension](https://github.com/BenGWeeks/allowance), paying from a
-"Fund" wallet. Zaplie never pays: the portal backend only keeps one schedule
-per person in the extension (named `zaplie:<oid>`) and one pay link per
-Allowance wallet (Lightning address `zaplie-<first 12 hex of the oid>@<LNbits
-host>`). See `docs/SOLUTION_DESIGN.adoc`, "Weekly allowances".
+"Fund" wallet. Zaplie never pays: the sync keeps one schedule per person in
+the extension (named `zaplie:<oid>`), paying the Lightning address recorded
+for that person's Allowance wallet when they were onboarded (`zaplie-<first 12
+hex of the oid>@<LNbits host>` when *Add people* created it). The sync does
+not create or edit pay links. See `docs/SOLUTION_DESIGN.adoc`, "Weekly
+allowances".
 
 Nothing is created or paid until an admin stores an **enabled** policy with an
 amount, period, anchor, time and time zone. There are no built-in amounts or
@@ -251,9 +263,9 @@ In LNbits (super user):
 2. Enable it for the **Zaplie** account, and create a wallet named `Fund` on
    that account. Never name it `Allowance` or `Private`, and never use a wallet
    that belongs to a person; the sync refuses both.
-3. Enable **LNURLp** for every person's LNbits user, and add it to the default
-   extensions for new users. A person without it is skipped (the pay link is
-   refused) and the rest of the run carries on.
+3. Enable **LNURLp** on the account that owns the Allowance wallets
+   (`zaplie.service`), not on each person's account: every Allowance wallet's
+   `zaplie-<oid>` pay link lives there (docs/LNBITS_MIGRATION.adoc).
 4. Fund the `Fund` wallet with at least one period (amount × people). Apply is
    refused below one period unless `--allow-underfunded` is given, and warns
    below two.
@@ -264,7 +276,7 @@ settings):
 | Setting | Purpose |
 | --- | --- |
 | `ALLOWANCE_FUND_ADMINKEY` | Admin key of the `Fund` wallet. Comma-separated for more than one Fund wallet (100 schedules each). Unset: preview only, apply refused. |
-| `LNBITS_PUBLIC_HOST` | The public LNbits host the extension pays over HTTPS, for example `bank.knowall.ai`. Defaults to the host of `LNBITS_NODE_URL`. |
+| `LNBITS_PUBLIC_HOST` | The public LNbits host the extension pays over HTTPS, for example `bank.knowall.ai`. Defaults to the host of `LNBITS_URL`. |
 | `ALLOWANCE_MAX_AMOUNT_SATS` | Optional ceiling per person per period (default 100000). |
 | `ALLOWANCE_SYNC_INTERVAL_MINUTES` | Optional. How often the automatic sync runs (default 360; `0` turns it off). |
 | `ALLOWANCE_SYNC_DISABLED` | Optional. `true` stops the automatic sync. |
@@ -282,7 +294,9 @@ policy, the Fund balance, the extension's health and the last run. Only a
    (409) if its own plan now has a different total, and the preview must be
    run again. An underfunded Fund needs the explicit tick to go ahead, and so
    does a mass delete of leavers ("These people have left LNbits"). An
-   incomplete LNbits user list cannot be overridden: preview again later.
+   incomplete people list is a warning, not a block: the schedules of people
+   missing from it are left alone, except those of a person an admin removed
+   (see the two checks below), and the rest of the plan applies.
    While another sync holds the lock (the CLI or the automatic one), preview
    and apply answer 409 `busy`; try again when it finishes.
 
@@ -307,9 +321,11 @@ Run it on the portal App Service (Linux, SSH console), so it reads the same
 
 ```bash
 cd /home/site/wwwroot      # the deployed tabs/ folder
-# If `printenv LNBITS_NODE_URL` prints nothing in this shell, load the app
-# settings it needs from the app process (prints nothing):
-while IFS= read -r line; do export "$line"; done < <(tr '\0' '\n' < /proc/1/environ | grep -E '^(LNBITS_|ALLOWANCE_|ZAPLIE_DATA_DIR=)')
+# Load the app settings the CLI needs from the app process. Run it every
+# time: a shell can have LNBITS_NODE_URL and still lack ZAPLIE_STORE_KEY
+# (prints nothing):
+while IFS= read -r line; do export "$line"; done < <(tr '\0' '\n' < /proc/1/environ | grep -E '^(LNBITS_|ALLOWANCE_|ZAPLIE_DATA_DIR=|ZAPLIE_STORE_KEY=)')
+# ZAPLIE_STORE_KEY is needed too: the sync reads people.json, which it seals.
 ```
 
 1. Write the policy agreed with the Product Owner to a file. Every value is a
@@ -366,13 +382,38 @@ and one still ahead is reactivated in place.
 
 To leave someone out, add their Entra object id to `excludedOids`; their
 schedule is deleted on the next apply.
+While the policy is disabled nothing is deleted, for a leaver or an excluded
+person either: the schedule is paused with the rest, and a later apply
+deletes it once the policy is enabled again, under the checks below.
 
-Two blockers protect against deleting schedules by mistake. `BLOCKED: LNbits
-returned fewer users than it announced` (`people-incomplete`): the user list
-came back short, so nobody missing from it is treated as a leaver; preview
-again later. `BLOCKED: ... leaver schedules would be deleted` (`mass-delete`):
-more than max(5, 10%) of the schedules would go as leavers. Check that those
-people really left LNbits; only then apply with `--allow-mass-delete`.
+Two checks protect against deleting schedules by mistake. A warning
+(`people-incomplete`): a schedule exists for someone who is not in the people
+list, and the list has not been marked complete, so that person is not
+treated as a leaver; their schedules (duplicates included) are left as they
+are and the rest of the plan applies. The warning clears on the next preview
+once every person with a schedule is in the people list, or once an admin
+presses *Mark the people list complete* in Settings, People, whichever comes
+first. A person an admin removed is a proven leaver, so their main schedule
+(the oldest `zaplie:<oid>` row) is deleted even while the list is incomplete,
+with the exceptions that apply to any leaver's main schedule: a schedule
+edited by hand since Zaplie last wrote it stays, as a `drift` line
+(`leaver-edited`), until you apply with `--overwrite-drift`, which for a
+leaver deletes it; a schedule with a payment in flight is a `defer` line
+(`payment-in-flight`) and is deleted by a later sync once that payment has
+finished; a schedule on a Fund wallet Zaplie does not manage is a `skip`. Any
+further row for the same person is a duplicate and is deleted at apply as a
+`delete` line with reason `duplicate`, whether or not it was edited by hand;
+`--overwrite-drift` plays no part. Only a payment in flight (`defer`) or a
+Fund wallet Zaplie does not manage (`skip`) holds a duplicate back. After
+removing someone, look in the preview for lines with their id before you
+apply: a `delete` line for a duplicate is expected; a `drift`, `defer` or
+`skip` line means that schedule still pays.
+
+`BLOCKED: ... leaver schedules would be deleted` (`mass-delete`): more than
+max(5, 10% of the people who have a Zaplie schedule) would lose their
+schedule as leavers. People are counted, not schedules: with 100 schedules
+for 50 people the limit is 5. Check that those people really left LNbits;
+only then apply with `--allow-mass-delete`.
 
 `drift` lines are schedules someone changed by hand in the extension; they are
 reported, not overwritten. `--overwrite-drift` puts them back to the policy.

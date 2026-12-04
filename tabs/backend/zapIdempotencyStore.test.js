@@ -8,7 +8,7 @@ const {
   requestDigest,
   scopeDigest,
   __testing: { breakStaleLock },
-} = require('./lnbitsZapIdempotencyStore');
+} = require('./zapIdempotencyStore');
 
 const tempStore = (t, prefix) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -130,6 +130,29 @@ test('a malformed TTL fails the request instead of sweeping the wrong records', 
   );
 });
 
+test('a TTL shorter than two days is refused: the bot re-asks for 24 hours', async (t) => {
+  const storePath = tempStore(t, 'zaplie-zap-ttl-floor-');
+  const original = process.env.ZAP_IDEMPOTENCY_TTL_DAYS;
+  t.after(() => {
+    if (original === undefined) delete process.env.ZAP_IDEMPOTENCY_TTL_DAYS;
+    else process.env.ZAP_IDEMPOTENCY_TTL_DAYS = original;
+  });
+  const store = createZapIdempotencyStore({ storePath });
+  for (const days of ['1', '1.5', '0.5']) {
+    process.env.ZAP_IDEMPOTENCY_TTL_DAYS = days;
+    await assert.rejects(
+      store.begin({ scope: scopeFor('floor-key-0000001'), requestHash: hashFor(1) }),
+      (error) =>
+        error.status === 503 &&
+        error.message ===
+          'ZAP_IDEMPOTENCY_TTL_DAYS must be at least 2 days: the bot asks again about an unconfirmed zap for 24 hours',
+    );
+  }
+  process.env.ZAP_IDEMPOTENCY_TTL_DAYS = '2';
+  const started = await store.begin({ scope: scopeFor('floor-key-0000001'), requestHash: hashFor(1) });
+  assert.equal(started.state, 'started');
+});
+
 test('payment identifiers recorded before paying survive a poisoned key', async (t) => {
   const storePath = tempStore(t, 'zaplie-zap-attach-');
   const store = createZapIdempotencyStore({ storePath });
@@ -169,6 +192,26 @@ test('markOutcomeUnknown keeps both identifiers for reconciliation', async (t) =
     state: 'outcome_unknown',
     payment: { invoiceId: 'invoice-8', paymentHash: 'hash-8' },
   });
+});
+
+test('markOutcomeUnknown leaves a succeeded record as it is', async (t) => {
+  const storePath = tempStore(t, 'zaplie-zap-unknown-succeeded-');
+  const store = createZapIdempotencyStore({ storePath });
+  const scope = scopeFor('succeeded-key-00001');
+  const requestHash = hashFor(20);
+  const result = { payment_hash: 'h1', checking_id: 'h1' };
+
+  await store.begin({ scope, requestHash });
+  await store.complete({ scope, requestHash, result });
+
+  // complete() can store `succeeded` and still reject on its lock cleanup;
+  // the caller then marks the outcome unknown, which must not downgrade it.
+  assert.deepEqual(await store.markOutcomeUnknown({ scope, requestHash, result }), {
+    state: 'succeeded',
+    result,
+  });
+  assert.equal(readRecords(storePath)[scope].state, 'succeeded');
+  assert.deepEqual(await store.begin({ scope, requestHash }), { state: 'replay', result });
 });
 
 test('only one waiter breaks a stale lock', async (t) => {
