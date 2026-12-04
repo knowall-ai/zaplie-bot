@@ -78,7 +78,9 @@ balance, and the remaining budget only for a wallet that reports it.
   *Actions* that both workflows still show as disabled: if one was enabled
   again, merging deploys. Do not deploy from `main` between the first and the
   last of the three PRs; until the last one is in, `main` has the new backend
-  under the old portal pages. Finish Phase A and Phase B before the deploy.
+  under the old portal pages. Finish Phase A and the additions of Phase B
+  before the deploy. The removals of Phase B come after it (Phase C, last
+  step).
 * Be on the WireGuard VPN (or the LAN) for anything an LNbits *admin* does:
   the proxy blocks `/users` and `/admin` from outside. That covers making an
   extension available on the instance and opening another account's wallet.
@@ -141,10 +143,11 @@ into a shell history you do not control.
 | `ALLOWANCE_MAX_AMOUNT_SATS` | optional ceiling for one allowance (default 100000); provisioned pay links accept at least this. Before raising it, raise `max` on the existing `zaplie-<oid>` pay links in LNbits, then raise the policy amount
 |===
 
-Remove: `LNBITS_USERNAME`, `LNBITS_PASSWORD`, `LNBITS_ADMINKEY`,
-`LNBITS_API_TOKEN`, `TREASURY_USERNAME`, `ZAPLIE_TREASURY_INKEY` (and
-`LNBITS_NODE_URL` once `LNBITS_URL` is set). No standing LNbits token is
-configured anywhere.
+Remove, only after Phase C (the new portal runs and its checks pass):
+`LNBITS_USERNAME`, `LNBITS_PASSWORD`, `LNBITS_ADMINKEY`, `LNBITS_API_TOKEN`,
+`TREASURY_USERNAME`, `ZAPLIE_TREASURY_INKEY` (and `LNBITS_NODE_URL` once
+`LNBITS_URL` is set). The portal that runs until then still reads them. No
+standing LNbits token is configured anywhere.
 
 *One instance.* The web app must run a single instance (no scale-out): the
 JSON stores (`people.json`, `zap-records.json`, the idempotency file) are safe
@@ -169,14 +172,18 @@ Nothing to add: the bot holds no wallet setting. `WEBSITE_API_URL` (https)
 and `TAB_BACKEND_TOKEN` (the new value above) are now required for every
 turn, because they reach the people directory and pay through the portal.
 
-Remove: `LNBITS_NODE_URL`, `LNBITS_URL`, `LNBITS_USERNAME`,
-`LNBITS_PASSWORD`, `LNBITS_ADMINKEY`, `LNBITS_INITIAL_ALLOWANCE`,
-`LNBITS_API_TOKEN`, `REWARDS_TREASURY_ADMINKEY`, `ZAPLIE_TREASURY_ADMINKEY`.
+Remove, only after the new bot runs (Phase C): `LNBITS_NODE_URL`,
+`LNBITS_URL`, `LNBITS_USERNAME`, `LNBITS_PASSWORD`, `LNBITS_ADMINKEY`,
+`LNBITS_INITIAL_ALLOWANCE`, `LNBITS_API_TOKEN`, `REWARDS_TREASURY_ADMINKEY`,
+`ZAPLIE_TREASURY_ADMINKEY`. The old bot needs them until then.
 
-=== zaplie-test-webapp (RG `ka-zaplie-prod`)
+=== Test portal (zaplie-test-webapp, RG `ka-zaplie-prod`)
 
-As for `zaplie-prod-webapp`, with the test values and its own
-`ZAPLIE_STORE_KEY` and Treasury connection (never share them between
+The test portal as Azure lists it (checked 4 Dec 2026). The test workflow
+(`.github/workflows/Azure_App_Service_zaplie-test.yml`) still names app
+`zaplie-dev` in `rg-zaplie-dev`, which Azure does not list; set the values on
+the app Azure lists. As for `zaplie-prod-webapp`, with the test values and its
+own `ZAPLIE_STORE_KEY` and Treasury connection (never share them between
 environments).
 
 === Example commands (do not run with real values in a shared shell)
@@ -188,6 +195,7 @@ az webapp config appsettings set -g ka-zaplie-prod -n zaplie-prod-webapp --setti
   LNBITS_URL=https://bank.knowall.ai \
   ZAPLIE_STORE_KEY='@Microsoft.KeyVault(SecretUri=<secret-uri>)' \
   ZAPLIE_TREASURY_NWC='@Microsoft.KeyVault(SecretUri=<secret-uri>)'
+# After Phase C only:
 az webapp config appsettings delete -g ka-zaplie-prod -n zaplie-prod-webapp \
   --setting-names LNBITS_USERNAME LNBITS_PASSWORD LNBITS_ADMINKEY LNBITS_API_TOKEN TREASURY_USERNAME
 ----
@@ -204,6 +212,10 @@ az webapp config appsettings delete -g ka-zaplie-prod -n zaplie-prod-webapp \
   recipient against the new portal (the portal no longer returns an LNbits
   user id), so do not leave the gap open across a working day. Message it
   `show my balance`.
+. Once both checks pass, remove the old settings listed under *Remove* in
+  Phase B from both apps and restart them. Keep their values in Key Vault or
+  the secure note until the verification below has passed (they are what a
+  rollback restores).
 
 [[onboarding]]
 == Phase D: onboard people (Settings → People and Allowance wallets → Add people)
