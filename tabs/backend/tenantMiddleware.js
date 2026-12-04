@@ -9,8 +9,9 @@
 //   * the bot's shared-token calls: X-Zaplie-Tenant, which must name an
 //     allowed tenant (absent: the home tenant). Only the bot's own token
 //     makes the header count: anyone else stays in the home tenant;
-//   * anything else (public reads, invalid tokens the route will refuse):
-//     the home tenant.
+//   * anything else (no credential, or a credential that is not a Bearer
+//     token): the home tenant. A Bearer token that does not verify is
+//     refused here (401).
 const { createHash, timingSafeEqual } = require('crypto');
 const { extractBearerToken, verifyMsalPayload: defaultVerify } = require('./msalValidator');
 const { isPlatformOperator } = require('./adminRoles');
@@ -56,8 +57,12 @@ const createTenantMiddleware = ({ verifyMsalPayload = defaultVerify } = {}) => a
         }
         req.zaplie = { tid: actAs, actingAsPlatform: true };
       }
-    } catch (_error) {
-      // The route verifies again and answers 401; until then, the home tenant.
+    } catch (error) {
+      // One answer per request: a token that fails here is never given a
+      // second chance by a route, which would then act as the home tenant.
+      console.error('MSAL token validation failed:', error.message);
+      res.status(401).json({ error: 'invalid token' });
+      return;
     }
   } else if (isBotToken(req.headers.authorization)) {
     const named = req.get('X-Zaplie-Tenant');

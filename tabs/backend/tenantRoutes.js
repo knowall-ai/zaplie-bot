@@ -10,7 +10,7 @@
 const express = require('express');
 const { verifyMsalClaims, extractBearerToken } = require('./msalValidator');
 const { isPlatformOperator, isSetupAdmin, isZaplieAdmin } = require('./adminRoles');
-const { allowedTenants, homeTenant } = require('./tenantConfig');
+const { allowedTenants, homeTenant, normalizeTid } = require('./tenantConfig');
 const { currentTenant, runWithTenant } = require('./tenantContext');
 const { readTenantSettings, updateTenantSettings } = require('./tenantSettingsStore');
 const { peopleStore } = require('./peopleStore');
@@ -24,13 +24,20 @@ const createTenantRouter = ({ verifyClaims = verifyMsalClaims } = {}) => {
       res.status(401).json({ error: 'missing bearer token' });
       return null;
     }
+    let claims;
     try {
-      return await verifyClaims(token);
+      claims = await verifyClaims(token);
     } catch (error) {
       console.error('MSAL token validation failed:', error.message);
       res.status(401).json({ error: 'invalid token' });
       return null;
     }
+    // The token's organisation must be the one the request runs as.
+    if (req.zaplie && !req.zaplie.actingAsPlatform && normalizeTid(claims.tid) !== req.zaplie.tid) {
+      res.status(403).json({ error: 'token tenant does not match the request tenant' });
+      return null;
+    }
+    return claims;
   };
 
   router.get('/me', async (req, res) => {

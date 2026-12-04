@@ -23,7 +23,8 @@ const { after, before, test } = require('node:test');
 const express = require('express');
 const { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } = require('jose');
 const { setKeyResolverForTests, verifyMsalPayload } = require('./msalValidator');
-const { requireHomeTenant, tenantMiddleware } = require('./tenantMiddleware');
+const { createTenantMiddleware, requireHomeTenant, tenantMiddleware } = require('./tenantMiddleware');
+const { requireAdmin } = require('./adminAuth');
 const { createDirectoryRouter } = require('./directoryRoutes');
 const tenantRoutes = require('./tenantRoutes');
 const { runWithTenant } = require('./tenantContext');
@@ -80,8 +81,8 @@ after(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-const call = async (method, route, bearer, { body, headers = {} } = {}) => {
-  const response = await fetch(`${base}${route}`, {
+const call = async (method, route, bearer, { body, headers = {}, at = base } = {}) => {
+  const response = await fetch(`${at}${route}`, {
     method,
     headers: {
       ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
@@ -236,4 +237,89 @@ test('another organisation has no Treasury: its reward is refused before anythin
   } finally {
     delete process.env.ZAPLIE_TREASURY_NWC;
   }
+});
+
+// A second app on its own port, for the cases the shared app cannot stand
+// for (a different middleware); closed when the callback is done.
+const withApp = async (mount, run) => {
+  const app = express();
+  app.use(express.json());
+  mount(app);
+  const other = await new Promise((resolve) => {
+    const listening = app.listen(0, () => resolve(listening));
+  });
+  try {
+    return await run(`http://127.0.0.1:${other.address().port}/api`);
+  } finally {
+    other.closeAllConnections?.();
+    await new Promise((resolve) => other.close(resolve));
+  }
+};
+
+test('a Bearer token the middleware could not verify is refused, not served as the home organisation', async () => {
+  const customerAdmin = await token(CUSTOMER, { oid: OID(2), roles: ['Zaplie.Admin'] });
+  await withApp(
+    (app) => {
+      app.use(
+        '/api',
+        createTenantMiddleware({
+          verifyMsalPayload: async () => {
+            throw new Error('keys unavailable');
+          },
+        }),
+      );
+      app.use('/api/directory', createDirectoryRouter());
+    },
+    async (at) => {
+      const response = await call('GET', '/directory/admin/people', customerAdmin, { at });
+      assert.equal(response.status, 401);
+      assert.deepEqual(response.body, { error: 'invalid token' });
+    },
+  );
+});
+
+test('an admin token for another organisation than the request is refused', async () => {
+  const customerAdmin = await token(CUSTOMER, { oid: OID(2), roles: ['Zaplie.Admin'] });
+  const req = {
+    method: 'GET',
+    headers: { authorization: `Bearer ${customerAdmin}` },
+    zaplie: { tid: HOME, actingAsPlatform: false },
+  };
+  const res = {
+    statusCode: 200,
+    body: null,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+  let nextCalled = false;
+  await requireAdmin(req, res, () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, false);
+  assert.equal(res.statusCode, 403);
+});
+
+test('setup is refused when the token is for another organisation than the request', async () => {
+  const appAdmin = await token(CUSTOMER, { oid: OID(5), wids: ['9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3'] });
+  const homeConfig = path.join(dataDir, 'tenant-config.json');
+  await withApp(
+    (app) => {
+      app.use('/api', (req, _res, next) => {
+        req.zaplie = { tid: HOME, actingAsPlatform: false };
+        runWithTenant(HOME, next);
+      });
+      app.use('/api/tenant', tenantRoutes);
+    },
+    async (at) => {
+      const response = await call('PUT', '/tenant/setup', appAdmin, { at, body: { adminsGroupId: null } });
+      assert.equal(response.status, 403);
+      assert.equal(fs.existsSync(homeConfig), false);
+    },
+  );
 });
