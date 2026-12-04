@@ -189,6 +189,16 @@ Nothing else changes: `ZAPLIE_ALLOWED_TENANTS` stays unset (home only).
 . "Zaplie" app registration: set `signInAudience` to `AzureADMultipleOrgs`
   (in `aad.manifest.json` / `teamsapp.yml` and in Entra). Keep the SPA
   redirect URIs; add `<portal>/setup`.
+. The portal's sign-in must accept other organisations. Today its MSAL
+  authority is the home tenant only,
+  `https://login.microsoftonline.com/<REACT_APP_TENANT_ID>`
+  (`tabs/src/services/authConfig.tsx`), so an account homed in another
+  tenant cannot sign in. Before admitting a customer, switch it to a
+  multi-tenant authority such as
+  `https://login.microsoftonline.com/organizations`, together with the
+  supported account types above. Until then a customer's admin can sign in
+  only as a guest of the home tenant. Tracked in
+  https://github.com/knowall-ai/zaplie-bot/issues/596.
 . For Teams, "Zaplie Bot (prod)" must become multi-tenant too, and the bot
   must send `X-Zaplie-Tenant` (a follow-up; see above).
 . Send the customer's IT admin the admin-consent link:
@@ -196,6 +206,7 @@ Nothing else changes: `ZAPLIE_ALLOWED_TENANTS` stays unset (home only).
 . Add the customer's tenant id to `ZAPLIE_ALLOWED_TENANTS` on
   `zaplie-prod-webapp` (the home tenant is always accepted and need not be
   listed). Until then their tokens are refused.
-. Their IT admin signs in and lands on *Set up your organisation*.
+. Their IT admin signs in with their own account (this needs the
+  multi-tenant sign-in above) and lands on *Set up your organisation*.
 . Rollback: remove the tenant id from `ZAPLIE_ALLOWED_TENANTS`. Their data
   stays in `tenants/<tid>/`, untouched.
