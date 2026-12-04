@@ -25,6 +25,7 @@ import {
   type ZapRequest,
 } from './services/zapLedger';
 import {
+  everyRecipientPaid,
   hasUncertainRecipientOutcome,
   normalizeRecipientIds,
   processZapRecipient,
@@ -525,11 +526,14 @@ export class TeamsBot extends TeamsActivityHandler {
             }
           }
 
-          // Nothing confirmed, released or left uncertain besides the failure:
-          // a plain failure answers exactly as before.
+          // Nothing confirmed, released or left to check besides the failure: a
+          // plain failure answers exactly as before. A recipient left uncertain
+          // (a record the failure left behind) may stand for a payment, so the
+          // replies below say so instead.
           if (
             firstError !== undefined &&
             outcomes === 0 &&
+            uncertainRecipients.length === 0 &&
             newPaymentRefusal === undefined
           ) {
             throw firstError;
@@ -605,19 +609,29 @@ export class TeamsBot extends TeamsActivityHandler {
             ? firstPaid.amountSats
             : paidNow.reduce((sum, payment) => sum + payment.amountSats, 0);
           // While anything on the card is unresolved (failed, not sent,
-          // refused, or still uncertain) the original card stays, so a
-          // resubmit keeps the same card id and keys and can recover the
-          // rest; the receipt is posted as a new message. Paid recipients are
-          // skipped by the ledger on that resubmit. Only when nothing is left
-          // does the card itself become the receipt.
+          // refused, still uncertain, or a selected recipient with no record
+          // at all) the original card stays, so a resubmit keeps the same card
+          // id and keys and can recover the rest; the receipt is posted as a
+          // new message. Paid recipients are skipped by the ledger on that
+          // resubmit. The card itself becomes the receipt only when every
+          // selected recipient is recorded as paid.
           const cardStillNeeded =
             failedRecipients.length > 0 ||
             newPaymentRefusal !== undefined ||
-            (await hasUncertainRecipientOutcome(
+            uncertainRecipients.length > 0 ||
+            !(await everyRecipientPaid(
               this.zapLedger,
               receiverIds,
               keyFor,
-            ));
+            ).catch(error => {
+              // The payments above are recorded; an unreadable ledger keeps the
+              // card and must not cost the sender their receipt.
+              console.error(
+                'The ledger could not be read for the receipt; the card is kept.',
+                error,
+              );
+              return false;
+            }));
           // Past this point the money has moved. Everything that follows is
           // presentation — a balance read and a card update — so a failure in
           // it must not reach the handler's catch and tell the user the zap

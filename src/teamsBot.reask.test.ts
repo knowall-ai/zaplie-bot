@@ -704,6 +704,105 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     expect(replies(mock)).not.toContain('Awesome!');
   });
 
+  test('a payment the portal confirmed is reported as needing a check when the ledger cannot record it', async () => {
+    jest
+      .spyOn(ZapLedger.prototype, 'markPaid')
+      .mockRejectedValue(new ZapLedgerError('Zap ledger lock timed out'));
+    const mock = submit('card-r6-markpaid');
+    await new TeamsBot().run(mock.context);
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(replies(mock)).toContain('No zaps were confirmed.');
+    expect(replies(mock)).toContain('Payment outcome uncertain for:');
+    expect(replies(mock)).not.toContain('Something went wrong');
+    await expect(ledgerEntry('card-r6-markpaid')).resolves.toMatchObject({
+      state: 'processing',
+    });
+  });
+
+  test('a re-ask the portal confirmed is not answered with the generic error when the ledger cannot record it', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-r6-resolve').context);
+
+    jest
+      .spyOn(ZapLedger.prototype, 'resolveUnknownPaid')
+      .mockRejectedValue(new ZapLedgerError('lock'));
+    const again = submit('card-r6-resolve');
+    await bot.run(again.context);
+    expect(payZap).toHaveBeenCalledTimes(2);
+    expect(replies(again)).toContain(
+      'I asked again and still could not confirm',
+    );
+    expect(replies(again)).not.toContain('Something went wrong');
+    await expect(ledgerEntry('card-r6-resolve')).resolves.toMatchObject({
+      state: 'unknown',
+    });
+  });
+
+  test('a failed ledger read after a confirmed payment still sends the receipt and the notification', async () => {
+    const bot = new TeamsBot();
+    const original = ZapLedger.prototype.getMany;
+    let reads = 0;
+    jest
+      .spyOn(ZapLedger.prototype, 'getMany')
+      .mockImplementation(async function (this: ZapLedger, keys: string[]) {
+        reads += 1;
+        if (reads === 1) return original.call(this, keys);
+        throw new ZapLedgerError('Zap ledger lock timed out');
+      });
+    const mock = submit('card-r6-read');
+    await bot.run(mock.context);
+    await bot.settleBackgroundWork();
+
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(replies(mock)).toContain('Awesome! You sent 10');
+    expect(replies(mock)).not.toContain('Something went wrong');
+    expect(cardSent(mock)).toContain('Bob');
+    expect(mock.updateActivity).not.toHaveBeenCalled();
+    expect(notified().map(({ recipient }) => recipient.displayName)).toEqual([
+      'Bob',
+    ]);
+  });
+
+  test('the card stays when a selected recipient was released by another turn', async () => {
+    const bot = new TeamsBot();
+    const ledger = testLedger();
+    const bobKey = keyOf('card-r6-released');
+    // Another turn holds Bob when this one reads the card.
+    await ledger.tryAcquire(bobKey);
+
+    let release: (hash: string) => void = () => undefined;
+    const held = new Promise<string>(resolve => {
+      release = resolve;
+    });
+    let arrived: () => void = () => undefined;
+    const arrival = new Promise<void>(resolve => {
+      arrived = resolve;
+    });
+    jest.mocked(payZap).mockImplementation(() => {
+      arrived();
+      return held;
+    });
+    const mock = submit('card-r6-released', {
+      zapReceiverId: 'recipient-1,recipient-2',
+    });
+    const turn = bot.run(mock.context);
+    try {
+      await within(arrival, "Carol's payment to reach the portal");
+      // That turn ends without paying Bob and frees his slot.
+      await ledger.releaseIfProcessing(bobKey);
+    } finally {
+      release('hash-carol');
+    }
+    await turn;
+
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(mock.updateActivity).not.toHaveBeenCalled();
+    expect(cardSent(mock)).toContain('Carol');
+  });
+
   const withoutWallet = (mock: MockContext): MockContext => {
     (mock.context.turnState as Map<unknown, unknown>).set('user', {
       id: 'user-1',
