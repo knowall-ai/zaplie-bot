@@ -253,61 +253,75 @@ unit too:
   stored connection opens and every Allowance wallet must be linked again
   (`docs/LNBITS_MIGRATION.adoc`, Rollback, *Store key*); the wallets and
   their sats are not affected.
-. To restore, keep the portal stopped, preserve a copy of the current
-  directory, restore the backup, check that `ZAPLIE_STORE_KEY` is the value
-  the backup was made under, and then start the portal.
-. Do not move `lnbits-zap-idempotency.json` backward when the current file
-  still reads (valid JSON with `"version": 1` and a `records` object at the
-  top). After restoring the backup, and before the portal starts, copy the
-  current file back over the restored one from the copy you preserved. Each
-  record stands alone (a digest of the payer and the key, a digest of the
-  request, the outcome), so the newest file is correct beside older copies
-  of the other stores, and every key paid since the backup still replays
-  its first answer.
-. If a restore moves the other files backward in time: a person removed
-  since the backup is back in `people.json` with their wallet link, so
-  remove them again in Settings; links and receive addresses added since
-  are gone and are added again. An older `zap-records.json` only shortens
-  the feed, the leaderboards and the reports: the payments themselves are
-  in the wallets.
-. If `lnbits-zap-idempotency.json` itself moved backward (the current file
-  was lost or does not read), the portal has forgotten every key it paid
-  after the backup, and a request that repeats one is new work: it pays
-  again. A forgotten key cannot be written back by hand (a record is filed
-  under a digest of the payer and the key), and reconciling shows what was
-  paid without stopping the repeat. So stop each repeat where it starts,
-  before the portal takes requests again:
-* Stop the bot too and leave its ledgers as they are; never restore them
-  backward in the same operation. A zap or reward the bot holds as `paid`
-  or `pending` is answered from its own ledger, and one it holds as
-  `processing` or `uncertain` is refused, so none of them reaches the
-  portal again.
-* The one repeat the bot sends on its own is a zap it holds as `unknown`:
-  the sender can ask again from the card for 24 hours after the first
-  attempt. Keep the bot stopped until every `unknown` record in
+. To restore, stop the bot and then the portal, and keep both stopped until
+  the last step. Preserve a copy of the current directory.
+. Restore the backup, and check that `ZAPLIE_STORE_KEY` is the value the
+  backup was made under.
+. Put the current `lnbits-zap-idempotency.json` and `pending-rewards.json`
+  back over the restored ones, from the copy you preserved, if they still
+  read (valid JSON; the first has `"version": 1` and a `records` object at
+  the top, the second a `pendingRewards` list). Never move these two
+  backward by choice. Each record in them stands alone, so the newest file
+  is correct beside older copies of the other stores: every key paid since
+  the backup still replays its first answer, and every reward queued since
+  is still queued.
+. If the current `pending-rewards.json` was lost or does not read, the
+  rewards queued since the backup are gone from the portal, and the bot
+  does not queue them again: it holds each as `pending` in
+  `bot-reward-ledger.json` and answers a redelivery from there. Compare the
+  ledger's `pending` entries (`response.recipient`,
+  `response.amountSats`) with the restored file (`recipientLabel`,
+  `amountSats`), counting repeats; the ones the file lacks are the newest
+  by `at`. For each, find its delivery in GitHub (*Settings → Webhooks →
+  Recent deliveries*) or the API request that sent it. If it can be sent
+  again, delete that ledger entry (it holds no budget reservation) and send
+  it again after the last step: the reward is queued again, or paid if the
+  recipient has linked GitHub since. If it cannot, leave the entry: it is
+  the only record of that recipient and amount.
+. If the current `lnbits-zap-idempotency.json` was lost or does not read,
+  the portal has forgotten every key it paid after the backup, and a
+  request that repeats one is new work: it pays again. A forgotten key
+  cannot be written back by hand (a record is filed under a digest of the
+  payer and the key), so stop each repeat where it starts, before the
+  portal starts:
+* Leave the bot's ledgers as they are; never restore them backward in the
+  same operation. A zap or reward the bot holds as `paid` or `pending` is
+  answered from its own ledger, and one it holds as `processing` or
+  `uncertain` is refused, so none of them reaches the portal again.
+* The one repeat the bot sends on its own is a zap it holds as `unknown`
+  with a `request`: the sender can ask again from the card for 24 hours
+  after the first attempt. Start the bot only when every such record in
   `bot-zap-ledger.json` has an `at` (milliseconds since the epoch) more
-  than 24 hours old. From then on those records are reconciled by hand
-  only.
-  To start the bot sooner, remove the `request` field from those records
-  with the `jq` command under <<Rolling the bot back>>: each stays
-  `unknown`, still blocks its recipient, and can no longer be asked again
-  from the card.
+  than 24 hours old. To start it sooner, remove the `request` field from
+  those records with the `jq` command under <<Rolling the bot back>>: each
+  stays `unknown`, still blocks its recipient, and can no longer be asked
+  again from the card.
 * Clear a `processing`, `unknown` or `uncertain` record of the bot only
   after the paying wallet (the Treasury for a reward, the sender's
   Allowance wallet for a zap) shows no payment for that recipient and
-  amount since the record's `at`. After this restore, a key missing from
-  the portal's file proves nothing. A payment that is in the wallet is
-  paid: leave the bot's record in place, and do not redeliver its webhook
-  or resend its request.
+  amount from one hour before the record's `at` onward. Never search from
+  `at` itself: an `uncertain` reward, and an `unknown` zap written before
+  this release, carry the time the failure was recorded, which is after
+  the payment was sent. After this restore, a key missing from the
+  portal's file proves nothing. A payment that is in the wallet is paid:
+  leave the bot's record in place, and do not redeliver its webhook or
+  resend its request.
 * Ask people to close any send-zap window of the portal that was open
-  before the restore. It keeps the key of its last attempt while it stays
-  open, and pressing *Send* there again repeats that key.
+  before the portal stopped. It keeps the key of its last attempt while it
+  stays open, and pressing *Send* there again repeats that key.
 * If the bot's ledgers were lost as well, neither side holds the keys paid
   since the backups. Keep the bot stopped until 24 hours after it stopped
   (a card built more than 24 hours ago pays nobody new; a card built before
   this release carries no build time and is not covered), and redeliver a
   GitHub delivery or resend a reward request from that period only after
   the Treasury wallet shows no payment for it.
+. Start the portal. Redo at once what the older files undid, removals
+  first: a person removed since the backup is back in `people.json` with
+  their wallet link (remove them again in Settings), and a webhook key
+  revoked since works again (revoke it again). Links and receive addresses
+  added since are gone and are added again. An older `zap-records.json`
+  only shortens the feed, the leaderboards and the reports: the payments
+  themselves are in the wallets. Then start the bot.
 
 A ledger's `.lock` is only ever held across local file I/O (a read, a JSON
 serialise and one synced rename), so a healthy hold lasts milliseconds. A lock
