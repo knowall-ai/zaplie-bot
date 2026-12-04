@@ -35,7 +35,7 @@ const isBotToken = (header, env = process.env) => {
  */
 const requireHomeTenant = (req, res, next) => {
   const home = homeTenant();
-  if (req.zaplie && home && req.zaplie.tid !== home) {
+  if (req.zaplie && req.zaplie.tid !== home) {
     res.status(403).json({ error: 'not available for this organisation yet' });
     return;
   }

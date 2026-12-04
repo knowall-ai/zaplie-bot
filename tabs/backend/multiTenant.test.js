@@ -328,6 +328,41 @@ test('an admin token for another organisation than the request is refused', asyn
   assert.equal(res.statusCode, 403);
 });
 
+test('what the deployment shares is refused to a named organisation when the home tenant is not configured', () => {
+  const saved = process.env.AAD_TENANT_ID;
+  delete process.env.AAD_TENANT_ID;
+  try {
+    const recorder = () => ({
+      statusCode: 200,
+      body: null,
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(body) {
+        this.body = body;
+        return this;
+      },
+    });
+    const res = recorder();
+    let nextCalled = false;
+    requireHomeTenant({ zaplie: { tid: CUSTOMER } }, res, () => {
+      nextCalled = true;
+    });
+    assert.equal(nextCalled, false);
+    assert.equal(res.statusCode, 403);
+
+    let homeNext = false;
+    requireHomeTenant({ zaplie: { tid: null } }, recorder(), () => {
+      homeNext = true;
+    });
+    assert.equal(homeNext, true);
+  } finally {
+    if (saved === undefined) delete process.env.AAD_TENANT_ID;
+    else process.env.AAD_TENANT_ID = saved;
+  }
+});
+
 test('setup is refused when the token is for another organisation than the request', async () => {
   const appAdmin = await token(CUSTOMER, { oid: OID(5), wids: ['9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3'] });
   const homeConfig = path.join(dataDir, 'tenant-config.json');
