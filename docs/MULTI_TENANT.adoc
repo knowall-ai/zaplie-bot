@@ -38,8 +38,9 @@ context (`tenantContext.js`, AsyncLocalStorage):
   allowed tenant; if absent, the home tenant;
 * *KnowAll's platform operator:* may *read* another allowed organisation with
   `X-Zaplie-Act-As-Tenant` on a GET (see <<roles>>);
-* *public reads and anything outside a request* (the allowance timer, the
-  CLI): the home tenant.
+* *no credential, and anything outside a request* (the allowance timer, the
+  CLI): the home tenant. A Bearer token that does not verify is refused (401)
+  before any route runs.
 
 === Where each organisation's data lives
 
@@ -136,12 +137,19 @@ exchanged (issue #184). Moving to OBO comes with that issue.
 
 These run for the home tenant only, by design for now:
 
-* The Teams bot: its registration is single-tenant, it gates on
-  `AAD_APP_TENANT_ID`, and it sends no `X-Zaplie-Tenant` header yet.
+* The Teams bot: its registration is single-tenant, it serves only members
+  of `AAD_APP_TENANT_ID` (and guests on its own `ZAPLIE_GUEST_ALLOWLIST`), and
+  it sends no `X-Zaplie-Tenant` header yet. Everything it does (people, zaps,
+  balances, rewards, pending rewards) is the home organisation's. Do not put
+  a customer's people on the bot's guest allow-list: they would get a second
+  record, in the home organisation.
 * The allowance sync and timer, and the Fund wallet (`ALLOWANCE_FUND_ADMINKEY`).
 * The Treasury NWC connection (`ZAPLIE_TREASURY_NWC`): another organisation
   has no Treasury, so its rewards are refused.
 * The GitHub App and the rewards store.
+* Automation webhooks: the bot reads only the home organisation's webhook
+  keys, so a key another organisation creates in Settings is not accepted
+  yet.
 
 Each needs a per-organisation setting before a customer can use that feature.
 
@@ -154,8 +162,10 @@ carries the bot's own token.
 
 == What Ben does in Entra now (home tenant)
 
-. Apply the `aad.manifest.json` change to "Zaplie" (`teamsapp provision`, or
-  by hand):
+. Make the `aad.manifest.json` change on "Zaplie". In production do it by
+  hand in Entra; never run `teamsapp provision` against the production app
+  (`docs/DEPLOYMENT.adoc`, Day One: it would replace the roles and redirect
+  URIs). In development `teamsapp provision` applies it.
   * *Token configuration → Add groups claim → Directory roles* (emits `wids`);
   * *App roles → Zaplie.PlatformOperator*.
 . *API permissions → Microsoft Graph → delegated → GroupMember.Read.All →
@@ -179,7 +189,8 @@ Nothing else changes: `ZAPLIE_ALLOWED_TENANTS` stays unset (home only).
 . Send the customer's IT admin the admin-consent link:
   `https://login.microsoftonline.com/<customer tenant id>/adminconsent?client_id=<Zaplie client id>&redirect_uri=<portal>/setup`
 . Add the customer's tenant id to `ZAPLIE_ALLOWED_TENANTS` on
-  `zaplie-prod-webapp`. Until then their tokens are refused.
+  `zaplie-prod-webapp` (the home tenant is always accepted and need not be
+  listed). Until then their tokens are refused.
 . Their IT admin signs in and lands on *Set up your organisation*.
 . Rollback: remove the tenant id from `ZAPLIE_ALLOWED_TENANTS`. Their data
   stays in `tenants/<tid>/`, untouched.

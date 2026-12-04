@@ -249,7 +249,9 @@ unit too:
 . Copy `people.json` (the people directory), `zap-records.json` (Zaplie's
   record of every zap and reward) and `lnbits-zap-idempotency.json` (the
   portal's payment keys) together with the other JSON stores in that
-  directory; never copy `.lock` or `.tmp` artifacts.
+  directory; never copy `.lock` or `.tmp` artifacts. Copy the `tenants/`
+  directory and `tenant.json` with them when they exist (other
+  organisations' stores, `docs/MULTI_TENANT.adoc`).
 . Keep `ZAPLIE_STORE_KEY` with the backup, but not in it. The NWC
   connections in `people.json` are sealed with that key, and in a deployed
   backend it is an app setting (a Key Vault reference), not a file in the
