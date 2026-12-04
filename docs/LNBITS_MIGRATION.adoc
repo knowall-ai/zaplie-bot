@@ -221,9 +221,23 @@ onboarding fails.
 
 Before deleting an old pay link, pause every allowance schedule that pays it
 (in the allowance extension of the Fund's owner), whether the Fund is reused
-or moved: a schedule that runs while its pay link is gone fails. Resume it,
-or let the first sync apply, once the new pay link exists. Simplest: do
-Phase D outside the payout time.
+or moved: a schedule that runs while its pay link is gone fails. Keep it
+paused until the person's new pay link exists. The sync does not resume it:
+a schedule paused by hand shows in the preview as `paused`
+(`paused-by-hand`) and is left alone. Then:
+
+* *Fund reused, same address* (the usual case: `zaplie-<oid prefix>` on the
+  same LNbits instance): resume the schedule by hand.
+* *Fund reused, address changed* (a wallet on another backend): leave it
+  paused and apply the first sync with *Overwrite schedules edited by hand*
+  (`--overwrite-drift`). That writes the new address and resumes the
+  schedule, or replaces it from the next payout date if one passed while it
+  was paused. Read the preview's other `drift` lines first: overwrite applies
+  to all of them.
+* *Fund moved:* do not resume it. Delete the old Fund's schedules (see
+  *Schedules on an old Fund wallet* below) and the sync creates new ones.
+
+Simplest: do Phase D outside the payout time.
 
 === Recommended: let Zaplie create the wallets in LNbits (provisioner mode)
 
@@ -259,9 +273,11 @@ About a minute for a whole batch.
   list does not prove the run has ended, but pressing *Create wallets* again
   is safe: a person the first run is still working on is refused ("is being
   provisioned by another request"), and a finished one shows *Already set
-  up*. Delete an unlinked LNbits wallet only after a retry for that person
-  answers "LNbits already has a wallet named …", which happens only when no
-  run holds them; or link it by hand (below).
+  up*. Delete an unlinked LNbits wallet, or link it by hand (below), only
+  after a retry for that person answers "LNbits already has a wallet named
+  …", which happens only when no run holds them. If a result says a wallet
+  "is unused, delete it in LNbits", first check in *People and Allowance
+  wallets* that the person's linked address is not that wallet's address.
 . Delete the ACL token in LNbits when you are done (it expires anyway).
 
 *Why the token is short-lived and never stored:* an LNbits 1.7.1 ACL grants
@@ -305,7 +321,10 @@ to someone else.
   their old Allowance wallet (under their own account):
   .. In LNbits as `zaplie.service`, open the person's *new* Allowance wallet,
      *Receive*, enter the old balance exactly, copy the invoice. For a new
-     wallet on another backend, create the invoice there.
+     wallet on another backend, create the invoice there for less than the
+     old balance, leaving room for the routing fee (LNbits also holds back a
+     fee reserve); afterwards move or note whatever is left in the old
+     wallet before it is deleted.
   .. Open the *old* Allowance wallet (the person, or an LNbits admin over the
      VPN) and pay that invoice. Between two wallets on this instance it is an
      internal payment: no routing fee. To another backend it is not internal,
@@ -347,7 +366,7 @@ to someone else.
   where they receive zaps yet" and pays nothing.
 * A test automation reward (1-2 sats) is paid from the Treasury and appears
   in *Automations* stats.
-* The allowance sync preview reports no drift.
+* The allowance sync preview reports no `drift` and no `paused` line.
 * `show my balance` answers with the Allowance balance.
 
 == Rollback
@@ -372,8 +391,11 @@ to someone else.
   into the new file, or remove those people again in Settings after
   onboarding. Then onboard everyone again with new NWC connections, have
   everyone register their receive address again, mark the people list
-  complete and preview the sync so leavers' schedules go. The wallets and
-  their sats are unaffected.
+  complete, preview the sync, check it, then apply it: the apply is what
+  deletes the leavers' schedules. A removed person's schedule that shows as
+  `drift`, `defer` or `skip` in the preview is not deleted and still pays;
+  handle it as `docs/automation/README.md` says (the two checks) and apply
+  again. The wallets and their sats are unaffected.
 * *Bot ledger:* rolling the bot back to a build from before this release
   needs one step on `bot-zap-ledger.json` first: see "Rolling the bot back"
   in `docs/DEPLOYMENT.adoc`.
