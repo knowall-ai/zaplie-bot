@@ -501,6 +501,31 @@ test('a replayed key answers paid after the zap ceiling was lowered', async (t) 
   assert.equal(paymentCalls, 1);
 });
 
+test('a payment whose completion was stored but whose lock cleanup failed is answered as paid', async (t) => {
+  const storePath = tempZapStorePath(t, 'zaplie-zap-complete-cleanup-');
+  withZapCeiling(t, undefined);
+  const real = createZapIdempotencyStore({ storePath });
+  const wrapped = {
+    ...real,
+    complete: async (args) => {
+      await real.complete(args);
+      throw new Error('lock cleanup failed');
+    },
+  };
+  let paymentCalls = 0;
+  const pay = async () => {
+    paymentCalls += 1;
+    return { payment_hash: 'payment-stored', checking_id: 'payment-stored' };
+  };
+  const sendZap = createSendZap(createTestZapDependencies(wrapped, pay, { balance: () => 1000 }));
+
+  const first = await sendZap(validZap);
+  assert.equal(first.payment_hash, 'payment-stored');
+  const again = await sendZap(validZap);
+  assert.equal(again.payment_hash, 'payment-stored');
+  assert.equal(paymentCalls, 1);
+});
+
 test('a poisoned key stays unknown after the ceiling was lowered', async (t) => {
   const storePath = tempZapStorePath(t, 'zaplie-zap-ceiling-poison-');
   withZapCeiling(t, undefined);

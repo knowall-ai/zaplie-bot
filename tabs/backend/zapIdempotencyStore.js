@@ -425,6 +425,9 @@ const createZapIdempotencyStore = ({
   // the key would invite a second payment and leaving it pending would wedge
   // every retry on "already in progress", so the record says outright that the
   // outcome is unknown and keeps the identifiers needed to reconcile it.
+  // A record that is already `succeeded` is left as it is and handed back:
+  // complete() stored it and only its lock cleanup failed. Answers
+  // `{ state: 'succeeded', result }` then, `{ state: 'outcome_unknown' }` otherwise.
   const markOutcomeUnknown = async ({ scope, requestHash, result }) =>
     withStoreLock(async () => {
       const store = readStore(storePath);
@@ -436,6 +439,11 @@ const createZapIdempotencyStore = ({
         );
       }
       validateRecord(existing);
+      // complete() can store `succeeded` and still reject (its lock cleanup
+      // failed). That record is the truth: leave it and hand it back.
+      if (existing.state === 'succeeded') {
+        return { state: 'succeeded', result: existing.result };
+      }
       existing.state = 'outcome_unknown';
       existing.payment = normalizePayment({
         ...(existing.payment ?? {}),
@@ -445,6 +453,7 @@ const createZapIdempotencyStore = ({
       });
       existing.updatedAt = now();
       writeJsonSecure(storePath, store);
+      return { state: 'outcome_unknown' };
     });
 
   const complete = async ({ scope, requestHash, result }) =>
