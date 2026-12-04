@@ -40,8 +40,10 @@
 
 . `aadApp/create` — AAD app registration ("Zapp.ie", single-tenant sign-in
   audience, generates a client secret)
-. `cli/runNpmCommand` — `npm run write-env` (copies the LNBITS_*, LEADERBOARD_*
-  and URL values into the env file) and `npm run build-manifest` (renders
+. `cli/runNpmCommand` — `npm run write-env` (copies `TAB_BACKEND_TOKEN`,
+  `WEBSITE_API_URL`, `LNBITS_POINTS_LABEL`, the LEADERBOARD_* values and the
+  tab URLs into the env file; `scripts/writeEnv.js` has the full list) and
+  `npm run build-manifest` (renders
   `manifest.template.json` → `appPackage/manifest.json` via `build.js`)
 . `teamsApp/create` and `botAadApp/create`
 . `arm/deploy` — `infra/azure.bicep` with `infra/azure.parameters.json`:
@@ -259,10 +261,11 @@ unit too:
   them again in Settings; links and receive addresses added since are gone
   and are added again; a payment key missing from
   `lnbits-zap-idempotency.json` is new work for the portal, so reconcile
-  any zap or reward the bot's ledgers hold as `processing`, `unknown` or
-  `uncertain` before accepting submissions. An older `zap-records.json`
-  only shortens the feed, the leaderboards and the reports: the payments
-  themselves are in the wallets.
+  every zap or reward the portal paid after the backup, and any zap or
+  reward the bot's ledgers hold as `processing`, `unknown` or `uncertain`,
+  against the LNbits wallets before accepting submissions. An older
+  `zap-records.json` only shortens the feed, the leaderboards and the
+  reports: the payments themselves are in the wallets.
 
 A ledger's `.lock` is only ever held across local file I/O (a read, a JSON
 serialise and one synced rename), so a healthy hold lasts milliseconds. A lock

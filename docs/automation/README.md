@@ -26,8 +26,10 @@ pays from the "Automation" treasury wallet → recipient's Private wallet
 
 ## 1. Configure the bot
 
-Set these on the bot App Service. Names only here; values live in App Service
-settings and nowhere else.
+Set these on the bot App Service, except `ZAPLIE_TREASURY_NWC`, which is set
+on the portal backend: the bot has no wallet setting. Names only here: the
+values live in App Service settings, and the webhook secret also in each
+repository's webhook on GitHub, never in this repository.
 
 | Variable | Purpose |
 | --- | --- |
@@ -375,6 +377,9 @@ and one still ahead is reactivated in place.
 
 To leave someone out, add their Entra object id to `excludedOids`; their
 schedule is deleted on the next apply.
+While the policy is disabled nothing is deleted, for a leaver or an excluded
+person either: the schedule is paused with the rest, and a later apply
+deletes it once the policy is enabled again, under the checks below.
 
 Two checks protect against deleting schedules by mistake. A warning
 (`people-incomplete`): a schedule exists for someone who is not in the people

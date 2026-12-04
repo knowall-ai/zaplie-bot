@@ -51,6 +51,7 @@ Configure these values in the tab backend's approved server-side secret store.
 | `IDENTITY_STATE_SECRET` | Random secret used to sign the expiring OAuth state. |
 | `PORTAL_URL` | Portal URL that receives the `?github=connected`, `conflict`, or `error` result. Its origin is also where the GitHub callbacks are registered. |
 | `TAB_BACKEND_TOKEN` | Shared server-to-server token expected from the bot. Generate independently with `openssl rand -hex 32`. |
+| `ZAPLIE_STORE_KEY` | Key that seals the NWC connections in the people directory (`people.json`). `GET /api/identities/resolve` reads the linked person from that directory, so in a deployed backend it must be set, to the value the directory was sealed with (`docs/DEPLOYMENT.adoc`). |
 
 Configure these values on the bot process:
 

@@ -73,7 +73,7 @@ flowchart TB
 | Azure Functions v3 programming model (function.json), TypeScript, extension bundle 4.x
 
 | Wallet layer
-| LNbits (tested with 1.7.1) reached over Nostr Wallet Connect (NIP-47); no admin API, no standing token
+| LNbits (tested with 1.7.1). Payments go over Nostr Wallet Connect (NIP-47); Zaplie never logs in and never calls the admin Users API. The portal backend keeps the NWC connections and the Fund wallet's admin key (allowance extension only); the bot holds no wallet credential
 
 | Identity
 | Microsoft Entra ID (AAD) — multi-tenant bot registration, SSO, MSAL in the tabs
@@ -265,8 +265,11 @@ recipient slot in `${ZAPLIE_DATA_DIR}/bot-zap-ledger.json`. The slot key is a
 SHA-256 digest over the Teams tenant, conversation, card activity, recipient,
 and `submitZaps` action. Those Teams identifiers are never stored in plaintext;
 records contain only the digest, state, timestamp, and, for a confirmed
-payment, its bounded payment hash. Wallet objects and wallet keys are not
-persisted.
+payment, its bounded payment hash. An `unknown` record may also keep its
+`request`: the amount, the sender's message (plain text, up to 500
+characters) and a digest of the sender, so the same payment can be asked
+about again; handle the ledger and its backups with that in mind. Wallet
+objects and wallet keys are not persisted.
 
 The first submit writes `processing` before any LNbits payment can begin. A
 confirmed payment becomes `paid`; a failure after the outgoing payment request
@@ -782,7 +785,9 @@ step, run from `tabs/backend/scripts/allowance-sync.js`:
 * a schedule edited or paused by hand (it differs from what Zaplie last wrote,
   kept in `allowance-sync.json`): reported as drift or paused, never
   overwritten unless the admin opts in;
-* leaver: deleted. A person an admin removed (Settings, People) is a leaver
+* leaver: deleted, while the policy is enabled (a disabled policy only
+  pauses: no schedule is deleted until it is enabled again). A person an
+  admin removed (Settings, People) is a leaver
   at once, even when they were the last person in the list. Anyone else
   missing from the people directory counts as a leaver only once an admin
   has marked the list complete; until then their schedule is left as it is

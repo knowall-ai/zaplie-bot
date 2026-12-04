@@ -178,7 +178,7 @@ npm test                               # watch mode
 - Framework: Node's built-in `node:test` runner with `node:assert/strict`; no
   extra dependencies
 - Test files: `tabs/backend/*.test.js` (auth middleware, config routes, rate
-  limiting, reward amounts, automation payments, LNbits user directory, SPA
+  limiting, reward amounts, automation payments, the people directory, SPA
   fallback route). The GitHub App and reward-name suites:
 ** `githubAppConfig.test.js`: env-over-stored precedence per group, the
    redirect URI, readiness, corrupt-store and malformed-`PORTAL_URL`
