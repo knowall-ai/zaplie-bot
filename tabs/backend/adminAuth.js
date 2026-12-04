@@ -6,12 +6,13 @@
 //
 // KnowAll's platform operator may additionally READ another organisation's
 // admin views, when tenantMiddleware has switched the request to it
-// (`req.zaplie.actingAsPlatform`): GET only, never a write.
+// (`req.zaplie.actingAsPlatform`): GET only, never a write. A GET that is a
+// write in effect uses requireOwnAdmin, which refuses that access too.
 const { verifyMsalClaims, extractBearerToken } = require('./msalValidator');
 const { ADMIN_ROLE, isZaplieAdmin } = require('./adminRoles');
 const { normalizeTid } = require('./tenantConfig');
 
-const requireAdmin = async (req, res, next) => {
+const checkAdmin = ({ allowPlatformRead }) => async (req, res, next) => {
   const token = extractBearerToken(req);
   if (!token) {
     res.status(401).json({ error: 'missing bearer token' });
@@ -31,7 +32,7 @@ const requireAdmin = async (req, res, next) => {
     return;
   }
   if (req.zaplie?.actingAsPlatform) {
-    if (req.method !== 'GET') {
+    if (!allowPlatformRead || req.method !== 'GET') {
       res.status(403).json({ error: 'platform support access is read-only' });
       return;
     }
@@ -45,4 +46,11 @@ const requireAdmin = async (req, res, next) => {
   next();
 };
 
-module.exports = { requireAdmin, ADMIN_ROLE };
+const requireAdmin = checkAdmin({ allowPlatformRead: true });
+
+// For a GET that hands out what a write needs, such as the GitHub App
+// manifest's signed state: a real admin of the organisation itself only,
+// never the platform operator acting for it.
+const requireOwnAdmin = checkAdmin({ allowPlatformRead: false });
+
+module.exports = { requireAdmin, requireOwnAdmin, ADMIN_ROLE };
