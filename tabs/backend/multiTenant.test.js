@@ -83,10 +83,14 @@ before(async () => {
   });
 });
 
-after(() => {
-  setKeyResolverForTests(null);
-  server.close();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+after(async () => {
+  try {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  } finally {
+    setKeyResolverForTests(null);
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });
 
 const call = async (method, route, bearer, { body, headers = {}, at = base } = {}) => {
