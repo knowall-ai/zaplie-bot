@@ -49,6 +49,18 @@ test('only the public LNbits host is accepted by default', () => {
   );
 });
 
+test('a domain the URL parser reads as an IP address is refused in any spelling', () => {
+  const wildcard = { ZAPLIE_LIGHTNING_ADDRESS_DOMAINS: '*' };
+  for (const address of ['ada@0x8.8.8.8', 'ada@127.1', 'ada@0x7f.0.0.1']) {
+    assert.throws(
+      () => parseLightningAddress(address, wildcard),
+      (error) => error.status === 400 && /domain name/.test(error.message),
+      address,
+    );
+  }
+  assert.equal(parseLightningAddress('ada@bank.knowall.ai', wildcard).address, 'ada@bank.knowall.ai');
+});
+
 test('an invoice is requested for the exact amount and checked before it is returned', async () => {
   const urls = [];
   const fetchImpl = async (url, init) => {
