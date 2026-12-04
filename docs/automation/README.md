@@ -54,8 +54,11 @@ Rewards are paid from a dedicated treasury, never from a teammate's Allowance:
    Rewards go only to directory members, at their registered Lightning
    address.
 4. Until the bot from https://github.com/knowall-ai/zaplie-bot/pull/560 is
-   deployed, the bot pays rewards itself: also set `REWARDS_TREASURY_ADMINKEY`
-   on the bot to that wallet's **Admin key**.
+   deployed, the bot still reads `REWARDS_TREASURY_ADMINKEY` (that wallet's
+   **Admin key**) and fails every reward without it. It cannot pay a linked
+   person against this portal, whose `/api/identities/resolve` no longer
+   returns an LNbits user: deploy that bot together with this portal
+   (`docs/LNBITS_MIGRATION.adoc`, "Before you start").
 
 Payments carry the memo `GitHub: PR #<n> merged - <title>` and show as sent by
 "Automation" in the recipient's transaction log.
@@ -378,6 +381,9 @@ and one still ahead is reactivated in place.
 
 To leave someone out, add their Entra object id to `excludedOids`; their
 schedule is deleted on the next apply.
+While the policy is disabled nothing is deleted, for a leaver or an excluded
+person either: the schedule is paused with the rest, and a later apply
+deletes it once the policy is enabled again, under the checks below.
 
 Two checks protect against deleting schedules by mistake. A warning
 (`people-incomplete`): a schedule exists for someone who is not in the people

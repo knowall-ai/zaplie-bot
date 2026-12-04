@@ -255,10 +255,11 @@ unit too:
   them again in Settings; links and receive addresses added since are gone
   and are added again; a payment key missing from
   `lnbits-zap-idempotency.json` is new work for the portal, so reconcile
-  any zap or reward the bot's ledgers hold as `processing`, `unknown` or
-  `uncertain` before accepting submissions. An older `zap-records.json`
-  only shortens the feed, the leaderboards and the reports: the payments
-  themselves are in the wallets.
+  every zap or reward the portal paid after the backup, and any zap or
+  reward the bot's ledgers hold as `processing`, `unknown` or `uncertain`,
+  against the LNbits wallets before accepting submissions. An older
+  `zap-records.json` only shortens the feed, the leaderboards and the
+  reports: the payments themselves are in the wallets.
 
 A ledger's `.lock` is only ever held across local file I/O (a read, a JSON
 serialise and one synced rename), so a healthy hold lasts milliseconds. A lock
@@ -851,8 +852,9 @@ Complete these once per new environment, right after the first deployment:
   `ZAPLIE_TREASURY_NWC` (portal). Until the bot from
   https://github.com/knowall-ai/zaplie-bot/pull/560 is deployed, the bot still
   creates users through the core Users API with an LNbits admin account and
-  pays rewards itself: also copy the Treasury wallet's admin key into
-  `REWARDS_TREASURY_ADMINKEY` (bot). Then follow `docs/automation/README.md` to set
+  still reads `REWARDS_TREASURY_ADMINKEY` (bot), the Treasury wallet's admin
+  key. It cannot pay a reward against this portal, so deploy the two
+  together (`docs/LNBITS_MIGRATION.adoc`, "Before you start"). Then follow `docs/automation/README.md` to set
   `GITHUB_WEBHOOK_SECRET`, the reward amount, the budget and each repository
   webhook; nothing pays until the amount and the budget are set. Weekly
   allowances are paid by the LNbits
