@@ -282,6 +282,9 @@ test('a Bearer token the middleware could not verify is refused, not served as t
     (app) => {
       app.use(
         '/api',
+        // On the route itself too: CodeQL does not follow the app-wide
+        // limiter in withApp into this callback.
+        testRateLimiter(),
         createTenantMiddleware({
           verifyMsalPayload: async () => {
             throw new Error('keys unavailable');
@@ -330,7 +333,7 @@ test('setup is refused when the token is for another organisation than the reque
   const homeConfig = path.join(dataDir, 'tenant-config.json');
   await withApp(
     (app) => {
-      app.use('/api', (req, _res, next) => {
+      app.use('/api', testRateLimiter(), (req, _res, next) => {
         req.zaplie = { tid: HOME, actingAsPlatform: false };
         runWithTenant(HOME, next);
       });
