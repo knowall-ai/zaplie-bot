@@ -8,6 +8,7 @@ import { useMsal } from '@azure/msal-react';
 import styles from './components/setting.module.css';
 import settingsStyles from './components/Settings.module.css';
 import { isSetupAdmin } from './services/adminRole';
+import { parseBudget } from './components/AddPeopleDialog';
 import {
   enterpriseAppUsersLink,
   getOrganizationName,
@@ -74,7 +75,12 @@ const TenantSetup: FunctionComponent = () => {
     );
   }
 
+  const budgetValue = parseBudget(budget.trim());
+
   const save = async () => {
+    // Nothing is saved before the settings have loaded: the empty form
+    // would replace the group, the guest allow-list and the defaults.
+    if (!tenant || budgetValue === null) return;
     setSaving(true);
     setError(null);
     setSaved(false);
@@ -86,7 +92,7 @@ const TenantSetup: FunctionComponent = () => {
           .map(entry => entry.trim())
           .filter(Boolean),
         provisioner: {
-          defaultBudgetSats: Number.parseInt(budget, 10),
+          defaultBudgetSats: budgetValue,
           defaultPeriod: period,
         },
       });
@@ -104,8 +110,7 @@ const TenantSetup: FunctionComponent = () => {
   const usersLink = enterpriseAppUsersLink(tenant?.clientId || null);
   const trimmedGroup = groupId.trim();
   const groupInvalid = trimmedGroup !== '' && !GUID.test(trimmedGroup);
-  const budgetValue = Number.parseInt(budget, 10);
-  const budgetInvalid = !(Number.isSafeInteger(budgetValue) && budgetValue > 0);
+  const budgetInvalid = budgetValue === null;
 
   return (
     <div className={settingsStyles.page}>
@@ -282,6 +287,18 @@ const TenantSetup: FunctionComponent = () => {
               {error}
             </p>
           ) : null}
+          {!tenant && error ? (
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => {
+                setError(null);
+                void load();
+              }}
+            >
+              Try again
+            </button>
+          ) : null}
           {saved ? (
             <p className={styles.successText} role="status">
               Saved.
@@ -291,7 +308,7 @@ const TenantSetup: FunctionComponent = () => {
         <button
           type="button"
           className={styles.primaryButton}
-          disabled={saving || groupInvalid || budgetInvalid}
+          disabled={!tenant || saving || groupInvalid || budgetInvalid}
           onClick={() => void save()}
         >
           {saving ? 'Saving…' : 'Save'}

@@ -159,4 +159,47 @@ describe('TenantSetup', () => {
     )!;
     expect(save.disabled).toBe(true);
   });
+
+  const button = (label: string) =>
+    Array.from(container.querySelectorAll('button')).find(
+      candidate => candidate.textContent === label,
+    );
+
+  test('Save stays disabled until the settings have loaded, and after a failed load', async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    mockGetTenantMe.mockRejectedValueOnce(new Error('Service unavailable'));
+    await render();
+
+    expect(container.textContent).toContain('Service unavailable');
+    expect(button('Save')!.disabled).toBe(true);
+    await act(async () => {
+      button('Save')!.click();
+    });
+    expect(mockSave).not.toHaveBeenCalled();
+
+    mockGetTenantMe.mockResolvedValue(tenantMe);
+    expect(button('Try again')).toBeDefined();
+    await act(async () => {
+      button('Try again')!.click();
+    });
+    await settle();
+    expect(button('Save')!.disabled).toBe(false);
+    expect(button('Try again')).toBeUndefined();
+  });
+
+  test('a budget that is not a whole number of sats is refused, not truncated', async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    mockGetTenantMe.mockResolvedValue(tenantMe);
+    await render();
+
+    const budget = container.querySelector<HTMLInputElement>('#setup-budget')!;
+    for (const value of ['1e3', '1.5']) {
+      await type(budget, value);
+      expect(budget.getAttribute('aria-invalid')).toBe('true');
+      expect(button('Save')!.disabled).toBe(true);
+    }
+    await type(budget, '50000');
+    expect(budget.getAttribute('aria-invalid')).toBe('false');
+    expect(button('Save')!.disabled).toBe(false);
+  });
 });

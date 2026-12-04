@@ -13,11 +13,12 @@ import {
 const OID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_BUDGET_SATS = 25000;
-// The backend's cap (MAX_BUDGET_SATS in tabs/backend/directoryRoutes.js).
+// The backend's cap (MAX_BUDGET_SATS in tabs/backend/walletProvisioner.js).
 const MAX_BUDGET_SATS = 10_000_000;
 
 // Whole digits only, within the cap: "1e5" or "1.5" must not become 1.
-const parseBudget = (text: string): number | null => {
+// Also the check for the saved default on "Set up your organisation".
+export const parseBudget = (text: string): number | null => {
   if (!/^[1-9]\d{0,7}$/.test(text)) return null;
   const value = Number(text);
   return value <= MAX_BUDGET_SATS ? value : null;
