@@ -317,8 +317,9 @@ Run it on the portal App Service (Linux, SSH console), so it reads the same
 
 ```bash
 cd /home/site/wwwroot      # the deployed tabs/ folder
-# If `printenv LNBITS_NODE_URL` prints nothing in this shell, load the app
-# settings it needs from the app process (prints nothing):
+# Load the app settings the CLI needs from the app process. Run it every
+# time: a shell can have LNBITS_NODE_URL and still lack ZAPLIE_STORE_KEY
+# (prints nothing):
 while IFS= read -r line; do export "$line"; done < <(tr '\0' '\n' < /proc/1/environ | grep -E '^(LNBITS_|ALLOWANCE_|ZAPLIE_DATA_DIR=|ZAPLIE_STORE_KEY=)')
 # ZAPLIE_STORE_KEY is needed too: the sync reads people.json, which it seals.
 ```
