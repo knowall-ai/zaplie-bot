@@ -6,10 +6,13 @@ const mockIsSetupAdmin = jest.fn();
 const mockGetTenantMe = jest.fn();
 const mockSave = jest.fn();
 const mockOrgName = jest.fn();
+const mockUseMsal = jest.fn();
 
-jest.mock('@azure/msal-react', () => ({ useMsal: () => ({ accounts: [{}] }) }));
+jest.mock('@azure/msal-react', () => ({ useMsal: () => mockUseMsal() }));
 jest.mock('./services/adminRole', () => ({
-  isSetupAdmin: () => mockIsSetupAdmin(),
+  // The real choice of account, so the test sees which one is checked.
+  signedInAccount: jest.requireActual('./services/adminRole').signedInAccount,
+  isSetupAdmin: (account: unknown) => mockIsSetupAdmin(account),
 }));
 jest.mock('./services/tenant', () => ({
   getTenantMe: () => mockGetTenantMe(),
@@ -58,6 +61,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockUseMsal.mockReturnValue({ accounts: [{}] });
   mockOrgName.mockResolvedValue(null);
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -158,6 +162,21 @@ describe('TenantSetup', () => {
       button => button.textContent === 'Save',
     )!;
     expect(save.disabled).toBe(true);
+  });
+
+  test('the admin check reads the active account, not the first cached one', async () => {
+    const member = { username: 'member@example.com' };
+    const admin = { username: 'admin@example.com' };
+    mockUseMsal.mockReturnValue({
+      accounts: [member, admin],
+      instance: { getActiveAccount: () => admin },
+    });
+    mockIsSetupAdmin.mockImplementation(account => account === admin);
+    mockGetTenantMe.mockResolvedValue(tenantMe);
+    await render();
+
+    expect(container.querySelector('#setup-group')).not.toBe(null);
+    expect(container.textContent).not.toContain('Only your organisation');
   });
 
   const button = (label: string) =>

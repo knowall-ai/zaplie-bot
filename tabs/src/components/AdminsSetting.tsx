@@ -6,7 +6,7 @@ import React, {
 } from 'react';
 import { useMsal } from '@azure/msal-react';
 import styles from './setting.module.css';
-import { isZaplieAdmin } from '../services/adminRole';
+import { isZaplieAdmin, signedInAccount } from '../services/adminRole';
 import {
   getTenantMe,
   groupMembersLink,
@@ -41,8 +41,9 @@ type State =
 // and Graph lets this admin manage the group; otherwise the list is read-only
 // with a link to Entra.
 const AdminsSetting: FunctionComponent = () => {
-  const { accounts } = useMsal();
-  const isAdmin = isZaplieAdmin(accounts[0]);
+  const { instance, accounts } = useMsal();
+  // The account the API calls are made with (services/adminRole.ts).
+  const isAdmin = isZaplieAdmin(signedInAccount(instance, accounts));
   const [state, setState] = useState<State>({ status: 'loading' });
   const [newAdmin, setNewAdmin] = useState('');
   const [busy, setBusy] = useState(false);

@@ -6,18 +6,18 @@ import AdminsSetting from './components/AdminsSetting';
 import { Link } from 'react-router-dom';
 import { useMsal } from '@azure/msal-react';
 import styles from './components/Settings.module.css';
-import { isSetupAdmin } from './services/adminRole';
+import { isSetupAdmin, signedInAccount } from './services/adminRole';
 import { KNOWALL_CONSTANTS } from './constants/branding';
 
 const Settings: React.FC = () => {
-  const { accounts } = useMsal();
+  const { instance, accounts } = useMsal();
   return (
     <div className={styles.page}>
       <header className={styles.pageHeader}>
         <h1 className={styles.pageTitle}>Settings</h1>
         <p className={styles.pageCredit}>Built by {KNOWALL_CONSTANTS.name}</p>
       </header>
-      {isSetupAdmin(accounts[0]) ? (
+      {isSetupAdmin(signedInAccount(instance, accounts)) ? (
         <p>
           <Link to="/setup">Set up your organisation</Link>
         </p>

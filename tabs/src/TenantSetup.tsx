@@ -7,7 +7,7 @@ import React, {
 import { useMsal } from '@azure/msal-react';
 import styles from './components/setting.module.css';
 import settingsStyles from './components/Settings.module.css';
-import { isSetupAdmin } from './services/adminRole';
+import { isSetupAdmin, signedInAccount } from './services/adminRole';
 import { parseBudget } from './components/AddPeopleDialog';
 import {
   enterpriseAppUsersLink,
@@ -24,8 +24,9 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // token's wids) and for Zaplie admins. Everything here applies to the
 // signed-in admin's own organisation only; the backend enforces it.
 const TenantSetup: FunctionComponent = () => {
-  const { accounts } = useMsal();
-  const allowed = isSetupAdmin(accounts[0]);
+  const { instance, accounts } = useMsal();
+  // The account the API calls are made with (services/adminRole.ts).
+  const allowed = isSetupAdmin(signedInAccount(instance, accounts));
   const [tenant, setTenant] = useState<TenantMe | null>(null);
   const [orgName, setOrgName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
