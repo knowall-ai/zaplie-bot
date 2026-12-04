@@ -14,6 +14,7 @@ jest.mock('@azure/msal-react', () => ({ useMsal: () => mockUseMsal() }));
 jest.mock('../services/adminRole', () => ({
   // The real choice of account, so the test sees which one is checked.
   signedInAccount: jest.requireActual('../services/adminRole').signedInAccount,
+  accountKey: jest.requireActual('../services/adminRole').accountKey,
   isZaplieAdmin: (account: unknown) => mockIsZaplieAdmin(account),
 }));
 // The router's Link, as a plain element that says where it points: the
@@ -190,6 +191,67 @@ describe('AdminsSetting', () => {
     });
     await settle();
     expect(mockRemove).toHaveBeenCalledWith(GROUP, 'u1');
+  });
+
+  const accountA = { homeAccountId: 'a.t1', tenantId: 't1' };
+  const accountB = { homeAccountId: 'b.t2', tenantId: 't2' };
+  const GROUP_B = '12345678-9abc-4def-8123-456789abcdef';
+  const ada = { id: 'u1', displayName: 'Ada', userPrincipalName: 'ada@a.test' };
+  const bea = { id: 'u2', displayName: 'Bea', userPrincipalName: 'bea@b.test' };
+
+  test("another account sees its own organisation's admins", async () => {
+    mockUseMsal.mockReturnValue({ accounts: [accountA] });
+    mockGetTenantMe.mockResolvedValue(tenant(GROUP));
+    mockList.mockResolvedValue([ada]);
+    mockCanManage.mockResolvedValue(true);
+    mockRemove.mockResolvedValue(undefined);
+    await render();
+    expect(container.textContent).toContain('Ada');
+
+    mockUseMsal.mockReturnValue({ accounts: [accountB] });
+    mockGetTenantMe.mockResolvedValue(tenant(GROUP_B));
+    mockList.mockResolvedValue([bea]);
+    await act(async () => {
+      mount();
+    });
+    await settle();
+
+    expect(container.textContent).not.toContain('Ada');
+    expect(container.textContent).toContain('Bea');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Remove Bea"]')!
+        .click();
+    });
+    await settle();
+    expect(mockRemove).toHaveBeenCalledWith(GROUP_B, 'u2');
+  });
+
+  test('add and remove are refused when the active account changed without a render', async () => {
+    let active: object = accountA;
+    mockUseMsal.mockReturnValue({
+      accounts: [accountA, accountB],
+      instance: { getActiveAccount: () => active },
+    });
+    mockGetTenantMe.mockResolvedValue(tenant(GROUP));
+    mockList.mockResolvedValue([ada]);
+    mockCanManage.mockResolvedValue(true);
+    mockRemove.mockResolvedValue(undefined);
+    await render();
+
+    // Another tab signs in as someone else: MSAL's cache changes, nothing
+    // here renders.
+    active = accountB;
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Remove Ada"]')!
+        .click();
+    });
+    await settle();
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'account changed',
+    );
   });
 
   test('renders nothing for a non-admin', async () => {

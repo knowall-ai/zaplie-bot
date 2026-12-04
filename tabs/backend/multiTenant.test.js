@@ -76,8 +76,17 @@ before(async () => {
   app.use('/api/tenant', tenantRoutes);
   app.use('/api/directory', createDirectoryRouter());
   // Sign-in provisioning with a service that only answers: the gate in
-  // front of it is what these tests are about.
-  app.use('/api/wallet', createWalletRouter({ service: { ensureCaller: async () => ({ ok: true }) } }));
+  // front of it is what these tests are about. The rewards answer stands for
+  // the deployment's one store. One router, mounted twice, as server.js does.
+  const wallet = createWalletRouter({
+    service: {
+      ensureCaller: async () => ({ ok: true }),
+      assertCaller: async () => {},
+      getNostrRewards: async () => [{ id: 'home-product' }],
+    },
+  });
+  app.use('/api/wallet', wallet);
+  app.use('/api/lnbits', wallet);
   // Stands in for what server.js mounts behind the same guard (the allowance
   // sync, the GitHub App): it answers with the organisation it ran as.
   app.use('/api/home-only', requireHomeTenant, (req, res) => res.json({ tid: req.zaplie.tid }));
@@ -230,6 +239,27 @@ test('what the deployment shares is the home organisation\'s only', async () => 
     headers: { authorization: 'internal-test-token', 'X-Zaplie-Tenant': CUSTOMER },
   });
   assert.equal(bot.status, 403);
+});
+
+test('the rewards store is the home organisation\'s only, on both paths', async () => {
+  const homeMember = await token(HOME);
+  const customerMember = await token(CUSTOMER, { oid: OID(2) });
+  const operator = await token(HOME, { oid: OID(9), roles: ['Zaplie.PlatformOperator'] });
+  for (const area of ['/wallet', '/lnbits']) {
+    const home = await call('GET', `${area}/rewards/stall-1`, homeMember);
+    assert.equal(home.status, 200, area);
+    assert.deepEqual(home.body, [{ id: 'home-product' }], area);
+
+    const customer = await call('GET', `${area}/rewards/stall-1`, customerMember);
+    assert.equal(customer.status, 403, area);
+    assert.deepEqual(customer.body, { error: 'not available for this organisation yet' }, area);
+
+    // Nor the platform operator while acting for another organisation.
+    const acting = await call('GET', `${area}/rewards/stall-1`, operator, {
+      headers: { 'X-Zaplie-Act-As-Tenant': CUSTOMER },
+    });
+    assert.equal(acting.status, 403, area);
+  }
 });
 
 test('only the bot\'s own token makes X-Zaplie-Tenant count', async () => {

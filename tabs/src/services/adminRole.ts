@@ -12,6 +12,11 @@ export const signedInAccount = (
 ): AccountInfo | undefined =>
   instance?.getActiveAccount?.() || accounts[0] || undefined;
 
+// One value per signed-in account and organisation: a page that holds an
+// organisation's data is keyed by it, so another account starts it again.
+export const accountKey = (account: AccountInfo | undefined): string =>
+  account ? `${account.homeAccountId}|${account.tenantId}` : '';
+
 // Entra built-in role template ids (the same in every tenant), carried in
 // the idToken's `wids` claim. Mirrors tabs/backend/adminRoles.js, which is
 // what actually decides: this only chooses what to show.

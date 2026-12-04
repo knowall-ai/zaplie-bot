@@ -196,6 +196,79 @@ describe('DirectoryAdminSetting', () => {
     expect(document.querySelector('[role="alert"]')).toBe(null);
   });
 
+  const pendingDefaults = () => {
+    const answer: {
+      resolve: (value: unknown) => void;
+      reject: (reason: unknown) => void;
+    } = { resolve: () => undefined, reject: () => undefined };
+    mockGetTenantMe.mockReturnValue(
+      new Promise((resolve, reject) => {
+        answer.resolve = resolve;
+        answer.reject = reject;
+      }),
+    );
+    return answer;
+  };
+
+  test('Create wallets waits for the saved defaults before anything is sent', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    mockProvision.mockResolvedValue({ results: [] });
+    const defaults = pendingDefaults();
+
+    await render();
+    await openDialog();
+    await setInput('provision-token', TOKEN);
+    expect(button('Create wallets').disabled).toBe(true);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    expect(mockProvision).not.toHaveBeenCalled();
+
+    await act(async () => {
+      defaults.resolve({
+        settings: {
+          provisioner: { defaultBudgetSats: 50000, defaultPeriod: 'monthly' },
+        },
+      });
+    });
+    await settle();
+    expect(button('Create wallets').disabled).toBe(false);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+    expect(mockProvision).toHaveBeenCalledTimes(1);
+    expect(mockProvision).toHaveBeenCalledWith(
+      expect.objectContaining({ budgetSats: 50000, period: 'monthly' }),
+    );
+  });
+
+  test('Create wallets opens with 25000 and weekly once the saved defaults fail to load', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    mockProvision.mockResolvedValue({ results: [] });
+    const defaults = pendingDefaults();
+
+    await render();
+    await openDialog();
+    await setInput('provision-token', TOKEN);
+    expect(button('Create wallets').disabled).toBe(true);
+
+    await act(async () => {
+      defaults.reject(new Error('not loaded'));
+    });
+    await settle();
+    expect(button('Create wallets').disabled).toBe(false);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+    expect(mockProvision).toHaveBeenCalledWith(
+      expect.objectContaining({ budgetSats: 25000, period: 'weekly' }),
+    );
+  });
+
   test('renders nothing, and reads nothing, for a non-admin', async () => {
     mockIsZaplieAdmin.mockReturnValue(false);
 

@@ -94,6 +94,12 @@ const AddPeopleDialog: FunctionComponent<{
   // arrive, never replace what the admin chose.
   const budgetTouched = useRef(false);
   const periodTouched = useRef(false);
+  // Set once provisioning starts: a late answer never changes the request
+  // being sent or the form it was sent from.
+  const started = useRef(false);
+  // Create wallets waits for the saved defaults to be read (or to fail),
+  // so nothing is created with values the admin did not see.
+  const [defaultsSettled, setDefaultsSettled] = useState(false);
   const [manual, setManual] = useState<Record<string, ManualLink>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,7 +111,7 @@ const AddPeopleDialog: FunctionComponent<{
     let live = true;
     getTenantMe()
       .then(me => {
-        if (!live) return;
+        if (!live || started.current) return;
         const saved = me.settings.provisioner;
         if (!budgetTouched.current && saved.defaultBudgetSats) {
           setBudgetSats(String(saved.defaultBudgetSats));
@@ -115,7 +121,10 @@ const AddPeopleDialog: FunctionComponent<{
           setPeriod(savedPeriod);
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (live) setDefaultsSettled(true);
+      });
     return () => {
       live = false;
     };
@@ -165,7 +174,8 @@ const AddPeopleDialog: FunctionComponent<{
     }));
 
   const runProvisioner = async () => {
-    if (budget === null) return;
+    if (budget === null || !defaultsSettled) return;
+    started.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -224,7 +234,11 @@ const AddPeopleDialog: FunctionComponent<{
   };
 
   const canRunProvisioner =
-    !busy && chosen.length > 0 && token.trim().length >= 16 && budget !== null;
+    defaultsSettled &&
+    !busy &&
+    chosen.length > 0 &&
+    token.trim().length >= 16 &&
+    budget !== null;
   const canRunManual =
     !busy &&
     chosen.length > 0 &&
