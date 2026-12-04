@@ -49,6 +49,18 @@ test('only the public LNbits host is accepted by default', () => {
   );
 });
 
+test('a domain the URL parser reads as an IP address is refused in any spelling', () => {
+  const wildcard = { ZAPLIE_LIGHTNING_ADDRESS_DOMAINS: '*' };
+  for (const address of ['ada@0x8.8.8.8', 'ada@127.1', 'ada@0x7f.0.0.1']) {
+    assert.throws(
+      () => parseLightningAddress(address, wildcard),
+      (error) => error.status === 400 && /domain name/.test(error.message),
+      address,
+    );
+  }
+  assert.equal(parseLightningAddress('ada@bank.knowall.ai', wildcard).address, 'ada@bank.knowall.ai');
+});
+
 test('an invoice is requested for the exact amount and checked before it is returned', async () => {
   const urls = [];
   const fetchImpl = async (url, init) => {
@@ -100,4 +112,123 @@ test('an address that is not a pay request is refused', async () => {
     requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl }),
     (error) => error.status === 400,
   );
+});
+
+test('the wildcard domain setting refuses hosts that resolve to private addresses', async () => {
+  const wildcard = { ZAPLIE_LIGHTNING_ADDRESS_DOMAINS: '*' };
+  let fetched = false;
+  const fetchImpl = async () => {
+    fetched = true;
+    return json(payRequest());
+  };
+  for (const address of ['127.0.0.1', '10.1.2.3', '169.254.169.254', '192.168.0.9', '::1', 'fd00::1', '::ffff:10.0.0.1']) {
+    await assert.rejects(
+      requestInvoice('ada@internal.example', 20, '', {
+        env: wildcard,
+        fetchImpl,
+        lookupImpl: async () => [{ address }],
+      }),
+      /public host/,
+    );
+  }
+  assert.equal(fetched, false);
+});
+
+test('a body that fails while being read is a 502, never an escaped error', async () => {
+  const { LnurlPayError } = require('./lnurlPay');
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    text: async () => {
+      throw new Error('socket hang up');
+    },
+  });
+  await assert.rejects(
+    requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl }),
+    (error) => error instanceof LnurlPayError && error.status === 502,
+  );
+});
+
+test('an oversized body is refused, by content-length first and by bytes', async () => {
+  const big = JSON.stringify({ ...payRequest(), pad: 'x'.repeat(70 * 1024) });
+  let textRead = false;
+  const declared = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: (name) => (name.toLowerCase() === 'content-length' ? String(Buffer.byteLength(big)) : null) },
+    text: async () => {
+      textRead = true;
+      return big;
+    },
+  });
+  await assert.rejects(requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl: declared }), /oversized/);
+  assert.equal(textRead, false);
+
+  // Undeclared, and under the cap in characters but over it in bytes.
+  const multibyte = JSON.stringify({ ...payRequest(), pad: '€'.repeat(30 * 1024) });
+  assert.ok(multibyte.length < 64 * 1024 && Buffer.byteLength(multibyte) > 64 * 1024);
+  const undeclared = async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => multibyte });
+  await assert.rejects(requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl: undeclared }), /oversized/);
+});
+
+test('an undeclared oversized body is abandoned once it passes the cap', async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const fetchImpl = async () =>
+    new Response(
+      new ReadableStream({
+        pull(controller) {
+          pulls += 1;
+          controller.enqueue(new Uint8Array(16 * 1024));
+          if (pulls === 64) controller.close();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+    );
+  await assert.rejects(requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl }), /oversized/);
+  assert.equal(cancelled, true);
+  assert.ok(pulls < 10, `read ${pulls} chunks`);
+});
+
+test('a small body sent as a stream is still read in full', async () => {
+  const streamed = (body) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(body));
+    let offset = 0;
+    return new Response(
+      new ReadableStream({
+        pull(controller) {
+          if (offset >= bytes.length) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(bytes.slice(offset, offset + 256));
+          offset += 256;
+        },
+      }),
+    );
+  };
+  const fetchImpl = async (url) =>
+    url.includes('/.well-known/')
+      ? streamed({ ...payRequest(), pad: 'x'.repeat(1024) })
+      : streamed({ pr: 'lnbc200n1pdeadbeef', routes: [] });
+  assert.equal(await requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl }), 'lnbc200n1pdeadbeef');
+});
+
+test('requestInvoice refuses an amount that is not a positive whole number before any request', async () => {
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return json(payRequest());
+  };
+  for (const amount of [1.5, '5', 0, -1, Number.NaN]) {
+    await assert.rejects(
+      requestInvoice('ada@bank.example', amount, '', { env: ENV, fetchImpl }),
+      (error) => error.status === 400,
+      String(amount),
+    );
+  }
+  assert.equal(calls, 0);
 });

@@ -30,16 +30,57 @@ const DEFAULT_SETTLE_LOCK_TIMEOUT_MS = 10 * 60 * 1000;
 // `unknown` are never pruned - they are the ones a human still has to settle.
 const DEFAULT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
+// How long after the first attempt a resubmitted card may ask the portal again
+// about an `unknown` zap (and, once the card holds any record, pay anyone new).
+// The portal must remember a paid key longer than this, or a late re-ask would
+// be new work: it refuses ZAP_IDEMPOTENCY_TTL_DAYS below 2
+// (tabs/backend/zapIdempotencyStore.js). After the window an admin reconciles.
+export const REASK_WINDOW_MS = 24 * 60 * 60 * 1000;
 const IDENTIFIER_PATTERN = /^\S{1,256}$/;
 const KEY_PART_MAX_LENGTH = 1_024;
 
 export type ZapEntryState = 'processing' | 'paid' | 'unknown';
 
+// What an `unknown` zap asked the portal for, so a resubmitted card can ask
+// again with exactly that request and the same idempotency key (the portal
+// replays its stored outcome and never pays twice). The memo is the sender's
+// own text, kept because the portal's request digest includes it; the sender
+// is kept only as a digest, enough to refuse a re-ask from anyone else.
+export interface ZapRequest {
+  amountSats: number;
+  memo: string;
+  senderDigest: string;
+}
+
 export interface ZapEntry {
   state: ZapEntryState;
   paymentHash?: string;
   at: number;
+  request?: ZapRequest;
 }
+
+const MAX_MEMO_LENGTH = 500;
+
+const validateRequest = (value: unknown): ZapRequest => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).sort().join(',') !== 'amountSats,memo,senderDigest' ||
+    typeof value.amountSats !== 'number' ||
+    !Number.isSafeInteger(value.amountSats) ||
+    value.amountSats <= 0 ||
+    typeof value.memo !== 'string' ||
+    value.memo.length > MAX_MEMO_LENGTH ||
+    typeof value.senderDigest !== 'string' ||
+    !HASH_PATTERN.test(value.senderDigest)
+  ) {
+    throw new ZapLedgerError('Zap ledger request is invalid');
+  }
+  return {
+    amountSats: value.amountSats,
+    memo: value.memo,
+    senderDigest: value.senderDigest,
+  };
+};
 
 interface ZapStore {
   version: typeof STORE_VERSION;
@@ -165,6 +206,11 @@ const validateEntry = (value: unknown): ZapEntry => {
     return { state, at, paymentHash: value.paymentHash };
   }
 
+  // An `unknown` entry may carry its request (entries written before it
+  // existed do not, and stay valid).
+  if (state === 'unknown' && keys.join(',') === 'at,request,state') {
+    return { state, at, request: validateRequest(value.request) };
+  }
   if (keys.join(',') !== 'at,state') {
     throw new ZapLedgerError('Zap ledger unsettled entry is invalid');
   }
@@ -281,13 +327,26 @@ export class ZapLedger {
     const store = readStore(this.storePath);
     const unsettled = Object.values(store.records).filter(
       entry => entry.state !== 'paid',
+    );
+    // An `unknown` record that kept its request can be re-asked by the sender
+    // resubmitting the card (for REASK_WINDOW_MS); the rest only by hand.
+    const reaskable = unsettled.filter(
+      entry =>
+        entry.state === 'unknown' &&
+        entry.request !== undefined &&
+        this.timestamp() - entry.at <= REASK_WINDOW_MS,
     ).length;
-    if (unsettled > 0) {
+    const byHand = unsettled.length - reaskable;
+    if (unsettled.length > 0) {
       // A count only: the keys are digests of Teams identifiers.
       console.error(
-        `Zap ledger ${this.storePath} holds ${unsettled} \`processing\` or ` +
-          '`unknown` record(s); each blocks its recipient until an operator ' +
-          'reconciles it with LNbits (docs/DEPLOYMENT.adoc).',
+        `Zap ledger ${this.storePath} holds ${byHand} \`processing\` or ` +
+          '`unknown` record(s) to reconcile by hand with LNbits and ' +
+          `${reaskable} \`unknown\` record(s) with a stored request, which ` +
+          'the sender can resubmit within 24 hours of the first attempt (the ' +
+          'bot asks the portal again with the same key; after that, reconcile ' +
+          'by hand); each blocks its recipient until it is resolved ' +
+          '(docs/DEPLOYMENT.adoc).',
       );
     }
   }
@@ -334,11 +393,16 @@ export class ZapLedger {
   }
 
   // A payment whose outcome could not be determined must not be retried
-  // automatically: it may have settled. Nothing in this store expires — an
-  // `unknown` record stays until a human reconciles it against LNbits and
-  // edits or removes it deliberately.
-  async markUnknown(key: string): Promise<void> {
+  // blind: it may have settled. `processing` and `unknown` records are never
+  // pruned; only `paid` ones are, after the retention period. With its
+  // request kept, the sender can resubmit the card within REASK_WINDOW_MS and
+  // the bot asks the portal again with the same key (paid or not paid then
+  // settles the record). Without a request, or after the window, an `unknown`
+  // record stays until a human reconciles it against LNbits and edits or
+  // removes it deliberately.
+  async markUnknown(key: string, request?: ZapRequest): Promise<void> {
     this.validateKey(key);
+    const kept = request === undefined ? undefined : validateRequest(request);
     await this.withStoreLock(async () => {
       const store = readStore(this.storePath);
       const existing = store.records[key];
@@ -350,11 +414,66 @@ export class ZapLedger {
           'Zap ledger entry is not processing and cannot be marked unknown',
         );
       }
-      store.records[key] = { state: 'unknown', at: this.timestamp() };
+      // The time of the first attempt, which the re-ask window counts from.
+      store.records[key] = {
+        state: 'unknown',
+        at: existing.at,
+        ...(kept ? { request: kept } : {}),
+      };
       await this.writeStore(store);
       // Same reasoning as markPaid: the payment may have settled, so this
       // record is not optional.
     }, this.settleLockTimeoutMs);
+  }
+
+  // The portal, asked again with the same key, confirmed an `unknown` zap was
+  // paid. Resolves true only when this call wrote the record, so only that
+  // turn reports the payment and notifies the recipient:
+  // - unknown: recorded as paid, true;
+  // - none (another turn released it meanwhile): the portal confirmed this
+  //   key, so the payment is recorded rather than lost, true;
+  // - paid with the same hash: false (another turn recorded it);
+  // - processing: false (a new submit holds the same portal key and records
+  //   the same replay itself);
+  // - paid with another hash: a contradiction, ZapLedgerError.
+  async resolveUnknownPaid(key: string, paymentHash: string): Promise<boolean> {
+    this.validateKey(key);
+    if (!IDENTIFIER_PATTERN.test(paymentHash)) {
+      throw new ZapLedgerError('Zap ledger payment hash is invalid');
+    }
+    return this.withStoreLock(async () => {
+      const store = readStore(this.storePath);
+      const existing = store.records[key];
+      if (existing?.state === 'paid') {
+        if (existing.paymentHash === paymentHash) {
+          return false;
+        }
+        throw new ZapLedgerError(
+          'Zap ledger entry is paid with another payment hash',
+        );
+      }
+      if (existing?.state === 'processing') {
+        return false;
+      }
+      store.records[key] = { state: 'paid', paymentHash, at: this.timestamp() };
+      await this.writeStore(store);
+      return true;
+    }, this.settleLockTimeoutMs);
+  }
+
+  // The portal, asked again with the same key, said the `unknown` zap was not
+  // paid: the recipient is released so the card can be submitted again.
+  // Anything but an `unknown` entry is left alone.
+  async releaseUnknown(key: string): Promise<void> {
+    this.validateKey(key);
+    await this.withStoreLock(async () => {
+      const store = readStore(this.storePath);
+      if (store.records[key]?.state !== 'unknown') {
+        return;
+      }
+      delete store.records[key];
+      await this.writeStore(store);
+    });
   }
 
   // Only a recipient that definitively never reached the payment call may be

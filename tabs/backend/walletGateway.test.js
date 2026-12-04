@@ -30,6 +30,18 @@ const {
   createZapIdempotencyStore,
 } = require('./zapIdempotencyStore');
 
+const CAP_VARS = ['ZAP_MAX_AMOUNT_SATS', 'REWARDS_MAX_AMOUNT_SATS'];
+// Every payment test here assumes no inherited ceiling. Cleared for this
+// file's process and put back when the file is done; a test that needs a
+// ceiling sets it (withZapCeiling, withCaps, withRewardCap).
+const inheritedCaps = CAP_VARS.map((name) => [name, process.env[name]]);
+for (const name of CAP_VARS) delete process.env[name];
+test.after(() => {
+  for (const [name, saved] of inheritedCaps) {
+    if (saved !== undefined) process.env[name] = saved;
+  }
+});
+
 const OID_1 = '00000000-0000-4000-8000-000000000001';
 const OID_2 = '00000000-0000-4000-8000-000000000002';
 
@@ -163,12 +175,42 @@ test('directory reads go over NWC and never make an LNbits HTTP call', async () 
 
 test('the allowance sync sees one complete entry per person, keyed by Entra id', async () => {
   installLnbitsStub();
+  peopleStore().markComplete();
   const listed = await listDirectoryUsers();
   assert.equal(listed.complete, true);
   assert.deepEqual(
     listed.users.map((user) => [user.external_id, user.extra.display_name]),
     [[OID_1, 'Ada'], [OID_2, 'Bea']],
   );
+});
+
+test('a missing people.json is reported incomplete, not empty', async () => {
+  installLnbitsStub();
+  fs.rmSync(path.join(process.env.ZAPLIE_DATA_DIR, 'people.json'));
+  const listed = await listDirectoryUsers();
+  assert.deepEqual(listed.users, []);
+  assert.equal(listed.complete, false);
+});
+
+test('a directory that only holds the people seen since the upgrade is not complete', async () => {
+  installLnbitsStub();
+  const file = path.join(process.env.ZAPLIE_DATA_DIR, 'people.json');
+  fs.rmSync(file);
+  resetPeopleStoreForTests();
+  // The first sign-in after the upgrade creates people.json with one person.
+  peopleStore().upsertProfile({ oid: OID_1, displayName: 'Ada' });
+  const listed = await listDirectoryUsers();
+  assert.equal(listed.users.length, 1);
+  assert.equal(listed.complete, false);
+
+  peopleStore().markComplete();
+  assert.equal((await listDirectoryUsers()).complete, true);
+});
+
+test('an unreadable people.json refuses the directory read', async () => {
+  installLnbitsStub();
+  fs.writeFileSync(path.join(process.env.ZAPLIE_DATA_DIR, 'people.json'), '{not json');
+  await assert.rejects(listDirectoryUsers());
 });
 
 test('wallet history comes from NWC, with Zaplie\'s record of each zap as extra', async () => {
@@ -210,10 +252,16 @@ test('the feed is Zaplie\'s zap records as sending legs', async () => {
 
 test('the rewards store is off by default and an absent nostrmarket reads as empty', async (t) => {
   installLnbitsStub();
+  const names = ['ZAPLIE_REWARDS_STORE_ENABLED', 'ZAPLIE_REWARDS_STORE_INKEY'];
+  const saved = names.map((name) => [name, process.env[name]]);
   t.after(() => {
-    delete process.env.ZAPLIE_REWARDS_STORE_ENABLED;
-    delete process.env.ZAPLIE_REWARDS_STORE_INKEY;
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   });
+  // "Off by default" means with neither set, whatever the parent process has.
+  for (const name of names) delete process.env[name];
   assert.deepEqual(await getNostrRewards('stall-1'), []);
 
   process.env.ZAPLIE_REWARDS_STORE_ENABLED = 'true';
@@ -417,7 +465,11 @@ test('duplicate idempotency keys pay once and replay after restart', async (t) =
 
   await assert.rejects(
     restartedSendZap({ ...validZap, amount: 21 }),
-    (error) => error.status === 409 && /another zap/.test(error.message),
+    (error) =>
+      error.status === 409 &&
+      error.code === 'IDEMPOTENCY_KEY_REUSED' &&
+      error.paymentOutcome === 'not_paid' &&
+      /already used for another zap/.test(error.message),
   );
   assert.equal(paymentCalls, 1);
 
@@ -425,6 +477,155 @@ test('duplicate idempotency keys pay once and replay after restart', async (t) =
   assert.equal(stored.includes(validZap.aadObjectId), false);
   assert.equal(stored.includes(validZap.idempotencyKey), false);
   assert.equal(stored.includes(validZap.memo), false);
+});
+
+// The key is consulted before anything that can change between the first
+// attempt and a re-ask (the ceiling, the directory): a `not_paid` answer to a
+// re-ask must prove that nothing was paid.
+// A case that needs a ceiling sets exactly the state it describes and restores
+// it afterwards.
+
+// Sets the zap ceiling (undefined: none) and clears the reward ceiling for
+// the test; both are put back afterwards.
+const withZapCeiling = (t, value) => {
+  const original = CAP_VARS.map((name) => [name, process.env[name]]);
+  t.after(() => {
+    for (const [name, saved] of original) {
+      if (saved === undefined) delete process.env[name];
+      else process.env[name] = saved;
+    }
+  });
+  delete process.env.REWARDS_MAX_AMOUNT_SATS;
+  if (value === undefined) delete process.env.ZAP_MAX_AMOUNT_SATS;
+  else process.env.ZAP_MAX_AMOUNT_SATS = value;
+};
+
+const tempZapStorePath = (t, prefix) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  return path.join(tempDir, 'zaps.json');
+};
+
+test('a replayed key answers paid after the zap ceiling was lowered', async (t) => {
+  const storePath = tempZapStorePath(t, 'zaplie-zap-ceiling-replay-');
+  withZapCeiling(t, undefined);
+  let paymentCalls = 0;
+  const pay = async () => {
+    paymentCalls += 1;
+    return { payment_hash: 'payment-500', checking_id: 'payment-500' };
+  };
+  const sendZap = createSendZap(
+    createTestZapDependencies(createZapIdempotencyStore({ storePath }), pay, { balance: () => 1000 }),
+  );
+  const big = { ...validZap, amount: 500 };
+  const first = await sendZap(big);
+  assert.equal(first.payment_hash, 'payment-500');
+
+  process.env.ZAP_MAX_AMOUNT_SATS = '100';
+  const again = await sendZap(big);
+  assert.equal(again.payment_hash, 'payment-500');
+  assert.equal(paymentCalls, 1);
+});
+
+test('a payment whose completion was stored but whose lock cleanup failed is answered as paid', async (t) => {
+  const storePath = tempZapStorePath(t, 'zaplie-zap-complete-cleanup-');
+  withZapCeiling(t, undefined);
+  const real = createZapIdempotencyStore({ storePath });
+  const wrapped = {
+    ...real,
+    complete: async (args) => {
+      await real.complete(args);
+      throw new Error('lock cleanup failed');
+    },
+  };
+  let paymentCalls = 0;
+  const pay = async () => {
+    paymentCalls += 1;
+    return { payment_hash: 'payment-stored', checking_id: 'payment-stored' };
+  };
+  const sendZap = createSendZap(createTestZapDependencies(wrapped, pay, { balance: () => 1000 }));
+
+  const first = await sendZap(validZap);
+  assert.equal(first.payment_hash, 'payment-stored');
+  const again = await sendZap(validZap);
+  assert.equal(again.payment_hash, 'payment-stored');
+  assert.equal(paymentCalls, 1);
+});
+
+test('a poisoned key stays unknown after the ceiling was lowered', async (t) => {
+  const storePath = tempZapStorePath(t, 'zaplie-zap-ceiling-poison-');
+  withZapCeiling(t, undefined);
+  let paymentCalls = 0;
+  const sendZap = createSendZap(
+    createTestZapDependencies(
+      createZapIdempotencyStore({ storePath }),
+      async () => {
+        paymentCalls += 1;
+        throw new Error('LNbits timed out mid-payment');
+      },
+      { balance: () => 1000 },
+    ),
+  );
+  const big = { ...validZap, amount: 500 };
+  await assert.rejects(sendZap(big), /timed out/);
+
+  process.env.ZAP_MAX_AMOUNT_SATS = '100';
+  await assert.rejects(
+    sendZap(big),
+    (error) => error.paymentOutcome === 'unknown' && error.code === 'OUTCOME_UNKNOWN',
+  );
+  assert.equal(paymentCalls, 1);
+});
+
+test('an over-ceiling first request is refused, pays nothing and leaves no key', async (t) => {
+  const storePath = tempZapStorePath(t, 'zaplie-zap-ceiling-first-');
+  withZapCeiling(t, '100');
+  let paymentCalls = 0;
+  const store = createZapIdempotencyStore({ storePath });
+  const sendZap = createSendZap(
+    createTestZapDependencies(
+      store,
+      async () => {
+        paymentCalls += 1;
+        return { payment_hash: 'payment-1', checking_id: 'payment-1' };
+      },
+      { balance: () => 1000 },
+    ),
+  );
+  await assert.rejects(
+    sendZap({ ...validZap, amount: 500 }),
+    (error) => error.status === 400 && error.message === 'Invalid zap request' && error.paymentOutcome === 'not_paid',
+  );
+  assert.equal(paymentCalls, 0);
+  const records = fs.existsSync(storePath) ? JSON.parse(fs.readFileSync(storePath, 'utf8')).records : {};
+  assert.equal(records[store.scopeDigest(validZap)], undefined);
+});
+
+test('a sender no longer in the directory still gets a stored success replayed', async (t) => {
+  const storePath = tempZapStorePath(t, 'zaplie-zap-sender-gone-');
+  withZapCeiling(t, undefined);
+  let paymentCalls = 0;
+  let senderPresent = true;
+  const sendZap = createSendZap({
+    ...createTestZapDependencies(createZapIdempotencyStore({ storePath }), async () => {
+      paymentCalls += 1;
+      return { payment_hash: 'payment-1', checking_id: 'payment-1' };
+    }),
+    findCallerForZap: async () => {
+      if (!senderPresent) throw new Error('caller is not in the directory');
+      return SENDER;
+    },
+  });
+  const first = await sendZap(validZap);
+  senderPresent = false;
+  assert.deepEqual(await sendZap(validZap), first);
+  assert.equal(paymentCalls, 1);
+  // A new key from the same caller is still refused as not paid.
+  await assert.rejects(
+    sendZap({ ...validZap, idempotencyKey: 'zap-request-00000002' }),
+    (error) => error.paymentOutcome === 'not_paid',
+  );
+  assert.equal(paymentCalls, 1);
 });
 
 test('independent gateway instances cannot pay the same key twice', async (t) => {
@@ -485,7 +686,11 @@ test('a persisted pending key is blocked after a process restart', async (t) => 
 
   await assert.rejects(
     sendZap(validZap),
-    (error) => error.status === 409 && /in progress/.test(error.message),
+    (error) =>
+      error.status === 409 &&
+      /in progress/.test(error.message) &&
+      error.code === 'PAYMENT_IN_PROGRESS' &&
+      error.paymentOutcome === 'unknown',
   );
   assert.equal(paymentCalls, 0);
 });
@@ -558,9 +763,14 @@ test('failures after a payment attempt poison the key', async (t) => {
   await assert.rejects(sendZap(validZap), /timed out/);
   assert.equal(paymentCalls, 1);
 
+  // Asked again (the bot's re-ask): the same unknown answer, never a payment.
   await assert.rejects(
     sendZap(validZap),
-    (error) => error.status === 409 && /cannot be retried safely/.test(error.message),
+    (error) =>
+      error.status === 503 &&
+      error.code === 'OUTCOME_UNKNOWN' &&
+      error.paymentOutcome === 'unknown' &&
+      /contact support/.test(error.message),
   );
   assert.equal(paymentCalls, 1);
 });
@@ -626,6 +836,32 @@ test('a zap whose success cannot be recorded is reported, not swallowed', async 
   assert.equal(paymentCalls, 1);
 });
 
+test('a paid zap whose record cannot be written is parked for repair, not replayed as done', async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-zap-record-'));
+  const storePath = path.join(tempDir, 'zaps.json');
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  let paymentCalls = 0;
+  const deps = createTestZapDependencies(
+    createZapIdempotencyStore({ storePath }),
+    async () => {
+      paymentCalls += 1;
+      return { payment_hash: 'payment-1', checking_id: 'payment-1' };
+    },
+  );
+  deps.recordZap = () => {
+    throw new Error('disk full');
+  };
+  const sendZap = createSendZap(deps);
+
+  await assert.rejects(sendZap(validZap), (error) => error.status === 503);
+  const record = Object.values(JSON.parse(fs.readFileSync(storePath, 'utf8')).records)[0];
+  assert.equal(record.state, 'outcome_unknown');
+  assert.equal(record.payment.paymentHash, 'payment-1');
+
+  await assert.rejects(sendZap(validZap), (error) => error.status === 503);
+  assert.equal(paymentCalls, 1);
+});
+
 test('a poisoned key keeps the invoice id needed to reconcile it', async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-zap-invoice-'));
   const storePath = path.join(tempDir, 'zaps.json');
@@ -687,11 +923,6 @@ test('a zap that cannot even be marked unknown is never recorded as failed', asy
   assert.equal(record.state, 'pending');
   assert.equal(record.payment.invoiceId, 'invoice-1');
 });
-
-// Both cap variables are process-wide, so each case sets exactly the state it
-// describes and restores whatever the parent process had. Deleting an inherited
-// value would silently change every case that runs after it.
-const CAP_VARS = ['ZAP_MAX_AMOUNT_SATS', 'REWARDS_MAX_AMOUNT_SATS'];
 
 const withCaps = (caps, assertions) => {
   const original = CAP_VARS.map((name) => [name, process.env[name]]);
@@ -911,4 +1142,175 @@ test('a reward is paid from the Treasury only to a directory member, and recorde
     (error) => error.status === 400,
   );
   assert.equal(paidFrom.length, 1);
+});
+
+test('wallet history reads states one way: accepted is pending, settled_at alone is settled', () => {
+  const { nwcTransactionToPayment } = require('./walletGateway');
+  const hash = 'ab'.repeat(32);
+  const records = new Map();
+  assert.equal(nwcTransactionToPayment({ state: 'accepted', payment_hash: hash, amount: 1000 }, 'w', records).status, 'pending');
+  assert.equal(nwcTransactionToPayment({ settled_at: 1700000000, payment_hash: hash, amount: 1000 }, 'w', records).status, 'success');
+  assert.equal(nwcTransactionToPayment({ state: 'SETTLED', payment_hash: hash, amount: 1000 }, 'w', records).status, 'success');
+  assert.equal(nwcTransactionToPayment({ payment_hash: hash, amount: 1000 }, 'w', records).status, 'pending');
+});
+
+test('an invoice whose lookup answers settled_at without state reads as paid', async () => {
+  const { getInvoicePayment } = require('./walletGateway');
+  const { fake } = installLnbitsStub();
+  fake.wallets.get(nwcUrlFor(1)).lookup = async () => ({ settled_at: 1700000000, amount: 21000, description: 'top up' });
+  assert.deepEqual(await getInvoicePayment('wallet-1', 'ab'.repeat(32), OID_1), {
+    paid: true,
+    pending: false,
+    amount: 21000,
+    memo: 'top up',
+  });
+  fake.wallets.get(nwcUrlFor(1)).lookup = async () => ({ state: 'accepted', amount: 21000 });
+  const accepted = await getInvoicePayment('wallet-1', 'ab'.repeat(32), OID_1);
+  assert.deepEqual([accepted.paid, accepted.pending], [false, true]);
+});
+
+const withRewardCap = (value) => {
+  const saved = process.env.REWARDS_MAX_AMOUNT_SATS;
+  if (value === undefined) delete process.env.REWARDS_MAX_AMOUNT_SATS;
+  else process.env.REWARDS_MAX_AMOUNT_SATS = value;
+  return () => {
+    if (saved === undefined) delete process.env.REWARDS_MAX_AMOUNT_SATS;
+    else process.env.REWARDS_MAX_AMOUNT_SATS = saved;
+  };
+};
+
+const storedKeys = (storePath) =>
+  fs.existsSync(storePath) ? Object.keys(JSON.parse(fs.readFileSync(storePath, 'utf8')).records || {}) : [];
+
+test('an over-ceiling first reward is refused, pays nothing and leaves no key', async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-reward-cap-'));
+  const storePath = path.join(tempDir, 'zaps.json');
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  t.after(withRewardCap('100'));
+  let invoices = 0;
+  const payReward = createPayReward({
+    findRecipient: async () => RECIPIENT,
+    treasuryWallet: () => ({ payInvoice: async () => ({ paymentHash: 'ee'.repeat(32) }) }),
+    createInvoiceForReward: async () => {
+      invoices += 1;
+      return { paymentRequest: 'lnbc1reward' };
+    },
+    recordReward: () => {},
+    idempotencyStore: createZapIdempotencyStore({ storePath }),
+  });
+  const reward = { recipientOid: RECIPIENT.oid, amountSats: 101, memo: 'GitHub: PR merged', idempotencyKey: 'reward-cap-000000001' };
+  await assert.rejects(payReward(reward), (error) => error.status === 400 && error.paymentOutcome === 'not_paid');
+  assert.equal(invoices, 0);
+  assert.deepEqual(storedKeys(storePath), [], 'no idempotency key is left behind');
+
+  assert.equal((await payReward({ ...reward, amountSats: 100 })).payment_hash, 'ee'.repeat(32));
+  assert.equal(invoices, 1);
+});
+
+const replayAfterCapChange = async (t, newCap) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-reward-replay-'));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  t.after(withRewardCap('1000'));
+  let payments = 0;
+  const payReward = createPayReward({
+    findRecipient: async () => RECIPIENT,
+    treasuryWallet: () => ({
+      payInvoice: async () => {
+        payments += 1;
+        return { paymentHash: 'ee'.repeat(32) };
+      },
+    }),
+    createInvoiceForReward: async () => ({ paymentRequest: 'lnbc1reward' }),
+    recordReward: () => {},
+    idempotencyStore: createZapIdempotencyStore({ storePath: path.join(tempDir, 'zaps.json') }),
+  });
+  const reward = { recipientOid: RECIPIENT.oid, amountSats: 100, memo: 'GitHub: PR merged', idempotencyKey: 'reward-replay-000001' };
+  assert.equal((await payReward(reward)).payment_hash, 'ee'.repeat(32));
+  process.env.REWARDS_MAX_AMOUNT_SATS = newCap;
+  // The bot's same-key retry after a lost first answer.
+  assert.equal((await payReward(reward)).payment_hash, 'ee'.repeat(32));
+  assert.equal(payments, 1);
+};
+
+test('a replayed reward key answers paid after the reward ceiling was lowered', async (t) => {
+  await replayAfterCapChange(t, '50');
+});
+
+test('a replayed reward key answers paid while REWARDS_MAX_AMOUNT_SATS is malformed', async (t) => {
+  await replayAfterCapChange(t, 'ten');
+});
+
+test('a malformed REWARDS_MAX_AMOUNT_SATS refuses rewards as a 503, not paid', async (t) => {
+  t.after(withRewardCap('ten'));
+  let invoices = 0;
+  const payReward = createPayReward({
+    findRecipient: async () => RECIPIENT,
+    treasuryWallet: () => ({ payInvoice: async () => ({ paymentHash: 'ee'.repeat(32) }) }),
+    createInvoiceForReward: async () => {
+      invoices += 1;
+      return { paymentRequest: 'lnbc1reward' };
+    },
+    recordReward: () => {},
+    idempotencyStore: createZapIdempotencyStore({ storePath: path.join(os.tmpdir(), `zaplie-reward-badcap-${process.pid}.json`) }),
+  });
+  await assert.rejects(
+    payReward({ recipientOid: RECIPIENT.oid, amountSats: 5, memo: 'x', idempotencyKey: 'reward-badcap-00001' }),
+    (error) => error.status === 503 && error.paymentOutcome === 'not_paid',
+  );
+  assert.equal(invoices, 0);
+});
+
+test('a directory-invoice payment that ends unknown keeps the whole invoice and no truncated id', async (t) => {
+  const { NwcPaymentUnknown } = require('./nwcWallet');
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-zap-fullinvoice-'));
+  const storePath = path.join(tempDir, 'zaps.json');
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const invoice = `lnbc200n1p${'q'.repeat(400)}`;
+  const sendZap = createSendZap({
+    ...createTestZapDependencies(createZapIdempotencyStore({ storePath })),
+    createInvoiceForZap: async () => ({ paymentRequest: invoice, via: 'lightning-address' }),
+    walletForZap: () => ({
+      getBalanceSats: async () => 100,
+      payInvoice: async () => {
+        throw new NwcPaymentUnknown('The wallet did not confirm the payment');
+      },
+    }),
+  });
+  await assert.rejects(sendZap(validZap), (error) => error.status === 503 && error.paymentOutcome === 'unknown');
+  const record = Object.values(JSON.parse(fs.readFileSync(storePath, 'utf8')).records)[0];
+  assert.equal(record.payment.paymentRequest, invoice);
+  assert.equal(record.payment.invoiceId, undefined);
+});
+
+test('the sender\'s cached balance is dropped once a zap was attempted', async (t) => {
+  const { fake } = installLnbitsStub();
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-zap-cache-'));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const wallet = fake.wallets.get(nwcUrlFor(1));
+  wallet.balanceMsat = 100_000;
+  wallet.pay = async (_params, self) => {
+    self.balanceMsat -= 20_000;
+    return { preimage: 'ab'.repeat(32), fees_paid: 0 };
+  };
+  assert.equal((await listUserWallets(OID_1))[0].balance_msat, 100_000);
+  const sendZap = createSendZap({
+    findRecipientForZap: async () => ({ oid: OID_2, displayName: 'Bea' }),
+    createInvoiceForZap: async () => ({ paymentRequest: 'lnbc200n1pcache' }),
+    // The record cannot be written: the cache must still be dropped.
+    recordZap: () => {
+      throw new Error('disk full');
+    },
+    idempotencyStore: createZapIdempotencyStore({ storePath: path.join(tempDir, 'zaps.json') }),
+  });
+  await assert.rejects(sendZap({ ...validZap, recipientUserId: OID_2, aadObjectId: OID_1, idempotencyKey: 'zap-cache-000000001' }));
+  assert.equal((await listUserWallets(OID_1))[0].balance_msat, 80_000);
+});
+
+test('the allowance sync is told who was removed, without marking the list complete', async () => {
+  installLnbitsStub();
+  peopleStore().remove(OID_2, { by: 'admin' });
+  const listed = await listDirectoryUsers();
+  assert.deepEqual(listed.users.map((user) => user.external_id), [OID_1]);
+  assert.deepEqual(listed.removed, [OID_2]);
+  assert.equal(listed.complete, false);
 });

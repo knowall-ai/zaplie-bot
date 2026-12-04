@@ -13,13 +13,21 @@ const OID = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const OTHER = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const ENV = { LNBITS_URL: 'https://bank.example' };
 
-const tempStore = (t) => {
+const tempStore = (t, { now, cipher } = {}) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-directory-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return createPeopleStore({
     filePath: path.join(dir, 'people.json'),
-    cipher: createKeyCipher({ keyProvider: () => Buffer.alloc(32, 7) }),
+    cipher: cipher ?? createKeyCipher({ keyProvider: () => Buffer.alloc(32, 7) }),
+    ...(now ? { now } : {}),
   });
+};
+
+// A clock that moves one millisecond per reading, so two tombstones written in
+// one test never share a time (the fake NWC answers within a millisecond).
+const tickingClock = () => {
+  let tick = 0;
+  return () => new Date(Date.UTC(2026, 0, 1) + tick++).toISOString();
 };
 
 // Resolves any address on the allowed host; the real allow-list still runs.
@@ -28,23 +36,16 @@ const resolveOk = async (address) => {
   return { address: parseLightningAddress(address, ENV).address };
 };
 
-const harness = (t, { env = ENV, request } = {}) => {
+const harness = (t, { env = ENV, now, cipher } = {}) => {
   const fake = createFakeNwc({ env });
-  const store = tempStore(t);
-  const lnbitsCalls = [];
+  const store = tempStore(t, { now, cipher });
   const directory = createWalletDirectory({
     store,
     env,
     nwc: fake.factory,
     resolvePayRequest: resolveOk,
-    request:
-      request ||
-      (async (route) => {
-        lnbitsCalls.push(route);
-        throw new Error(`unexpected LNbits call ${route}`);
-      }),
   });
-  return { directory, fake, store, lnbitsCalls };
+  return { directory, fake, store };
 };
 
 test('an operator links a wallet by its NWC connection after it answers', async (t) => {
@@ -242,4 +243,400 @@ test('balances come from the Allowance wallet over NWC; budget only when reporte
 test('the Treasury needs its NWC connection configured', (t) => {
   const { directory } = harness(t);
   assert.throws(() => directory.treasuryWallet(), (error) => error.status === 503 && /ZAPLIE_TREASURY_NWC/.test(error.message));
+});
+
+test('a removed person is refused on sign-in until an admin links them again', async (t) => {
+  const { directory, fake, store } = harness(t);
+  fake.add(nwcUrlFor(1));
+  await directory.linkAllowanceWallet({ oid: OID, displayName: 'Ada', nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' });
+  await directory.ensurePerson({ oid: OTHER, displayName: 'Bea' });
+
+  assert.deepEqual(directory.removePerson(OID, { by: 'admin' }), { removed: true });
+  assert.equal(store.get(OID), null);
+  assert.equal(store.isComplete(), false, 'one removal does not mark the list complete');
+  await assert.rejects(
+    directory.ensurePerson({ oid: OID.toUpperCase(), displayName: 'Ada' }),
+    (error) => error.status === 403 && error.code === 'REMOVED' && error.expose && /removed from Zaplie by an administrator/.test(error.message),
+  );
+  assert.equal(store.get(OID), null, 'no record is created for a removed person');
+  assert.throws(() => directory.removePerson(OID), (error) => error.status === 404);
+  assert.equal(store.get(OTHER).displayName, 'Bea');
+
+  // Linking again is the admin adding them back.
+  await directory.linkAllowanceWallet({ oid: OID, displayName: 'Ada', nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' });
+  assert.equal(store.isRemoved(OID), false);
+  assert.equal((await directory.ensurePerson({ oid: OID })).person.oid, OID);
+});
+
+test('nothing is created in LNbits when the store cannot seal', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-directory-nokey-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createPeopleStore({
+    filePath: path.join(dir, 'people.json'),
+    cipher: createKeyCipher({
+      keyProvider: () => {
+        throw new Error('ZAPLIE_STORE_KEY must be set in a deployed environment');
+      },
+    }),
+  });
+  const fake = createFakeNwc({ env: ENV });
+  fake.add(nwcUrlFor(1));
+  const directory = createWalletDirectory({ store, env: ENV, nwc: fake.factory, resolvePayRequest: resolveOk });
+  let provisioned = 0;
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async () => {
+      provisioned += 1;
+      return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+    },
+  };
+  const noKey = (error) =>
+    error.status === 503 &&
+    error.expose &&
+    error.message === 'ZAPLIE_STORE_KEY is not set, or is not 64 hexadecimal characters, on the server; nothing was created.';
+  await assert.rejects(
+    directory.provisionPeople({ provisioner, people: [{ oid: OID }], budgetSats: 1000, refreshSeconds: 604800 }),
+    noKey,
+  );
+  assert.equal(provisioned, 0, 'the provisioner (and so LNbits) saw no request');
+  await assert.rejects(
+    directory.linkAllowanceWallet({ oid: OID, nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' }),
+    noKey,
+  );
+  assert.deepEqual(fake.calls, []);
+});
+
+test('an Allowance wallet cannot be the same person\'s receive address', async (t) => {
+  const { directory, fake, store } = harness(t);
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.setReceiveTarget(OID, { lightningAddress: 'ada@bank.example' });
+  fake.add(nwcUrlFor(1));
+  await assert.rejects(
+    directory.linkAllowanceWallet({ oid: OID, nwcUrl: nwcUrlFor(1), lightningAddress: 'ada@bank.example' }),
+    (error) => error.status === 409 && /this person's receive address; clear it first/.test(error.message),
+  );
+  assert.equal(store.get(OID).allowance, null);
+});
+
+test('provisioning never overwrites an Allowance wallet linked while LNbits was working', async (t) => {
+  const { directory, fake, store } = harness(t);
+  fake.add(nwcUrlFor(1));
+  fake.add(nwcUrlFor(2));
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async (person) => {
+      // An admin links wallet B by hand while the provisioner is busy.
+      await directory.linkAllowanceWallet({
+        oid: person.oid,
+        displayName: 'Ada New',
+        nwcUrl: nwcUrlFor(2),
+        lightningAddress: 'zaplie-b@bank.example',
+      });
+      return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+    },
+  };
+  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada Old' }], budgetSats: 1000, refreshSeconds: 604800 });
+  assert.equal(result.status, 'failed');
+  assert.equal(
+    result.message,
+    'an Allowance wallet was linked meanwhile and stays; delete the new LNbits wallet only after checking that the linked address is not its own',
+  );
+  assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-b@bank.example');
+  // The refused link did not write the batch's older name over the newer one.
+  assert.equal(store.get(OID).displayName, 'Ada New');
+});
+
+test('a link whose wallet write fails leaves the removal in force', async (t) => {
+  const real = createKeyCipher({ keyProvider: () => Buffer.alloc(32, 7) });
+  // The seal probe passes; sealing the NWC string itself fails.
+  const cipher = {
+    ...real,
+    encrypt: (plaintext) => {
+      if (plaintext === 'zaplie-store-probe') return real.encrypt(plaintext);
+      throw new Error('cannot seal');
+    },
+  };
+  const { directory, fake, store } = harness(t, { cipher });
+  fake.add(nwcUrlFor(1));
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.remove(OID, { by: 'admin' });
+
+  await assert.rejects(
+    directory.linkAllowanceWallet({ oid: OID, displayName: 'Ada', nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' }),
+    /cannot seal/,
+  );
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.get(OID), null);
+});
+
+test('provisioning never undoes a removal made while LNbits was working', async (t) => {
+  const { directory, fake, store } = harness(t);
+  fake.add(nwcUrlFor(1));
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async (person) => {
+      // An admin removes the person while the provisioner is busy.
+      store.remove(person.oid, { by: 'admin-oid' });
+      return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+    },
+  };
+  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.message, 'this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits');
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.get(OID), null);
+});
+
+test('a person removed while someone earlier in the batch is provisioned is not provisioned', async (t) => {
+  const { directory, fake, store } = harness(t);
+  fake.add(nwcUrlFor(1));
+  store.upsertProfile({ oid: OTHER, displayName: 'Bea' });
+  const asked = [];
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async (person) => {
+      asked.push(person.oid);
+      // An admin removes Bea while LNbits works on Ada.
+      if (person.oid === OID) store.remove(OTHER, { by: 'admin-oid' });
+      return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+    },
+  };
+  const results = await directory.provisionPeople({
+    provisioner,
+    people: [
+      { oid: OID, displayName: 'Ada' },
+      { oid: OTHER, displayName: 'Bea' },
+    ],
+    budgetSats: 1000,
+    refreshSeconds: 604800,
+  });
+  assert.equal(results[0].status, 'provisioned');
+  assert.equal(results[1].status, 'failed');
+  assert.match(results[1].message, /removed meanwhile/);
+  assert.deepEqual(asked, [OID]);
+  assert.equal(store.isRemoved(OTHER), true);
+});
+
+test('a removal made while the new connection is verified stands', async (t) => {
+  const fake = createFakeNwc({ env: ENV });
+  const store = tempStore(t);
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  const nwc = Object.create(fake.factory);
+  nwc.verify = async (url) => {
+    const verified = await fake.factory.verify(url);
+    // An admin removes Ada before the connection check answers.
+    store.remove(OID, { by: 'admin-oid' });
+    return verified;
+  };
+  const directory = createWalletDirectory({ store, env: ENV, nwc, resolvePayRequest: resolveOk });
+  fake.add(nwcUrlFor(1));
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async () => ({ nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' }),
+  };
+  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+  assert.equal(result.status, 'failed');
+  assert.match(result.message, /removed meanwhile/);
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.get(OID)?.allowance ?? null, null);
+});
+
+test("an admin's own link of a removed person still re-adds them", async (t) => {
+  const { directory, fake, store } = harness(t);
+  fake.add(nwcUrlFor(1));
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.remove(OID, { by: 'admin-oid' });
+  await directory.linkAllowanceWallet({ oid: OID, nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' });
+  assert.equal(store.isRemoved(OID), false);
+  assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-a@bank.example');
+});
+
+test('a second removal of a re-added person made while LNbits was working stands', async (t) => {
+  const { directory, fake, store } = harness(t, { now: tickingClock() });
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  directory.removePerson(OID);
+  fake.add(nwcUrlFor(1));
+  fake.add(nwcUrlFor(2));
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async ({ oid }) => {
+      // While LNbits works, an admin links Ada by hand, then removes her again.
+      await directory.linkAllowanceWallet({ oid, nwcUrl: nwcUrlFor(2), lightningAddress: 'zaplie-b@bank.example' });
+      directory.removePerson(oid, { by: 'admin-oid' });
+      return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+    },
+  };
+  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.message, 'this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits');
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.get(OID), null);
+});
+
+test('a second removal in the same millisecond still stands', async (t) => {
+  const { directory, fake, store } = harness(t, { now: () => '2026-01-01T00:00:00.000Z' });
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  directory.removePerson(OID);
+  fake.add(nwcUrlFor(1));
+  fake.add(nwcUrlFor(2));
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async ({ oid }) => {
+      // While LNbits works, an admin links Ada by hand, then removes her again,
+      // all on a clock that does not move.
+      await directory.linkAllowanceWallet({ oid, nwcUrl: nwcUrlFor(2), lightningAddress: 'zaplie-b@bank.example' });
+      directory.removePerson(oid, { by: 'admin-oid' });
+      return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+    },
+  };
+  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.message, 'this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits');
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.get(OID), null);
+});
+
+test('a re-added person removed again while someone earlier in the batch is provisioned is not provisioned', async (t) => {
+  const { directory, fake, store } = harness(t, { now: tickingClock() });
+  fake.add(nwcUrlFor(1));
+  fake.add(nwcUrlFor(2));
+  fake.add(nwcUrlFor(3));
+  store.upsertProfile({ oid: OTHER, displayName: 'Bea' });
+  directory.removePerson(OTHER);
+  const asked = [];
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async (person) => {
+      asked.push(person.oid);
+      if (person.oid === OID) {
+        // While LNbits works on Ada, an admin links Bea by hand, then removes her again.
+        await directory.linkAllowanceWallet({ oid: OTHER, nwcUrl: nwcUrlFor(2), lightningAddress: 'zaplie-b@bank.example' });
+        directory.removePerson(OTHER, { by: 'admin-oid' });
+        return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+      }
+      return { nwcUrl: nwcUrlFor(3), lightningAddress: 'zaplie-c@bank.example' };
+    },
+  };
+  const results = await directory.provisionPeople({
+    provisioner,
+    people: [
+      { oid: OID, displayName: 'Ada' },
+      { oid: OTHER, displayName: 'Bea' },
+    ],
+    budgetSats: 1000,
+    refreshSeconds: 604800,
+  });
+  assert.equal(results[0].status, 'provisioned');
+  assert.equal(results[1].status, 'failed');
+  assert.match(results[1].message, /nothing was created/);
+  assert.deepEqual(asked, [OID]);
+  assert.equal(store.isRemoved(OTHER), true);
+});
+
+test('a second removal made while the new connection is verified stands', async (t) => {
+  const fake = createFakeNwc({ env: ENV });
+  const store = tempStore(t, { now: tickingClock() });
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.remove(OID, { by: 'admin-oid' });
+  let directory;
+  let interfered = false;
+  const nwc = Object.create(fake.factory);
+  nwc.verify = async (url) => {
+    const verified = await fake.factory.verify(url);
+    if (!interfered && url === nwcUrlFor(1)) {
+      interfered = true;
+      // Before the provisioned connection's check answers, an admin links Ada
+      // by hand and removes her again.
+      await directory.linkAllowanceWallet({ oid: OID, nwcUrl: nwcUrlFor(2), lightningAddress: 'zaplie-b@bank.example' });
+      directory.removePerson(OID, { by: 'admin-oid' });
+    }
+    return verified;
+  };
+  directory = createWalletDirectory({ store, env: ENV, nwc, resolvePayRequest: resolveOk });
+  fake.add(nwcUrlFor(1));
+  fake.add(nwcUrlFor(2));
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async () => ({ nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' }),
+  };
+  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+  assert.equal(interfered, true);
+  assert.equal(result.status, 'failed');
+  assert.match(result.message, /removed meanwhile/);
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.get(OID)?.allowance ?? null, null);
+});
+
+test('provisioning a person who was already removed re-adds them', async (t) => {
+  const { directory, fake, store } = harness(t);
+  fake.add(nwcUrlFor(1));
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.remove(OID, { by: 'admin-oid' });
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async () => ({ nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' }),
+  };
+  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+  assert.equal(result.status, 'provisioned');
+  assert.equal(store.isRemoved(OID), false);
+});
+
+test('one person is provisioned by one request at a time', async (t) => {
+  const { directory, fake, store } = harness(t);
+  fake.add(nwcUrlFor(1));
+  let calls = 0;
+  let finish;
+  const made = { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+  const provisioner = {
+    id: 'fake',
+    // The first run waits for the test; any later run would answer at once.
+    provisionAllowance: () => {
+      calls += 1;
+      if (calls > 1) return Promise.resolve(made);
+      return new Promise((resolve) => {
+        finish = () => resolve(made);
+      });
+    },
+  };
+  const request = () =>
+    directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+
+  const first = request();
+  const [second] = await request();
+  assert.equal(second.status, 'failed');
+  assert.equal(second.message, 'this person is being provisioned by another request; reload the list when it has finished');
+  assert.equal(second.displayName, 'Ada');
+  assert.equal(calls, 1);
+
+  finish();
+  const [done] = await first;
+  assert.equal(done.status, 'provisioned');
+  assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-a@bank.example');
+  const [third] = await request();
+  assert.equal(third.status, 'already-linked');
+  assert.equal(calls, 1);
+});
+
+test('a failed provisioning run releases the person for the next request', async (t) => {
+  const { directory, fake } = harness(t);
+  fake.add(nwcUrlFor(1));
+  let calls = 0;
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async () => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error('LNbits said no'), { status: 502, expose: true });
+      return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+    },
+  };
+  const request = () =>
+    directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+
+  const [failed] = await request();
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.message, 'LNbits said no');
+  const [retried] = await request();
+  assert.equal(retried.status, 'provisioned');
+  assert.equal(calls, 2);
 });

@@ -28,14 +28,14 @@ export class UserService {
   }
 
   /**
-   * Resolves the turn's sender in Zaplie's people directory, which adds them
-   * on their first turn and, when the portal holds an LNbits API token,
-   * creates their Allowance wallet under zaplie.service. Nothing is created in
-   * LNbits for the person's own account and no balance is minted: the opening
-   * allowance is paid from the Fund wallet by the allowance extension.
+   * Resolves the turn's sender in Zaplie's people directory. The call only
+   * adds the person to the directory on their first turn; nothing is created
+   * in LNbits and no balance is minted. An admin gives them an Allowance
+   * wallet in Settings, and the opening allowance is paid from the Fund
+   * wallet by the allowance extension.
    *
-   * The returned user's `allowanceWallet` is null until a wallet exists
-   * (no token and no operator link yet); commands that spend check for it.
+   * The returned user's `allowanceWallet` is null until an admin has linked
+   * one; commands that spend check for it.
    */
   public async ensureUserSetup(
     teamsChannelAccount: TeamsChannelAccount,

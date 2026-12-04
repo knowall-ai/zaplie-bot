@@ -3,6 +3,15 @@ import { loginRequest } from './authConfig';
 
 export const ADMIN_ROLE = 'Zaplie.Admin';
 
+// The account requests are made with: the active one, else the first. The
+// same choice as the API gateway (services/wallet/gateway.ts), so an admin
+// check never reads a different account than the one that calls the API.
+export const signedInAccount = (
+  instance: Pick<IPublicClientApplication, 'getActiveAccount'> | undefined,
+  accounts: AccountInfo[],
+): AccountInfo | undefined =>
+  instance?.getActiveAccount?.() || accounts[0] || undefined;
+
 // Entra built-in role template ids (the same in every tenant), carried in
 // the idToken's `wids` claim. Mirrors tabs/backend/adminRoles.js, which is
 // what actually decides: this only chooses what to show.

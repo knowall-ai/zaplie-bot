@@ -9,6 +9,8 @@
 // (ZAPLIE_LIGHTNING_ADDRESS_DOMAINS, default: the public LNbits host only, so
 // allowance sats cannot leave the instance by default), no IP literals, no
 // redirects, the callback must stay on the same host, a timeout and a size cap.
+const dns = require('dns').promises;
+const net = require('net');
 const { REQUEST_TIMEOUT_MS, publicLnbitsHost } = require('./lnbitsConfig');
 
 const ADDRESS_PATTERN = /^([a-z0-9._+-]{1,64})@([a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+)$/;
@@ -52,6 +54,16 @@ const parseLightningAddress = (value, env = process.env) => {
   if (IPV4_PATTERN.test(domain)) {
     throw new LnurlPayError('A Lightning address must use a domain name.', 400);
   }
+  // The URL parser reads other spellings (0x8.8.8.8, 127.1) as IPv4 too.
+  let hostname;
+  try {
+    hostname = new URL(`https://${domain}`).hostname;
+  } catch (_error) {
+    hostname = null;
+  }
+  if (hostname !== domain || net.isIP(hostname) !== 0) {
+    throw new LnurlPayError('A Lightning address must use a domain name.', 400);
+  }
   const allowed = allowedAddressDomains(env);
   if (!allowed.has('*') && !allowed.has(domain)) {
     throw new LnurlPayError(
@@ -62,15 +74,92 @@ const parseLightningAddress = (value, env = process.env) => {
   return { name, domain, address };
 };
 
+const isPrivateAddress = (ip) => {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  const address = mapped ? mapped[1] : ip;
+  if (net.isIPv4(address)) {
+    const [a, b] = address.split('.').map(Number);
+    return (
+      a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    );
+  }
+  const lower = address.toLowerCase();
+  return (
+    lower === '::' || lower === '::1' ||
+    /^f[cd]/.test(lower) || /^fe[89ab]/.test(lower) || lower.startsWith('ff')
+  );
+};
+
+/**
+ * With the `*` wildcard the domain is user-chosen, so refuse any that
+ * resolves to a private, loopback or link-local address. A named allow-list
+ * is operator-trusted and is not resolved.
+ *
+ * Resolve-then-fetch leaves a DNS rebinding window: fetch resolves the name
+ * again. Both requests are HTTPS on port 443 with the certificate checked
+ * against this hostname and redirects refused, so a rebound name reaches
+ * only a server that holds a certificate for it. Pinning the address is not
+ * done here.
+ */
+const assertPublicHost = async (domain, env, lookupImpl) => {
+  if (!allowedAddressDomains(env).has('*')) return;
+  let records;
+  try {
+    records = await lookupImpl(domain, { all: true });
+  } catch (_error) {
+    throw new LnurlPayError('The Lightning address could not be reached.');
+  }
+  if (!records.length || records.some((record) => isPrivateAddress(record.address))) {
+    throw new LnurlPayError('A Lightning address must be on a public host.', 400);
+  }
+};
+
+// Reads the body with a running byte count and stops at the cap: text()
+// would buffer whatever a host chooses to send. fetch hands out decompressed
+// chunks, so a compressed body is counted as it expands.
+const readCapped = async (response) => {
+  const reader = response.body?.getReader?.();
+  if (!reader) return response.text();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new LnurlPayError('The Lightning address sent an oversized response.');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+};
+
 const fetchJson = async (url, fetchImpl) => {
   let response;
+  let text;
   try {
     response = await fetchImpl(url, {
       headers: { accept: 'application/json' },
       redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-  } catch (_error) {
+    if (response.ok) {
+      // The cap is in bytes: refused from the declared length before the
+      // body is read, counted while it is read, and measured again after.
+      const declared = Number(response.headers?.get?.('content-length'));
+      if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+        throw new LnurlPayError('The Lightning address sent an oversized response.');
+      }
+      // Read inside the handler: a body that stalls or breaks is a 502 too.
+      text = await readCapped(response);
+    }
+  } catch (error) {
+    if (error instanceof LnurlPayError) throw error;
     throw new LnurlPayError('The Lightning address could not be reached.');
   }
   if (!response.ok) {
@@ -79,8 +168,7 @@ const fetchJson = async (url, fetchImpl) => {
       response.status === 404 ? 404 : 502,
     );
   }
-  const text = await response.text();
-  if (text.length > MAX_BODY_BYTES) {
+  if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_BODY_BYTES) {
     throw new LnurlPayError('The Lightning address sent an oversized response.');
   }
   let body;
@@ -96,8 +184,12 @@ const fetchJson = async (url, fetchImpl) => {
 };
 
 /** The LUD-06 pay parameters behind an address, validated. */
-const fetchPayRequest = async (value, { env = process.env, fetchImpl = fetch } = {}) => {
+const fetchPayRequest = async (
+  value,
+  { env = process.env, fetchImpl = fetch, lookupImpl = dns.lookup } = {},
+) => {
   const { name, domain, address } = parseLightningAddress(value, env);
+  await assertPublicHost(domain, env, lookupImpl);
   const params = await fetchJson(
     `https://${domain}/.well-known/lnurlp/${encodeURIComponent(name)}`,
     fetchImpl,
@@ -157,8 +249,11 @@ const bolt11AmountMsat = (invoice) => {
  * when the amount is outside the address's limits or the invoice it returns
  * is for anything other than what was asked.
  */
-const requestInvoice = async (value, amountSats, comment, { env = process.env, fetchImpl = fetch } = {}) => {
-  const params = await fetchPayRequest(value, { env, fetchImpl });
+const requestInvoice = async (value, amountSats, comment, { env = process.env, fetchImpl = fetch, lookupImpl = dns.lookup } = {}) => {
+  if (!Number.isSafeInteger(amountSats) || amountSats <= 0) {
+    throw new LnurlPayError('The amount must be a whole number of sats above zero.', 400);
+  }
+  const params = await fetchPayRequest(value, { env, fetchImpl, lookupImpl });
   const amountMsat = amountSats * 1000;
   if (!Number.isSafeInteger(amountMsat) || amountMsat < params.minSendable || amountMsat > params.maxSendable) {
     throw new LnurlPayError(

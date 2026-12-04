@@ -10,6 +10,7 @@ import {
 import { getRewardConfig, RewardPolicy } from './fetchRewardPolicy';
 import {
   payReward as payRewardThroughPortal,
+  PaymentNotAttemptedError,
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
 } from './peopleDirectory';
@@ -139,6 +140,22 @@ describe('parseRewardRequest', () => {
     } catch (error) {
       expect((error as RewardError).statusCode).toBe(400);
     }
+  });
+
+  test('a reason over 500 characters (the portal memo limit) is refused; 500 is accepted', () => {
+    const long = { ...validReward, reason: 'x'.repeat(501) };
+    expect(() => parseRewardRequest(long)).toThrow(RewardError);
+    try {
+      parseRewardRequest(long);
+    } catch (error) {
+      expect((error as RewardError).statusCode).toBe(400);
+      expect((error as RewardError).message).toBe(
+        'reason must be at most 500 characters',
+      );
+    }
+    expect(
+      parseRewardRequest({ ...validReward, reason: 'x'.repeat(500) }).reason,
+    ).toHaveLength(500);
   });
 });
 
@@ -277,6 +294,20 @@ describe('payReward', () => {
     );
 
     expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(RewardPaymentUncertainError);
+  });
+
+  test('a payment request that could not be built is passed on as not attempted', async () => {
+    const notAttempted = new PaymentNotAttemptedError(
+      'The portal connection is not configured, so no payment was requested.',
+    );
+    mockedPayInvoice.mockRejectedValue(notAttempted);
+
+    const error = await payReward(reward, RECIPIENT).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBe(notAttempted);
     expect(error).not.toBeInstanceOf(RewardPaymentUncertainError);
   });
 

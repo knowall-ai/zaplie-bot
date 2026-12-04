@@ -6,20 +6,29 @@ const mockIsZaplieAdmin = jest.fn();
 const mockList = jest.fn();
 const mockLink = jest.fn();
 const mockProvision = jest.fn();
+const mockRemove = jest.fn();
+const mockMarkComplete = jest.fn();
 const mockToastSuccess = jest.fn();
+const mockMsal: {
+  instance: { getActiveAccount: () => unknown };
+  accounts: unknown[];
+} = { instance: { getActiveAccount: () => null }, accounts: [{}] };
 
 jest.mock('@azure/msal-react', () => ({
-  useMsal: () => ({ accounts: [{}] }),
+  useMsal: () => mockMsal,
 }));
 
 jest.mock('../services/adminRole', () => ({
-  isZaplieAdmin: () => mockIsZaplieAdmin(),
+  ...jest.requireActual('../services/adminRole'),
+  isZaplieAdmin: (account: unknown) => mockIsZaplieAdmin(account),
 }));
 
 jest.mock('../services/directory', () => ({
   listDirectoryPeople: () => mockList(),
   linkAllowanceWallet: (oid: string, link: unknown) => mockLink(oid, link),
   provisionPeople: (request: unknown) => mockProvision(request),
+  removePerson: (oid: string) => mockRemove(oid),
+  markPeopleListComplete: () => mockMarkComplete(),
 }));
 
 jest.mock('react-toastify', () => ({
@@ -92,6 +101,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockMsal.instance = { getActiveAccount: () => null };
+  mockMsal.accounts = [{}];
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -246,6 +257,12 @@ describe('DirectoryAdminSetting', () => {
       document.querySelector('[data-status="provisioned"]')?.textContent,
     ).toContain('zaplie-ada@bank.example');
     expect(document.body.textContent).not.toContain('c'.repeat(64));
+    // The connection string is gone from the field itself, not just hidden.
+    expect(
+      document.querySelector<HTMLInputElement>(
+        'input[aria-label="NWC connection for Ada"]',
+      )!.value,
+    ).toBe('');
   });
 
   test('someone who has not signed in yet can be added by Entra object id', async () => {
@@ -278,10 +295,12 @@ describe('DirectoryAdminSetting', () => {
 
     await render();
 
-    const cells = Array.from(container.querySelectorAll('tbody td')).map(
-      cell => cell.textContent,
-    );
-    expect(cells).toEqual(['Ada', 'Not set up', 'Not set up']);
+    const row = container.querySelector(`[data-testid="person-row-${OID}"]`)!;
+    const cell = (name: string) =>
+      row.querySelector(`[data-testid="${name}"]`)?.textContent;
+    expect(cell('person-name')).toBe('Ada');
+    expect(cell('person-allowance')).toBe('Not set up');
+    expect(cell('person-receive')).toBe('Not set up');
     expect(container.textContent).toContain(
       '1 waiting for an Allowance wallet',
     );
@@ -361,5 +380,252 @@ describe('DirectoryAdminSetting', () => {
       dialog()!.querySelectorAll('ul[aria-label="People to add"] label'),
     ).map(label => label.textContent);
     expect(names).toEqual(['Bea']);
+  });
+});
+
+describe('DirectoryAdminSetting wave 1', () => {
+  const BEA = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+  const linked = {
+    ...person,
+    allowanceWalletId: 'nwc_ada',
+    allowanceSource: 'operator',
+    allowanceLightningAddress: 'zaplie-ada@bank.example',
+  };
+  const bea = { ...person, oid: BEA, displayName: 'Bea' };
+
+  const rowOf = (oid: string) =>
+    container.querySelector(`[data-testid="person-row-${oid}"]`);
+  const confirmButton = (label: string) =>
+    Array.from(dialog()?.querySelectorAll('button') || []).find(
+      candidate => candidate.textContent === label,
+    )!;
+
+  test('the budget is whole digits within the cap before anything is sent', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    mockProvision.mockResolvedValue({ results: [] });
+
+    await render();
+    await openDialog();
+    await setInput('provision-token', TOKEN);
+    for (const bad of ['1e5', '1.5', '0', '10000001', '25 000', '-5', '']) {
+      await setInput('provision-budget', bad);
+      expect(button('Create wallets').disabled).toBe(true);
+      await act(async () => {
+        button('Create wallets').click();
+      });
+    }
+    expect(mockProvision).not.toHaveBeenCalled();
+
+    await setInput('provision-budget', '25000');
+    expect(button('Create wallets').disabled).toBe(false);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+    expect(mockProvision).toHaveBeenCalledWith(
+      expect.objectContaining({ budgetSats: 25000 }),
+    );
+  });
+
+  test('a provisioning request that times out clears the token and the busy state', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    mockProvision.mockRejectedValue(
+      new Error('Request timed out after 300000ms'),
+    );
+
+    await render();
+    await openDialog();
+    await setInput('provision-token', TOKEN);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+
+    expect(dialog()?.textContent).toContain('Request timed out after 300000ms');
+    expect(
+      document.querySelector<HTMLInputElement>('#provision-token')!.value,
+    ).toBe('');
+    expect(
+      document
+        .querySelector<HTMLInputElement>('#provision-budget')!
+        .closest('fieldset')!.disabled,
+    ).toBe(false);
+  });
+
+  test('Remove asks first; Cancel sends nothing', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: [], people: [linked, bea] });
+
+    await render();
+    await act(async () => {
+      rowOf(OID)!
+        .querySelector<HTMLButtonElement>('[data-testid="remove-person"]')!
+        .click();
+    });
+
+    const text = dialog()?.textContent || '';
+    expect(text).toContain('Remove Ada from Zaplie?');
+    expect(text).toContain('Their allowance stops');
+    expect(text).toContain('forgets their wallet connection');
+    expect(text).toContain('balance stays in LNbits');
+    expect(text).toContain('Nobody else is affected');
+    await act(async () => {
+      confirmButton('Cancel').click();
+    });
+    await settle();
+    expect(dialog()).toBe(null);
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(rowOf(OID)).not.toBe(null);
+  });
+
+  test('confirming sends one DELETE and the row goes', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList
+      .mockResolvedValueOnce({ provisioners: [], people: [linked, bea] })
+      .mockResolvedValueOnce({ provisioners: [], people: [bea] });
+    mockRemove.mockResolvedValue({ removed: true });
+
+    await render();
+    await act(async () => {
+      rowOf(OID)!
+        .querySelector<HTMLButtonElement>('[data-testid="remove-person"]')!
+        .click();
+    });
+    await act(async () => {
+      confirmButton('Remove from Zaplie').click();
+    });
+    await settle();
+
+    expect(mockRemove).toHaveBeenCalledTimes(1);
+    expect(mockRemove).toHaveBeenCalledWith(OID);
+    expect(dialog()).toBe(null);
+    expect(rowOf(OID)).toBe(null);
+    expect(rowOf(BEA)).not.toBe(null);
+  });
+
+  test('a failed DELETE shows the error and keeps the row', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: [], people: [linked, bea] });
+    mockRemove.mockRejectedValue(new Error('not in the directory'));
+
+    await render();
+    await act(async () => {
+      rowOf(OID)!
+        .querySelector<HTMLButtonElement>('[data-testid="remove-person"]')!
+        .click();
+    });
+    await act(async () => {
+      confirmButton('Remove from Zaplie').click();
+    });
+    await settle();
+
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe(
+      'not in the directory',
+    );
+    expect(rowOf(OID)).not.toBe(null);
+    expect(mockList).toHaveBeenCalledTimes(1);
+  });
+
+  test('only the latest directory refresh is shown', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    let answerStale: (view: unknown) => void = () => undefined;
+    mockList
+      .mockResolvedValueOnce({ provisioners: [], people: [linked, bea] })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            answerStale = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ provisioners: [], people: [bea] });
+    mockRemove.mockResolvedValue({ removed: true });
+
+    await render();
+    // Closing Add people starts a refresh that answers late, with Ada in it.
+    await act(async () => {
+      button('Add people').click();
+    });
+    await keyDown('Escape');
+    await settle();
+    // Removing Ada starts a newer refresh, which answers first.
+    await act(async () => {
+      rowOf(OID)!
+        .querySelector<HTMLButtonElement>('[data-testid="remove-person"]')!
+        .click();
+    });
+    await act(async () => {
+      confirmButton('Remove from Zaplie').click();
+    });
+    await settle();
+    expect(rowOf(OID)).toBe(null);
+
+    await act(async () => {
+      answerStale({ provisioners: [], people: [linked, bea] });
+    });
+    await settle();
+    expect(mockList).toHaveBeenCalledTimes(3);
+    expect(rowOf(OID)).toBe(null);
+    expect(rowOf(BEA)).not.toBe(null);
+  });
+
+  test('marking the list complete is its own action, explained before it is sent', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList
+      .mockResolvedValueOnce({
+        provisioners: [],
+        people: [linked],
+        complete: false,
+      })
+      .mockResolvedValueOnce({
+        provisioners: [],
+        people: [linked],
+        complete: true,
+      });
+    mockMarkComplete.mockResolvedValue({ complete: true });
+
+    await render();
+    await act(async () => {
+      button('Mark the people list complete').click();
+    });
+    const text = dialog()?.textContent || '';
+    expect(text).toContain(
+      'every allowance schedule for someone who is not in this list is treated as a leaver',
+    );
+    expect(text).toContain('deleted at the next allowance sync');
+    await act(async () => {
+      confirmButton('Cancel').click();
+    });
+    expect(mockMarkComplete).not.toHaveBeenCalled();
+
+    await act(async () => {
+      button('Mark the people list complete').click();
+    });
+    await act(async () => {
+      confirmButton('Mark complete').click();
+    });
+    await settle();
+    expect(mockMarkComplete).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('The people list is complete');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        candidate => candidate.textContent === 'Mark the people list complete',
+      ),
+    ).toBe(false);
+  });
+
+  test('the admin gate reads the active account, as the API gateway does', async () => {
+    const admin = { name: 'admin' };
+    const other = { name: 'other' };
+    mockMsal.instance = { getActiveAccount: () => admin };
+    mockMsal.accounts = [other, admin];
+    mockIsZaplieAdmin.mockImplementation(account => account === admin);
+    mockList.mockResolvedValue({ provisioners: [], people: [person] });
+
+    await render();
+
+    expect(mockIsZaplieAdmin).toHaveBeenCalledWith(admin);
+    expect(button('Add people')).toBeTruthy();
   });
 });

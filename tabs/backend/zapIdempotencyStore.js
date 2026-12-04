@@ -10,6 +10,7 @@ const LOCK_TIMEOUT_MS = 5_000;
 const STALE_LOCK_MS = 60_000;
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
 const DEFAULT_TTL_DAYS = 30;
+const MIN_TTL_DAYS = 2;
 const IDENTIFIER_PATTERN = /^[\x20-\x7e]{1,256}$/;
 
 // Settled records only have to outlive the window in which a client could still
@@ -25,6 +26,15 @@ const ttlMs = () => {
   if (!Number.isFinite(days) || days <= 0) {
     throw new ZapIdempotencyError(
       'ZAP_IDEMPOTENCY_TTL_DAYS must be a positive number of days',
+      503,
+    );
+  }
+  // A forgotten key is new work. The bot re-asks about an unconfirmed zap
+  // with the same key for 24 hours (REASK_WINDOW_MS, src/services/zapLedger.ts),
+  // so a paid key must outlive that by a clear margin.
+  if (days < MIN_TTL_DAYS) {
+    throw new ZapIdempotencyError(
+      'ZAP_IDEMPOTENCY_TTL_DAYS must be at least 2 days: the bot asks again about an unconfirmed zap for 24 hours',
       503,
     );
   }
@@ -79,13 +89,22 @@ const normalizePayment = (payment) => {
   if (!payment || typeof payment !== 'object' || Array.isArray(payment)) {
     throw new ZapIdempotencyError('Zap idempotency data is invalid', 503);
   }
-  if (!valid(payment.invoiceId) || !valid(payment.paymentHash)) {
+  const validRequest =
+    payment.paymentRequest === undefined ||
+    (typeof payment.paymentRequest === 'string' &&
+      /^[\x21-\x7e]{1,4096}$/.test(payment.paymentRequest));
+  if (!valid(payment.invoiceId) || !valid(payment.paymentHash) || !validRequest) {
     throw new ZapIdempotencyError('Zap idempotency data is invalid', 503);
   }
   const normalized = {};
   if (payment.invoiceId !== undefined) normalized.invoiceId = payment.invoiceId;
   if (payment.paymentHash !== undefined) {
     normalized.paymentHash = payment.paymentHash;
+  }
+  // The full invoice: invoiceId may be only a 256-character fragment, which
+  // lookup_invoice cannot use to settle a failed or pending key.
+  if (payment.paymentRequest !== undefined) {
+    normalized.paymentRequest = payment.paymentRequest;
   }
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 };
@@ -337,8 +356,9 @@ const createZapIdempotencyStore = ({
       if (existing) {
         validateRecord(existing);
         if (existing.requestHash !== requestHash) {
-          throw new ZapIdempotencyError(
-            'Idempotency key was already used for another zap',
+          throw Object.assign(
+            new ZapIdempotencyError('Idempotency key was already used for another zap'),
+            { code: 'IDEMPOTENCY_KEY_REUSED' },
           );
         }
         if (existing.state === 'succeeded') {
@@ -374,7 +394,7 @@ const createZapIdempotencyStore = ({
   // Called after the invoice exists but before the payment is sent, so a zap
   // that times out mid-payment leaves behind the invoice id needed to ask
   // LNbits what actually happened.
-  const attachPayment = async ({ scope, requestHash, invoiceId, paymentHash }) =>
+  const attachPayment = async ({ scope, requestHash, invoiceId, paymentHash, paymentRequest }) =>
     withStoreLock(async () => {
       const store = readStore(storePath);
       const existing = store.records[scope];
@@ -395,6 +415,7 @@ const createZapIdempotencyStore = ({
         ...(existing.payment ?? {}),
         ...(invoiceId === undefined ? {} : { invoiceId }),
         ...(paymentHash === undefined ? {} : { paymentHash }),
+        ...(paymentRequest === undefined ? {} : { paymentRequest }),
       });
       existing.updatedAt = now();
       writeJsonSecure(storePath, store);
@@ -404,6 +425,9 @@ const createZapIdempotencyStore = ({
   // the key would invite a second payment and leaving it pending would wedge
   // every retry on "already in progress", so the record says outright that the
   // outcome is unknown and keeps the identifiers needed to reconcile it.
+  // A record that is already `succeeded` is left as it is and handed back:
+  // complete() stored it and only its lock cleanup failed. Answers
+  // `{ state: 'succeeded', result }` then, `{ state: 'outcome_unknown' }` otherwise.
   const markOutcomeUnknown = async ({ scope, requestHash, result }) =>
     withStoreLock(async () => {
       const store = readStore(storePath);
@@ -415,6 +439,11 @@ const createZapIdempotencyStore = ({
         );
       }
       validateRecord(existing);
+      // complete() can store `succeeded` and still reject (its lock cleanup
+      // failed). That record is the truth: leave it and hand it back.
+      if (existing.state === 'succeeded') {
+        return { state: 'succeeded', result: existing.result };
+      }
       existing.state = 'outcome_unknown';
       existing.payment = normalizePayment({
         ...(existing.payment ?? {}),
@@ -424,6 +453,7 @@ const createZapIdempotencyStore = ({
       });
       existing.updatedAt = now();
       writeJsonSecure(storePath, store);
+      return { state: 'outcome_unknown' };
     });
 
   const complete = async ({ scope, requestHash, result }) =>

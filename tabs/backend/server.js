@@ -455,6 +455,10 @@ if (require.main === module) {
   app.listen(port, () => {
     console.log(`Server is running on http://localhost:${port}`);
   });
+  // A missing store key does not stop the portal; it is refused at use
+  // (walletDirectory.js) and said once here.
+  const storeKey = require('./keyCipher').storeKeyProblem();
+  if (storeKey) console.error(`Zaplie store key: ${storeKey}`);
   // The timer shares the run lock file with the routes and the CLI. It reads
   // data.json strictly, so an unreadable file is policy-invalid (the tick is
   // skipped), never a disabled policy that would pause every schedule.

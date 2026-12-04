@@ -43,37 +43,59 @@ export const apiRequestAt = async <T>(
 ): Promise<T> => {
   const token = await getIdToken();
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  let response: Response;
+  const timedOut = () => new Error(`Request timed out after ${timeoutMs}ms`);
+  // The deadline covers the body as well as the headers: a response whose
+  // body stalls must not leave the caller loading.
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timeout = setTimeout(() => {
+      controller.abort();
+      reject(timedOut());
+    }, timeoutMs);
+  });
+  // Never an unhandled rejection when the request settles first.
+  deadline.catch(() => undefined);
   try {
-    response = await fetch(`${base}${path}`, {
-      ...init,
-      signal: controller.signal,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-        ...init.headers,
-      },
-    });
-  } catch (error) {
-    if (controller.signal.aborted) {
-      throw new Error(`Request timed out after ${timeoutMs}ms`);
+    let response: Response;
+    try {
+      response = await Promise.race([
+        fetch(`${base}${path}`, {
+          ...init,
+          signal: controller.signal,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+            ...init.headers,
+          },
+        }),
+        deadline,
+      ]);
+    } catch (error) {
+      if (controller.signal.aborted) throw timedOut();
+      throw error;
     }
-    throw error;
+    if (!response.ok) {
+      let message = `Request failed with status ${response.status}`;
+      try {
+        const body = (await Promise.race([response.json(), deadline])) as {
+          error?: string;
+        };
+        if (body.error) message = body.error;
+      } catch {
+        if (controller.signal.aborted) throw timedOut();
+        // Keep the status-only message for a non-JSON response.
+      }
+      // The status travels with the error, so screens can tell a session that
+      // ended (401) from an outage (502/503) and show the right state.
+      throw new ApiError(message, response.status);
+    }
+    try {
+      return (await Promise.race([response.json(), deadline])) as T;
+    } catch (error) {
+      if (controller.signal.aborted) throw timedOut();
+      throw error;
+    }
   } finally {
     clearTimeout(timeout);
   }
-  if (!response.ok) {
-    let message = `Request failed with status ${response.status}`;
-    try {
-      const body = (await response.json()) as { error?: string };
-      if (body.error) message = body.error;
-    } catch {
-      // Keep the status-only message for a non-JSON response.
-    }
-    // The status travels with the error, so screens can tell a session that
-    // ended (401) from an outage (502/503) and show the right state.
-    throw new ApiError(message, response.status);
-  }
-  return response.json() as Promise<T>;
 };
