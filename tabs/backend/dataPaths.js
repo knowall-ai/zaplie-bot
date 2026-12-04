@@ -47,7 +47,9 @@ const dataPath = (filename) => {
   const root = getDataDir();
   const tid = tenantNow();
   const home = homeNow();
-  if (!tid || !home || tid === home) {
+  // Without a home tenant every organisation would share the root.
+  if (tid && !home) throw new Error('AAD_TENANT_ID must be set to serve an organisation');
+  if (!tid || tid === home) {
     if (home) assertRootBelongsToHome(root, home);
     return path.join(root, filename);
   }
