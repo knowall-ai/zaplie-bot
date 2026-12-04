@@ -41,6 +41,12 @@ export class SendZapCommand extends SSOCommand {
         locale,
         resolveZapMaxRecipients(),
       );
+      // Nobody else can receive yet (on cutover day nobody has set a receive
+      // address): a card with an empty required picker cannot be submitted.
+      if (card === null) {
+        await context.sendActivity(t(locale, 'noOneCanReceiveYet'));
+        return;
+      }
       console.log('createZapCard:', card); // Log the card content
 
       // Create the message with the adaptive card
@@ -320,7 +326,16 @@ export async function SendZap(
     const updateReceiptCard = async (): Promise<void> => {
       // Updated adaptive card (read-only)
       //fetch remainingBalance
-      const remainingBalance = await allowanceBalanceSats(sender);
+      // An unreadable balance leaves the row out; the receipt still goes.
+      const remainingBalance = await allowanceBalanceSats(sender).catch(
+        error => {
+          console.error(
+            'The balance could not be read for the receipt.',
+            error,
+          );
+          return Number.NaN;
+        },
+      );
       console.log('Remaining Balance:', remainingBalance);
 
       const updatedCard = buildZapReceiptCard(
@@ -448,6 +463,10 @@ async function createZapCard(
 ) {
   console.log('Creating Zap Card ...');
   const walletChoices = await populateWalletChoices();
+  // No card when there is nobody to pick; the caller says why instead.
+  if (walletChoices.length === 0) {
+    return null;
+  }
 
   const currentBalance = await allowanceBalanceSats(sender);
   // A balance that cannot be read is the same failure as a rejected read:
@@ -520,8 +539,11 @@ async function createZapCard(
       {
         type: 'Action.Submit',
         title: t(locale, 'cardSendButton'),
+        // issuedAt: when the bot built the card. The submit handler refuses
+        // new payments from a card older than 24 hours.
         data: {
           action: 'submitZaps',
+          issuedAt: Date.now(),
         },
       },
     ],

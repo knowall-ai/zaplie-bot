@@ -54,6 +54,16 @@ const parseLightningAddress = (value, env = process.env) => {
   if (IPV4_PATTERN.test(domain)) {
     throw new LnurlPayError('A Lightning address must use a domain name.', 400);
   }
+  // The URL parser reads other spellings (0x8.8.8.8, 127.1) as IPv4 too.
+  let hostname;
+  try {
+    hostname = new URL(`https://${domain}`).hostname;
+  } catch (_error) {
+    hostname = null;
+  }
+  if (hostname !== domain || net.isIP(hostname) !== 0) {
+    throw new LnurlPayError('A Lightning address must use a domain name.', 400);
+  }
   const allowed = allowedAddressDomains(env);
   if (!allowed.has('*') && !allowed.has(domain)) {
     throw new LnurlPayError(

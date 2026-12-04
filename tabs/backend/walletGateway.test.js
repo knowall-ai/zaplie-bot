@@ -1133,7 +1133,10 @@ const withRewardCap = (value) => {
   };
 };
 
-test('a reward above REWARDS_MAX_AMOUNT_SATS is refused before the key is reserved', async (t) => {
+const storedKeys = (storePath) =>
+  fs.existsSync(storePath) ? Object.keys(JSON.parse(fs.readFileSync(storePath, 'utf8')).records || {}) : [];
+
+test('an over-ceiling first reward is refused, pays nothing and leaves no key', async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-reward-cap-'));
   const storePath = path.join(tempDir, 'zaps.json');
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -1152,10 +1155,43 @@ test('a reward above REWARDS_MAX_AMOUNT_SATS is refused before the key is reserv
   const reward = { recipientOid: RECIPIENT.oid, amountSats: 101, memo: 'GitHub: PR merged', idempotencyKey: 'reward-cap-000000001' };
   await assert.rejects(payReward(reward), (error) => error.status === 400 && error.paymentOutcome === 'not_paid');
   assert.equal(invoices, 0);
-  assert.equal(fs.existsSync(storePath), false, 'no idempotency record was written');
+  assert.deepEqual(storedKeys(storePath), [], 'no idempotency key is left behind');
 
   assert.equal((await payReward({ ...reward, amountSats: 100 })).payment_hash, 'ee'.repeat(32));
   assert.equal(invoices, 1);
+});
+
+const replayAfterCapChange = async (t, newCap) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-reward-replay-'));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  t.after(withRewardCap('1000'));
+  let payments = 0;
+  const payReward = createPayReward({
+    findRecipient: async () => RECIPIENT,
+    treasuryWallet: () => ({
+      payInvoice: async () => {
+        payments += 1;
+        return { paymentHash: 'ee'.repeat(32) };
+      },
+    }),
+    createInvoiceForReward: async () => ({ paymentRequest: 'lnbc1reward' }),
+    recordReward: () => {},
+    idempotencyStore: createZapIdempotencyStore({ storePath: path.join(tempDir, 'zaps.json') }),
+  });
+  const reward = { recipientOid: RECIPIENT.oid, amountSats: 100, memo: 'GitHub: PR merged', idempotencyKey: 'reward-replay-000001' };
+  assert.equal((await payReward(reward)).payment_hash, 'ee'.repeat(32));
+  process.env.REWARDS_MAX_AMOUNT_SATS = newCap;
+  // The bot's same-key retry after a lost first answer.
+  assert.equal((await payReward(reward)).payment_hash, 'ee'.repeat(32));
+  assert.equal(payments, 1);
+};
+
+test('a replayed reward key answers paid after the reward ceiling was lowered', async (t) => {
+  await replayAfterCapChange(t, '50');
+});
+
+test('a replayed reward key answers paid while REWARDS_MAX_AMOUNT_SATS is malformed', async (t) => {
+  await replayAfterCapChange(t, 'ten');
 });
 
 test('a malformed REWARDS_MAX_AMOUNT_SATS refuses rewards as a 503, not paid', async (t) => {

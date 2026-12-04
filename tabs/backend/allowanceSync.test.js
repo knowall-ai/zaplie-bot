@@ -1113,6 +1113,71 @@ test('planner: an empty list still blocks schedules nobody removed', () => {
   );
 });
 
+test('planner: an incomplete list leaves an unlisted person\'s duplicate schedules alone', () => {
+  const dupe = (oid) => rowFor(oid, { id: `r-${oid.slice(0, 4)}-2`, created_at: '2026-10-28T11:00:00+00:00' });
+  const byOid = (result, oid) => result.actions.filter((action) => action.oid === oid).map((action) => `${action.kind}:${action.reason}`);
+  const allowances = [rowFor(OID_A), dupe(OID_A), rowFor(OID_B), dupe(OID_B)];
+  const state = { byPerson: { [OID_A]: written(rowFor(OID_A)), [OID_B]: written(rowFor(OID_B)) } };
+
+  // A is listed, B is not, and the list is short of its total.
+  const result = plan({ allowances, state, peopleComplete: false });
+  assert.deepEqual(byOid(result, OID_B).sort(), ['defer:people-incomplete', 'defer:people-incomplete']);
+  assert.equal(result.actions.some((action) => action.kind === 'delete' && action.oid === OID_B), false);
+  assert.match(result.warnings.find((warning) => warning.code === 'people-incomplete').message, /^2 schedule/);
+  // A listed person's duplicate is still reconciled.
+  assert.ok(byOid(result, OID_A).includes('delete:duplicate'));
+
+  // A removed person's duplicates both go.
+  const removed = plan({ allowances, state, peopleComplete: false, removedOids: [OID_B] });
+  assert.deepEqual(byOid(removed, OID_B).sort(), ['delete:duplicate', 'delete:leaver']);
+
+  // A complete directory reconciles the duplicate too.
+  const complete = plan({ allowances, state, peopleComplete: true });
+  assert.ok(byOid(complete, OID_B).includes('delete:duplicate'));
+});
+
+test('planner: an empty incomplete list lets an admin\'s removal through and defers the unknown', () => {
+  const allowances = [rowFor(OID_B), rowFor(OID_C)];
+  const state = { byPerson: { [OID_B]: written(rowFor(OID_B)), [OID_C]: written(rowFor(OID_C)) } };
+  const result = plan({ people: [], payLinks: {}, allowances, state, peopleComplete: false, removedOids: [OID_B] });
+  assert.deepEqual(result.blockers, []);
+  assert.deepEqual(
+    result.actions.map((action) => `${action.oid}:${action.kind}`),
+    [`${OID_B}:delete`, `${OID_C}:defer`],
+  );
+
+  // A complete empty list with a schedule nobody removed is still refused.
+  const complete = plan({ people: [], payLinks: {}, allowances: [rowFor(OID_C)], state, peopleComplete: true });
+  assert.deepEqual(complete.blockers.map((blocker) => blocker.code), ['no-people']);
+});
+
+test('run: an empty incomplete list deletes a removed person\'s schedule and leaves the unknown one', async () => {
+  const users = [...USERS, { id: 'u3', external_id: OID_C, extra: { display_name: 'Cy' } }];
+  const world = createWorld({ users });
+  const store = tempStore();
+  const data = { allowancePolicy: POLICY };
+  await runAllowanceSync({ mode: 'apply', confirmTotalSats: 75000 }, world.deps(data, store));
+  const rowOf = (oid) => world.rows.find((row) => row.name === `zaplie:${oid}`);
+  const rowA = rowOf(OID_A).id;
+  const rowB = rowOf(OID_B).id;
+  const rowC = rowOf(OID_C).id;
+
+  // Nobody listed, A and B removed by an admin, C unknown, list not complete.
+  world.listUsers = async () => ({ users: [], total: 3, complete: false, removed: [OID_A, OID_B] });
+  const preview = await runAllowanceSync({ mode: 'dry' }, world.deps(data, store));
+  assert.deepEqual(preview.blockers, []);
+  const callsBefore = world.calls.length;
+  await runAllowanceSync(
+    { mode: 'apply', confirmTotalSats: preview.summary.totalPerPeriodSats },
+    world.deps(data, store),
+  );
+  const made = world.calls.slice(callsBefore);
+  assert.ok(made.some((call) => call[0] === 'delete' && call[1] === rowA));
+  assert.ok(made.some((call) => call[0] === 'delete' && call[1] === rowB));
+  assert.equal(made.some((call) => call[1] === rowC), false, 'C\'s row gets no call');
+  assert.ok(rowOf(OID_C));
+});
+
 test('run: removing the last person deletes their schedule on apply', async () => {
   const world = createWorld({ users: USERS.slice(0, 1) });
   const store = tempStore();

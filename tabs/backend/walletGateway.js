@@ -608,22 +608,6 @@ const createPayReward = ({
 
   return async ({ recipientOid: oidInput, recipientLabel, amountSats, memo, reward = {}, idempotencyKey }) => {
     const recipientOid = normalizeOid(oidInput);
-    let maxAmount;
-    try {
-      // The bot enforces the same ceiling (src/services/rewardsService.ts,
-      // default 10000); a malformed value fails closed.
-      maxAmount = maxRewardSats();
-    } catch (error) {
-      throw Object.assign(new WalletGatewayError(error.message, 503), { paymentOutcome: 'not_paid' });
-    }
-    if (Number.isSafeInteger(amountSats) && amountSats > maxAmount) {
-      throw Object.assign(
-        new WalletGatewayError(`A reward cannot be more than ${maxAmount} sats (REWARDS_MAX_AMOUNT_SATS)`, 400, {
-          expose: true,
-        }),
-        { paymentOutcome: 'not_paid' },
-      );
-    }
     if (
       !recipientOid ||
       !Number.isSafeInteger(amountSats) ||
@@ -637,7 +621,23 @@ const createPayReward = ({
     return pay({
       scope: idempotencyStore.scopeDigest({ aadObjectId: TREASURY_SCOPE, idempotencyKey }),
       requestHash: idempotencyStore.requestDigest({ recipientUserId: recipientOid, amount: amountSats, memo }),
+      // Errors thrown here, before the payment, release the key: not_paid. The
+      // ceiling is read here, after the key, so a reward already paid replays
+      // as paid after REWARDS_MAX_AMOUNT_SATS is lowered or broken.
       prepare: async () => {
+        let maxAmount;
+        try {
+          // The bot enforces the same ceiling (src/services/rewardsService.ts,
+          // default 10000); a malformed value fails closed.
+          maxAmount = maxRewardSats();
+        } catch (error) {
+          throw new WalletGatewayError(error.message, 503);
+        }
+        if (amountSats > maxAmount) {
+          throw new WalletGatewayError(`A reward cannot be more than ${maxAmount} sats (REWARDS_MAX_AMOUNT_SATS)`, 400, {
+            expose: true,
+          });
+        }
         const recipient = await findRecipient(recipientOid);
         if (!recipient) throw new WalletGatewayError('Recipient is not registered with Zaplie', 409);
         const payFrom = treasuryWallet();

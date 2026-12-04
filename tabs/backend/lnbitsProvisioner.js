@@ -88,6 +88,11 @@ const createLnbitsProvisioner = ({ token, request = lnbitsRequest, env = process
    * previous run stopped part-way): that one is finished or deleted by hand.
    */
   const provisionAllowance = async (person, { budgetSats, refreshSeconds }) => {
+    // What the wallet may receive in one payment, not what it may spend: any
+    // allowance the policy can hold must fit (the NWC budget bounds spending).
+    // Read first: a malformed ALLOWANCE_MAX_AMOUNT_SATS fails with nothing
+    // created in LNbits.
+    const maxReceiveSats = Math.max(budgetSats, maxAllowanceSats());
     const name = allowanceWalletName(person);
     const existing = await lnbits('/api/v1/wallets', { bearer }, 'Listing zaplie.service wallets');
     // Fail closed: without the list a rerun cannot tell it would duplicate.
@@ -123,10 +128,7 @@ const createLnbitsProvisioner = ({ token, request = lnbitsRequest, env = process
         body: {
           description: allowanceDescription(person.displayName),
           min: 1,
-          // What the wallet may receive in one payment, not what it may spend:
-          // any allowance the policy can hold must fit (the NWC budget bounds
-          // spending).
-          max: Math.max(budgetSats, maxAllowanceSats()),
+          max: maxReceiveSats,
           comment_chars: 0,
           username,
         },

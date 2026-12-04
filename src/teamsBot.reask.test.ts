@@ -14,12 +14,18 @@ import {
   jest,
   test,
 } from '@jest/globals';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { TurnContext } from 'botbuilder';
 import { notifyZapRecipients } from './services/recipientNotifier';
-import { ZapLedger, zapKey } from './services/zapLedger';
+import {
+  REASK_WINDOW_MS,
+  ZapLedger,
+  ZapLedgerError,
+  zapKey,
+} from './services/zapLedger';
 import { MAX_ZAP_MEMO_LENGTH } from './commands/sendZapCommand';
 import {
   getBalances,
@@ -79,6 +85,24 @@ const ledgerEntry = (cardId: string, recipientId = 'recipient-1') =>
   );
 
 const HOUR_MS = 60 * 60 * 1000;
+
+// Waits for a test barrier, but never longer than 5 s.
+const within = async (barrier: Promise<unknown>, what: string) => {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      barrier,
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Timed out waiting for ${what}.`)),
+          5000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 type MockContext = {
   context: TurnContext;
@@ -462,35 +486,330 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     const held = new Promise<string>(resolve => {
       release = resolve;
     });
-    jest.mocked(payZap).mockImplementation(() => held);
+    // An arrival barrier: resolved when a re-ask reaches the portal.
+    let arrived: () => void = () => undefined;
+    const arrival = new Promise<void>(resolve => {
+      arrived = resolve;
+    });
+    jest.mocked(payZap).mockImplementation(() => {
+      arrived();
+      return held;
+    });
     const one = submit('card-w2-race');
     const two = submit('card-w2-race');
     const both = Promise.all([bot.run(one.context), bot.run(two.context)]);
-    // Both turns have read the ledger and are waiting on the portal.
-    for (
-      let tick = 0;
-      tick < 100 && jest.mocked(payZap).mock.calls.length < 3;
-      tick += 1
-    ) {
-      await new Promise(resolve => setImmediate(resolve));
+    try {
+      await within(arrival, 'the re-ask to reach the portal');
+    } finally {
+      release('hash-race');
     }
-    release('hash-race');
     await both;
     await bot.settleBackgroundWork();
 
-    expect(payZap).toHaveBeenCalledTimes(3);
+    // One re-ask asked the portal; the other never did.
+    expect(payZap).toHaveBeenCalledTimes(2);
     expect(notified()).toHaveLength(1);
     const texts = [replies(one), replies(two)];
     expect(
       texts.filter(text => text.includes('Awesome! You sent 10')),
     ).toHaveLength(1);
     expect(
-      texts.filter(text =>
-        text.includes(
-          'That zap card was already submitted, so nothing was sent again.',
-        ),
+      texts.filter(
+        text =>
+          !text.includes('Awesome! You sent 10') &&
+          !text.includes('Something went wrong'),
       ),
     ).toHaveLength(1);
+  });
+
+  // Holds every directory lookup until released; `arrived` resolves at the
+  // first one.
+  const holdLookups = () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let reached: () => void = () => undefined;
+    const arrived = new Promise<void>(resolve => {
+      reached = resolve;
+    });
+    jest.mocked(getPerson).mockImplementation(async (id: string) => {
+      reached();
+      await held;
+      return id === 'recipient-2' ? carol : receiver;
+    });
+    return { arrived, release };
+  };
+  const testLedger = () =>
+    new ZapLedger({ storePath: path.join(dataDir, 'bot-zap-ledger.json') });
+  const keyOf = (cardId: string, recipientId = 'recipient-1') =>
+    zapKey({
+      tenantId: 'tenant-1',
+      conversationId: 'conv-1',
+      cardId,
+      recipientId,
+      action: 'submitZaps',
+    });
+
+  test('a re-ask that waited does not pay once the entry was settled by someone else', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-b1-settled').context);
+
+    const lookups = holdLookups();
+    const again = submit('card-b1-settled');
+    const turn = bot.run(again.context);
+    try {
+      await within(lookups.arrived, 'the re-ask lookup');
+      // Released, taken and paid by another submit while the re-ask waited.
+      const ledger = testLedger();
+      const key = keyOf('card-b1-settled');
+      await ledger.releaseUnknown(key);
+      await ledger.tryAcquire(key);
+      await ledger.markPaid(key, 'hash-other');
+    } finally {
+      lookups.release();
+    }
+    await turn;
+
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(again.sendActivity).toHaveBeenCalledWith(
+      'That zap card was already submitted, so nothing was sent again.',
+    );
+    expect(replies(again)).not.toContain('Something went wrong');
+    await expect(ledgerEntry('card-b1-settled')).resolves.toMatchObject({
+      state: 'paid',
+      paymentHash: 'hash-other',
+    });
+  });
+
+  test('a re-ask asks with the request the ledger holds now', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-b1-fresh').context);
+
+    const lookups = holdLookups();
+    const again = submit('card-b1-fresh');
+    const turn = bot.run(again.context);
+    try {
+      await within(lookups.arrived, 'the re-ask lookup');
+      // Another submit made a new attempt meanwhile, for 20 sats.
+      const ledger = testLedger();
+      const key = keyOf('card-b1-fresh');
+      await ledger.releaseUnknown(key);
+      await ledger.tryAcquire(key);
+      await ledger.markUnknown(key, {
+        amountSats: 20,
+        memo: 'thanks!',
+        senderDigest: createHash('sha256').update('user-1').digest('hex'),
+      });
+    } finally {
+      lookups.release();
+    }
+    await turn;
+
+    expect(payZap).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(payZap).mock.calls[1][0]).toMatchObject({
+      amountSats: 20,
+    });
+  });
+
+  test('a re-ask does not start once the window has closed while it waited', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-b1-window').context);
+    const at = (await ledgerEntry('card-b1-window'))!.at;
+
+    const lookups = holdLookups();
+    const again = submit('card-b1-window');
+    const turn = bot.run(again.context);
+    try {
+      await within(lookups.arrived, 'the re-ask lookup');
+      jest.spyOn(Date, 'now').mockReturnValue(at + REASK_WINDOW_MS + 1);
+    } finally {
+      lookups.release();
+    }
+    await turn;
+
+    expect(payZap).toHaveBeenCalledTimes(1);
+    await expect(ledgerEntry('card-b1-window')).resolves.toMatchObject({
+      state: 'unknown',
+    });
+  });
+
+  test('a failed lookup for a later recipient does not hide a recovered payment', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-b3-reask').context);
+
+    jest.mocked(getPerson).mockImplementation(async (id: string) => {
+      if (id === 'recipient-2') throw new Error('directory timed out');
+      return receiver;
+    });
+    const again = submit('card-b3-reask', {
+      zapReceiverId: 'recipient-1,recipient-2',
+    });
+    await bot.run(again.context);
+    await bot.settleBackgroundWork();
+
+    expect(replies(again)).toContain('Awesome! You sent 10');
+    expect(replies(again)).not.toContain('Something went wrong');
+    expect(cardSent(again)).toContain('Bob');
+    expect(notified().map(({ recipient }) => recipient.displayName)).toEqual([
+      'Bob',
+    ]);
+  });
+
+  test('a ledger failure on a later recipient does not hide a new payment', async () => {
+    const bot = new TeamsBot();
+    const original = ZapLedger.prototype.tryAcquire;
+    const carolKey = keyOf('card-b3-new', 'recipient-2');
+    jest
+      .spyOn(ZapLedger.prototype, 'tryAcquire')
+      .mockImplementation(async function (this: ZapLedger, key: string) {
+        if (key === carolKey) {
+          throw new ZapLedgerError('Zap ledger lock timed out');
+        }
+        return original.call(this, key);
+      });
+    const mock = submit('card-b3-new', {
+      zapReceiverId: 'recipient-1,recipient-2',
+    });
+    await bot.run(mock.context);
+    await bot.settleBackgroundWork();
+
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(replies(mock)).toContain('Awesome! You sent 10');
+    expect(replies(mock)).not.toContain('Something went wrong');
+    expect(cardSent(mock)).toContain('Bob');
+    expect(notified().map(({ recipient }) => recipient.displayName)).toEqual([
+      'Bob',
+    ]);
+  });
+
+  test('a single recipient whose lookup fails still gets the generic error', async () => {
+    jest.mocked(getPerson).mockRejectedValue(new Error('directory down'));
+    const mock = submit('card-b3-single');
+    await new TeamsBot().run(mock.context);
+    expect(payZap).not.toHaveBeenCalled();
+    expect(replies(mock)).toContain('Something went wrong');
+    expect(replies(mock)).not.toContain('Awesome!');
+  });
+
+  const withoutWallet = (mock: MockContext): MockContext => {
+    (mock.context.turnState as Map<unknown, unknown>).set('user', {
+      id: 'user-1',
+      displayName: 'Alice',
+      aadObjectId: 'user-1',
+      canReceive: false,
+      allowanceWallet: null,
+    });
+    return mock;
+  };
+
+  test('a sender whose Allowance wallet was unlinked can still ask again', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-b4-reask').context);
+    const first = jest.mocked(payZap).mock.calls[0][0];
+
+    const again = withoutWallet(submit('card-b4-reask'));
+    await bot.run(again.context);
+    expect(payZap).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(payZap).mock.calls[1][0]).toEqual(first);
+    expect(replies(again)).toContain('Awesome! You sent 10');
+  });
+
+  test('a sender without an Allowance wallet is refused new payments', async () => {
+    const mock = withoutWallet(submit('card-b4-new'));
+    await new TeamsBot().run(mock.context);
+    expect(payZap).not.toHaveBeenCalled();
+    expect(mock.sendActivity).toHaveBeenCalledWith(
+      "D'oh! Your Allowance wallet has not been set up yet. Ask a Zaplie admin to set it up, then try again.",
+    );
+  });
+
+  test('an expired card with a payment still to check does not say nothing was sent', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-b5-expired').context);
+    const at = (await ledgerEntry('card-b5-expired'))!.at;
+
+    jest.spyOn(Date, 'now').mockReturnValue(at + REASK_WINDOW_MS + 1);
+    const late = submit('card-b5-expired', {
+      zapReceiverId: 'recipient-1,recipient-2',
+    });
+    await bot.run(late.context);
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(replies(late)).not.toContain('nothing was sent. Start a new zap');
+    expect(replies(late)).toContain('no new zaps were sent');
+  });
+
+  test('a refusal after a recovered payment is about the rest of the card', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-b5-rest').context);
+
+    const again = submit('card-b5-rest', {
+      zapReceiverId: 'recipient-1,recipient-2',
+      zapMessage: 'x'.repeat(MAX_ZAP_MEMO_LENGTH + 1),
+    });
+    await bot.run(again.context);
+    expect(payZap).toHaveBeenCalledTimes(2);
+    const text = replies(again);
+    expect(text).toContain('Awesome! You sent 10');
+    expect(text).toContain('For the rest of this card:');
+    expect(text).not.toContain("D'oh!");
+  });
+
+  test('the receipt is sent even when the balance cannot be read after a paid zap', async () => {
+    const bot = new TeamsBot();
+    // Read once to check the amount, then again for the receipt.
+    jest
+      .mocked(getBalances)
+      .mockResolvedValueOnce({ allowanceSats: 1000, budgetRemainingSats: null })
+      .mockRejectedValue(new Error('balance read failed'));
+    const mock = submit('card-b6-balance');
+    await bot.run(mock.context);
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(mock.updateActivity).toHaveBeenCalledTimes(1);
+    const receipt = JSON.stringify(mock.updateActivity.mock.calls[0][0]);
+    expect(receipt).toContain('Bob');
+    expect(receipt).not.toContain('Remaining');
+    expect(replies(mock)).toContain('Awesome! You sent 10');
+  });
+
+  test('a card stamped more than 24 hours ago pays nobody new, with or without a record', async () => {
+    const mock = submit('card-b9-old', {
+      issuedAt: Date.now() - 25 * HOUR_MS,
+    });
+    await new TeamsBot().run(mock.context);
+    expect(payZap).not.toHaveBeenCalled();
+    expect(mock.sendActivity).toHaveBeenCalledWith(
+      "D'oh! This zap card has expired (it is more than 24 hours old), so nothing was sent. Start a new zap.",
+    );
+    await expect(ledgerEntry('card-b9-old')).resolves.toBeUndefined();
+
+    const fresh = submit('card-b9-fresh', {
+      issuedAt: Date.now() - 23 * HOUR_MS,
+    });
+    await new TeamsBot().run(fresh.context);
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(replies(fresh)).toContain('Awesome! You sent 10');
   });
 
   test('an unconfirmed zap is asked about again for 24 hours only', async () => {
@@ -500,12 +819,14 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
       .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'))
       .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'))
       .mockResolvedValueOnce('hash-inside');
-    const realNow = Date.now();
     await bot.run(submit('card-w2-late').context);
     await bot.run(submit('card-w2-inside').context);
+    // The window counts from the stored record's time.
+    const lateAt = (await ledgerEntry('card-w2-late'))!.at;
+    const insideAt = (await ledgerEntry('card-w2-inside'))!.at;
 
     const clock = jest.spyOn(Date, 'now');
-    clock.mockReturnValue(realNow + 24 * HOUR_MS + 1000);
+    clock.mockReturnValue(lateAt + REASK_WINDOW_MS + 1);
     const late = submit('card-w2-late');
     await bot.run(late.context);
     expect(payZap).toHaveBeenCalledTimes(2);
@@ -516,7 +837,7 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
       state: 'unknown',
     });
 
-    clock.mockReturnValue(realNow + 23 * HOUR_MS);
+    clock.mockReturnValue(insideAt + REASK_WINDOW_MS - 1000);
     const inside = submit('card-w2-inside');
     await bot.run(inside.context);
     expect(payZap).toHaveBeenCalledTimes(3);
@@ -531,12 +852,12 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
         id === 'recipient-2' ? { ...carol, canReceive: false } : receiver,
       );
     jest.mocked(payZap).mockResolvedValue('hash-bob');
-    const realNow = Date.now();
     await bot.run(
       submit('card-w2-expired', { zapReceiverId: 'recipient-1,recipient-2' })
         .context,
     );
     expect(payZap).toHaveBeenCalledTimes(1);
+    const paidAt = (await ledgerEntry('card-w2-expired'))!.at;
 
     // Carol can receive now, but the card is more than a day old.
     jest
@@ -544,7 +865,7 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
       .mockImplementation(async (id: string) =>
         id === 'recipient-2' ? carol : receiver,
       );
-    jest.spyOn(Date, 'now').mockReturnValue(realNow + 24 * HOUR_MS + 1000);
+    jest.spyOn(Date, 'now').mockReturnValue(paidAt + REASK_WINDOW_MS + 1);
     const late = submit('card-w2-expired', {
       zapReceiverId: 'recipient-1,recipient-2',
     });

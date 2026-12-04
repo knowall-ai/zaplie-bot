@@ -428,9 +428,11 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 | `ZAP_MAX_RECIPIENTS`
 | Most people one zap card may pay (default `3`). A whole number of `1` or
   more; anything else makes the bot refuse to start. The card shows the limit
-  and the submit refuses more before reading the ledger or LNbits. Each
-  recipient costs one portal zap request and two ledger writes on the sender's
-  turn, which Teams ends after 15 seconds, so raise it only after measuring a
+  and the submit refuses more before reading the ledger or LNbits. Each new
+  recipient costs a directory lookup, one portal zap request (asked a second
+  time when the first gets no answer, up to 25 seconds each) and two ledger
+  writes on the sender's turn, which Teams ends after 15 seconds, so raise it
+  only after measuring a
   submit in your tenant; from `4` up the estimated slow case crosses the
   limit. Not declared in `infra/azure.bicep`, whose `appsettings` resource
   replaces the whole collection, so a value set by hand with `az webapp

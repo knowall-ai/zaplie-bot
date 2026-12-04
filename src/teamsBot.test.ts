@@ -661,8 +661,9 @@ describe('TeamsBot pays a zap card at most once per recipient', () => {
       expect.stringContaining('Awesome! You sent 10'),
     );
     expect(submit.sendActivity).not.toHaveBeenCalledWith(GENERIC_ERROR_MESSAGE);
+    // The receipt still goes, without the balance row.
     expect(consoleError).toHaveBeenCalledWith(
-      expect.stringContaining('the payments stand'),
+      'The balance could not be read for the receipt.',
       expect.any(Error),
     );
   });

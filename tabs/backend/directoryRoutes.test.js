@@ -306,6 +306,15 @@ test('admins provision people with a token used for that request only', async ()
   }
 });
 
+test('the provision route refuses unknown keys inside a person entry', async () => {
+  const NEW = '33333333-4444-4555-8666-777777777777';
+  const before = provisionerCalls.length;
+  const body = { provisioner: 'lnbits', token: TOKEN, people: [{ oid: NEW, extra: 1 }], budgetSats: 25000, period: 'weekly' };
+  const response = await call('POST', '/admin/people/provision', 'Bearer admin', body);
+  assert.equal(response.status, 400);
+  assert.equal(provisionerCalls.length, before, 'nothing was provisioned');
+});
+
 test('since must be a whole positive number; absent lists everything', async () => {
   records.record({ paymentHash: '12'.repeat(32), amountSats: 2, memo: 'old', timeMs: 1000_000, from: { oid: ME }, to: { oid: PEER } });
   for (const bad of ['4000junk', '-1', '1e3', '0', '', '4000.5']) {

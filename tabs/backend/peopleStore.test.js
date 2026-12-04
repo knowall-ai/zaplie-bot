@@ -193,12 +193,14 @@ test('the store can tell whether it is able to seal before anything is created',
 test('upsertProfile is synchronous: concurrent callers lose nothing', async (t) => {
   const { store } = tempStore(t);
   const oids = Array.from({ length: 20 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
-  const results = await Promise.all(
+  await Promise.all(
     oids.map(async (oid, i) => {
       await new Promise(setImmediate);
-      return store.upsertProfile({ oid, displayName: `Person ${i}` });
+      // The direct return value: Promise.all would unwrap a promise.
+      const result = store.upsertProfile({ oid, displayName: `Person ${i}` });
+      assert.equal(typeof result?.then, 'undefined');
+      return result;
     }),
   );
-  for (const result of results) assert.equal(typeof result?.then, 'undefined');
   assert.equal(store.list().length, 20);
 });

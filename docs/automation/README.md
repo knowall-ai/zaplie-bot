@@ -286,7 +286,8 @@ policy, the Fund balance, the extension's health and the last run. Only a
    (409) if its own plan now has a different total, and the preview must be
    run again. An underfunded Fund needs the explicit tick to go ahead, and so
    does a mass delete of leavers ("These people have left LNbits"). An
-   incomplete LNbits user list cannot be overridden: preview again later.
+   incomplete people list is a warning, not a block: the schedules of people
+   missing from it are left alone and the rest of the plan applies.
    While another sync holds the lock (the CLI or the automatic one), preview
    and apply answer 409 `busy`; try again when it finishes.
 
@@ -374,8 +375,11 @@ schedule is deleted on the next apply.
 
 Two checks protect against deleting schedules by mistake. A warning
 (`people-incomplete`): the user list came back short, so nobody missing from
-it is treated as a leaver; their schedules are left as they are and the rest
-of the plan applies; preview again later. `BLOCKED: ... leaver schedules would be deleted` (`mass-delete`):
+it is treated as a leaver; their schedules (duplicates included) are left as
+they are and the rest of the plan applies. To clear it, onboard everyone,
+press *Mark the people list complete* in Settings, People, then preview
+again. A person an admin removed is a proven leaver, so their schedule is
+deleted even while the list is incomplete. `BLOCKED: ... leaver schedules would be deleted` (`mass-delete`):
 more than max(5, 10%) of the schedules would go as leavers. Check that those
 people really left LNbits; only then apply with `--allow-mass-delete`.
 

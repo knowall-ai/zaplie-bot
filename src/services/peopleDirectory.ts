@@ -387,8 +387,9 @@ export interface ZapRecord {
   time: number; // Unix seconds
   amountSats: number;
   memo: string;
-  from: { oid: string | null; displayName: string };
-  to: { oid: string | null; displayName: string };
+  // displayName is not checked by listZaps and nothing reads it.
+  from: { oid: string | null; displayName?: string };
+  to: { oid: string | null; displayName?: string };
 }
 
 /** Every zap and reward Zaplie paid, newest first, optionally since a time. */
@@ -418,18 +419,25 @@ export async function listZaps(sinceSeconds?: number): Promise<ZapRecord[]> {
   const party = (value: unknown): boolean =>
     isRecord(value) && (value.oid === null || typeof value.oid === 'string');
   // A bad row is dropped, not thrown: one unreadable record must not blank
-  // the leaderboard or the history.
-  return body.zaps
-    .filter(
-      (zap): zap is ZapRecord =>
-        isRecord(zap) &&
-        typeof zap.paymentHash === 'string' &&
-        (zap.kind === 'zap' || zap.kind === 'reward') &&
-        typeof zap.amountSats === 'number' &&
-        typeof zap.time === 'number' &&
-        (zap.memo === undefined || typeof zap.memo === 'string') &&
-        party(zap.from) &&
-        party(zap.to),
-    )
-    .map(zap => (typeof zap.memo === 'string' ? zap : { ...zap, memo: '' }));
+  // the leaderboard or the history. The portal writes and validates these
+  // rows itself, so a dropped row is a portal defect: it is counted in the log.
+  const rows: unknown[] = body.zaps;
+  const zaps = rows.filter(
+    (zap): zap is ZapRecord =>
+      isRecord(zap) &&
+      typeof zap.paymentHash === 'string' &&
+      (zap.kind === 'zap' || zap.kind === 'reward') &&
+      typeof zap.amountSats === 'number' &&
+      typeof zap.time === 'number' &&
+      (zap.memo === undefined || typeof zap.memo === 'string') &&
+      party(zap.from) &&
+      party(zap.to),
+  );
+  const dropped = rows.length - zaps.length;
+  if (dropped > 0) {
+    console.warn(`listZaps: dropped ${dropped} unreadable zap record(s).`);
+  }
+  return zaps.map(zap =>
+    typeof zap.memo === 'string' ? zap : { ...zap, memo: '' },
+  );
 }

@@ -210,6 +210,18 @@ const planAllowanceSync = ({
     revision: row.revision,
   });
 
+  const peopleByOid = new Map();
+  for (const person of people || []) {
+    if (person && OID_PATTERN.test(person.oid || '')) {
+      peopleByOid.set(person.oid, person);
+    }
+  }
+  const inScope = [...peopleByOid.values()].filter((person) => !excluded.has(person.oid));
+
+  // Schedules left alone because their person is missing from a list that is
+  // short of its total (primaries and duplicates alike).
+  let incompleteLeavers = 0;
+
   // Duplicates: the oldest schedule stays, the rest go (paused while disabled).
   const primaryByOid = new Map();
   for (const [oid, list] of rowsByOid) {
@@ -223,6 +235,11 @@ const planAllowanceSync = ({
         // Deleting it would drop the claim the extension is reconciling.
         actions.push({ kind: 'defer', oid, reason: 'payment-in-flight', ...rowRef(extra) });
         keepLoad(extra);
+      } else if (enabled && peopleComplete === false && !peopleByOid.has(oid) && !removed.has(oid)) {
+        // Nobody knows who this is yet: leave all of their schedules alone.
+        actions.push({ kind: 'defer', oid, reason: 'people-incomplete', ...rowRef(extra) });
+        keepLoad(extra);
+        incompleteLeavers += 1;
       } else if (enabled) {
         actions.push({ kind: 'delete', oid, reason: 'duplicate', ...rowRef(extra) });
         walletCounts.set(extra.wallet, walletCounts.get(extra.wallet) - 1);
@@ -238,17 +255,8 @@ const planAllowanceSync = ({
     }
   }
 
-  const peopleByOid = new Map();
-  for (const person of people || []) {
-    if (person && OID_PATTERN.test(person.oid || '')) {
-      peopleByOid.set(person.oid, person);
-    }
-  }
-  const inScope = [...peopleByOid.values()].filter((person) => !excluded.has(person.oid));
-
   // Leavers: schedules for nobody in scope (gone from LNbits, or excluded).
   let leaverDeletes = 0;
-  let incompleteLeavers = 0;
   for (const [oid, row] of primaryByOid) {
     const person = peopleByOid.get(oid);
     if (person && !excluded.has(oid)) continue;
@@ -328,10 +336,13 @@ const planAllowanceSync = ({
       message: 'LNBITS_PUBLIC_HOST (or LNBITS_NODE_URL) is needed for Lightning addresses',
     });
   }
-  // A removed person's schedule is a proven leaver's. The guard is for
-  // schedules nobody removed: an empty list must not delete those.
-  const someoneNotRemoved = [...primaryByOid.keys()].some((oid) => !removed.has(oid));
-  if (inScope.length === 0 && someoneNotRemoved && enabled) {
+  // A removed person's schedule is a proven leaver's, and a deferred schedule
+  // is left alone. The guard is for a delete nobody confirmed: an empty list
+  // must not plan those.
+  const unconfirmedDelete = actions.some(
+    (action) => action.kind === 'delete' && action.reason !== 'duplicate' && !removed.has(action.oid),
+  );
+  if (inScope.length === 0 && unconfirmedDelete && enabled) {
     blockers.push({
       code: 'no-people',
       message: 'The people list is empty while schedules exist; refusing to delete them all',

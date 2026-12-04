@@ -51,13 +51,13 @@ const person = (id: string, displayName: string): User => ({
   canReceive: true,
 });
 
-const walletFor = (owner: User, name: 'Allowance' | 'Private'): Wallet => ({
-  id: `w-${owner.id}-${name.toLowerCase()}`,
+const allowanceFor = (owner: User): Wallet => ({
+  id: `w-${owner.id}-allowance`,
   admin: '',
-  name,
+  name: 'Allowance',
   user: owner.id,
-  adminkey: `adm-${owner.id}-${name.toLowerCase()}`,
-  inkey: `ink-${owner.id}-${name.toLowerCase()}`,
+  adminkey: `adm-${owner.id}-allowance`,
+  inkey: `ink-${owner.id}-allowance`,
   balance_msat: 0,
   deleted: false,
 });
@@ -66,14 +66,8 @@ const alice = person('alice', 'Alice');
 const bob = person('bob', 'Bob');
 const carol = person('carol', 'Carol');
 const people = [alice, bob, carol];
-const wallets = new Map(
-  people.map(p => [
-    p.id,
-    { allowance: walletFor(p, 'Allowance'), priv: walletFor(p, 'Private') },
-  ]),
-);
 for (const p of people) {
-  p.allowanceWallet = wallets.get(p.id)!.allowance;
+  p.allowanceWallet = allowanceFor(p);
 }
 
 // Zaplie's record of every zap it paid (the portal's zap records): one
@@ -321,23 +315,14 @@ describe('showLeaderboardCommand', () => {
     process.env = { ...originalEnv };
   });
 
-  test('ranks by sats zapped out of Allowance wallets, never by Private balance', async () => {
-    // Alice holds a large Private balance but sent nothing; Bob sent 300.
-    const alicePrivate = wallets.get(alice.id)!.priv;
-    alicePrivate.balance_msat = 9_000_000;
+  test('ranks by sats zapped', async () => {
+    // Alice sent nothing; Bob sent 300.
     zap('z1', bob, alice, 300);
     const { context, sendActivity } = makeContext();
 
-    try {
-      await new ShowLeaderboardCommand().execute(context);
+    await new ShowLeaderboardCommand().execute(context);
 
-      expect(rows(sendActivity)).toEqual(['#1 Bob | 300 Sats']);
-      const serialised = JSON.stringify(sentCard(sendActivity));
-      expect(serialised).not.toContain('9,000');
-      expect(serialised).not.toMatch(/balance/i);
-    } finally {
-      alicePrivate.balance_msat = 0;
-    }
+    expect(rows(sendActivity)).toEqual(['#1 Bob | 300 Sats']);
   });
 
   test('sums several zaps per sender and orders ties by name', async () => {
