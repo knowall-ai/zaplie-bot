@@ -30,6 +30,18 @@ const {
   createZapIdempotencyStore,
 } = require('./zapIdempotencyStore');
 
+const CAP_VARS = ['ZAP_MAX_AMOUNT_SATS', 'REWARDS_MAX_AMOUNT_SATS'];
+// Every payment test here assumes no inherited ceiling. Cleared for this
+// file's process and put back when the file is done; a test that needs a
+// ceiling sets it (withZapCeiling, withCaps, withRewardCap).
+const inheritedCaps = CAP_VARS.map((name) => [name, process.env[name]]);
+for (const name of CAP_VARS) delete process.env[name];
+test.after(() => {
+  for (const [name, saved] of inheritedCaps) {
+    if (saved !== undefined) process.env[name] = saved;
+  }
+});
+
 const OID_1 = '00000000-0000-4000-8000-000000000001';
 const OID_2 = '00000000-0000-4000-8000-000000000002';
 
@@ -470,10 +482,8 @@ test('duplicate idempotency keys pay once and replay after restart', async (t) =
 // The key is consulted before anything that can change between the first
 // attempt and a re-ask (the ceiling, the directory): a `not_paid` answer to a
 // re-ask must prove that nothing was paid.
-// Both cap variables are process-wide, so each case sets exactly the state it
-// describes and restores whatever the parent process had. Deleting an inherited
-// value would silently change every case that runs after it.
-const CAP_VARS = ['ZAP_MAX_AMOUNT_SATS', 'REWARDS_MAX_AMOUNT_SATS'];
+// A case that needs a ceiling sets exactly the state it describes and restores
+// it afterwards.
 
 // Sets the zap ceiling (undefined: none) and clears the reward ceiling for
 // the test; both are put back afterwards.
