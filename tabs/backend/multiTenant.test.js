@@ -89,6 +89,9 @@ const call = async (method, route, bearer, { body, headers = {} } = {}) => {
       ...headers,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    // A request that never answers fails the test instead of hanging it;
+    // the signal also covers reading the body below.
+    signal: AbortSignal.timeout(5000),
   });
   const text = await response.text();
   return { status: response.status, body: text ? JSON.parse(text) : null };
