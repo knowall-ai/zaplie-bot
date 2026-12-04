@@ -43,12 +43,19 @@ only here; values live in App Service settings and nowhere else.
 
 Rewards are paid from a dedicated treasury, never from a teammate's Allowance:
 
-1. In LNbits, create a user named `automation` (lower case) with one wallet.
-   Do not name it `Allowance`. The portal finds the treasury by that username;
-   set `TREASURY_USERNAME` on the portal backend if you use another name.
+1. In LNbits, signed in as `zaplie.service`, create a wallet named
+   `Treasury` (the existing `Zaplie` wallet may be reused). Do not name it
+   `Allowance`.
 2. Fund it with **one budget period at most**. The bot's budget ledger is the
    first limit; the wallet balance is the second, independent one.
-3. Set `REWARDS_TREASURY_ADMINKEY` to that wallet's **Admin key**.
+3. On that wallet create an NWC connection (*NWC Provider*): permissions pay,
+   invoice, lookup, history, balance and info; budget = one budget period.
+   Set `ZAPLIE_TREASURY_NWC` on the portal backend to its connection string.
+   Rewards go only to directory members, at their registered Lightning
+   address.
+4. Until the bot from https://github.com/knowall-ai/zaplie-bot/pull/560 is
+   deployed, the bot pays rewards itself: also set `REWARDS_TREASURY_ADMINKEY`
+   on the bot to that wallet's **Admin key**.
 
 Payments carry the memo `GitHub: PR #<n> merged - <title>` and show as sent by
 "Automation" in the recipient's transaction log.
@@ -234,10 +241,12 @@ persist them alongside the automation event.
 
 Every person's Allowance wallet is topped up on a schedule by the LNbits
 [allowance extension](https://github.com/BenGWeeks/allowance), paying from a
-"Fund" wallet. Zaplie never pays: the portal backend only keeps one schedule
-per person in the extension (named `zaplie:<oid>`) and one pay link per
-Allowance wallet (Lightning address `zaplie-<first 12 hex of the oid>@<LNbits
-host>`). See `docs/SOLUTION_DESIGN.adoc`, "Weekly allowances".
+"Fund" wallet. Zaplie never pays: the sync keeps one schedule per person in
+the extension (named `zaplie:<oid>`), paying the Lightning address recorded
+for that person's Allowance wallet when they were onboarded (`zaplie-<first 12
+hex of the oid>@<LNbits host>` when *Add people* created it). The sync does
+not create or edit pay links. See `docs/SOLUTION_DESIGN.adoc`, "Weekly
+allowances".
 
 Nothing is created or paid until an admin stores an **enabled** policy with an
 amount, period, anchor, time and time zone. There are no built-in amounts or
@@ -251,9 +260,9 @@ In LNbits (super user):
 2. Enable it for the **Zaplie** account, and create a wallet named `Fund` on
    that account. Never name it `Allowance` or `Private`, and never use a wallet
    that belongs to a person; the sync refuses both.
-3. Enable **LNURLp** for every person's LNbits user, and add it to the default
-   extensions for new users. A person without it is skipped (the pay link is
-   refused) and the rest of the run carries on.
+3. Enable **LNURLp** on the account that owns the Allowance wallets
+   (`zaplie.service`), not on each person's account: every Allowance wallet's
+   `zaplie-<oid>` pay link lives there (docs/LNBITS_MIGRATION.adoc).
 4. Fund the `Fund` wallet with at least one period (amount × people). Apply is
    refused below one period unless `--allow-underfunded` is given, and warns
    below two.
@@ -264,7 +273,7 @@ settings):
 | Setting | Purpose |
 | --- | --- |
 | `ALLOWANCE_FUND_ADMINKEY` | Admin key of the `Fund` wallet. Comma-separated for more than one Fund wallet (100 schedules each). Unset: preview only, apply refused. |
-| `LNBITS_PUBLIC_HOST` | The public LNbits host the extension pays over HTTPS, for example `bank.knowall.ai`. Defaults to the host of `LNBITS_NODE_URL`. |
+| `LNBITS_PUBLIC_HOST` | The public LNbits host the extension pays over HTTPS, for example `bank.knowall.ai`. Defaults to the host of `LNBITS_URL`. |
 | `ALLOWANCE_MAX_AMOUNT_SATS` | Optional ceiling per person per period (default 100000). |
 | `ALLOWANCE_SYNC_INTERVAL_MINUTES` | Optional. How often the automatic sync runs (default 360; `0` turns it off). |
 | `ALLOWANCE_SYNC_DISABLED` | Optional. `true` stops the automatic sync. |
@@ -311,7 +320,8 @@ Run it on the portal App Service (Linux, SSH console), so it reads the same
 cd /home/site/wwwroot      # the deployed tabs/ folder
 # If `printenv LNBITS_NODE_URL` prints nothing in this shell, load the app
 # settings it needs from the app process (prints nothing):
-while IFS= read -r line; do export "$line"; done < <(tr '\0' '\n' < /proc/1/environ | grep -E '^(LNBITS_|ALLOWANCE_|ZAPLIE_DATA_DIR=)')
+while IFS= read -r line; do export "$line"; done < <(tr '\0' '\n' < /proc/1/environ | grep -E '^(LNBITS_|ALLOWANCE_|ZAPLIE_DATA_DIR=|ZAPLIE_STORE_KEY=)')
+# ZAPLIE_STORE_KEY is needed too: the sync reads people.json, which it seals.
 ```
 
 1. Write the policy agreed with the Product Owner to a file. Every value is a
