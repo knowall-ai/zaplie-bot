@@ -410,9 +410,10 @@ export class ZapLedger {
           'Zap ledger entry is not processing and cannot be marked unknown',
         );
       }
+      // The time of the first attempt, which the re-ask window counts from.
       store.records[key] = {
         state: 'unknown',
-        at: this.timestamp(),
+        at: existing.at,
         ...(kept ? { request: kept } : {}),
       };
       await this.writeStore(store);

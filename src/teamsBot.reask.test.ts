@@ -19,7 +19,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { TurnContext } from 'botbuilder';
 import { notifyZapRecipients } from './services/recipientNotifier';
-import { ZapLedger, zapKey } from './services/zapLedger';
+import { REASK_WINDOW_MS, ZapLedger, zapKey } from './services/zapLedger';
 import { MAX_ZAP_MEMO_LENGTH } from './commands/sendZapCommand';
 import {
   getBalances,
@@ -500,12 +500,14 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
       .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'))
       .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'))
       .mockResolvedValueOnce('hash-inside');
-    const realNow = Date.now();
     await bot.run(submit('card-w2-late').context);
     await bot.run(submit('card-w2-inside').context);
+    // The window counts from the stored record's time.
+    const lateAt = (await ledgerEntry('card-w2-late'))!.at;
+    const insideAt = (await ledgerEntry('card-w2-inside'))!.at;
 
     const clock = jest.spyOn(Date, 'now');
-    clock.mockReturnValue(realNow + 24 * HOUR_MS + 1000);
+    clock.mockReturnValue(lateAt + REASK_WINDOW_MS + 1);
     const late = submit('card-w2-late');
     await bot.run(late.context);
     expect(payZap).toHaveBeenCalledTimes(2);
@@ -516,7 +518,7 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
       state: 'unknown',
     });
 
-    clock.mockReturnValue(realNow + 23 * HOUR_MS);
+    clock.mockReturnValue(insideAt + REASK_WINDOW_MS - 1000);
     const inside = submit('card-w2-inside');
     await bot.run(inside.context);
     expect(payZap).toHaveBeenCalledTimes(3);
@@ -531,12 +533,12 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
         id === 'recipient-2' ? { ...carol, canReceive: false } : receiver,
       );
     jest.mocked(payZap).mockResolvedValue('hash-bob');
-    const realNow = Date.now();
     await bot.run(
       submit('card-w2-expired', { zapReceiverId: 'recipient-1,recipient-2' })
         .context,
     );
     expect(payZap).toHaveBeenCalledTimes(1);
+    const paidAt = (await ledgerEntry('card-w2-expired'))!.at;
 
     // Carol can receive now, but the card is more than a day old.
     jest
@@ -544,7 +546,7 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
       .mockImplementation(async (id: string) =>
         id === 'recipient-2' ? carol : receiver,
       );
-    jest.spyOn(Date, 'now').mockReturnValue(realNow + 24 * HOUR_MS + 1000);
+    jest.spyOn(Date, 'now').mockReturnValue(paidAt + REASK_WINDOW_MS + 1);
     const late = submit('card-w2-expired', {
       zapReceiverId: 'recipient-1,recipient-2',
     });

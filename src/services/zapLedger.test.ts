@@ -174,6 +174,20 @@ describe('ZapLedger durability and concurrency', () => {
     await expect(afterRestart.tryAcquire(key('alice'))).resolves.toBe(false);
   });
 
+  test('an unknown record keeps the time of the first attempt', async () => {
+    const storePath = newStorePath();
+    let clock = 1000;
+    const ledger = new ZapLedger({ storePath, now: () => clock });
+    await ledger.tryAcquire(key('alice'));
+    // The portal took 50 s to leave the outcome unknown.
+    clock = 51000;
+    await ledger.markUnknown(key('alice'));
+    await expect(ledger.get(key('alice'))).resolves.toMatchObject({
+      state: 'unknown',
+      at: 1000,
+    });
+  });
+
   test('only a processing entry can be released for a safe retry', async () => {
     const storePath = newStorePath();
     const ledger = new ZapLedger({ storePath });
