@@ -212,3 +212,30 @@ describe('UserService grants the configured allowance to a new user', () => {
     },
   );
 });
+
+describe('UserService and a user who already exists in LNbits', () => {
+  const existingUser = { id: 'u1', displayName: 'Existing Joiner' };
+
+  test('one with no Allowance wallet gets the configured grant once', async () => {
+    const { mod, lnbits } = load('15000');
+    lnbits.getUsers.mockResolvedValue([existingUser]);
+    await mod.UserService.getInstance().ensureUserSetup(newJoiner);
+    expect(lnbits.createUser).not.toHaveBeenCalled();
+    expect(lnbits.createWallet.mock.calls[0]?.[2]).toBe('Allowance');
+    expect(lnbits.topUpWallet).toHaveBeenCalledTimes(1);
+    expect(lnbits.topUpWallet).toHaveBeenCalledWith('w-allowance', 15000);
+  });
+
+  test('one who already has an Allowance wallet is not funded again', async () => {
+    const { mod, lnbits } = load('15000');
+    lnbits.getUsers.mockResolvedValue([existingUser]);
+    lnbits.getUserWallets.mockResolvedValue([
+      { id: 'w-old', name: 'Allowance' },
+      { id: 'p-old', name: 'Private' },
+    ]);
+    await mod.UserService.getInstance().ensureUserSetup(newJoiner);
+    expect(lnbits.createUser).not.toHaveBeenCalled();
+    expect(lnbits.createWallet).not.toHaveBeenCalled();
+    expect(lnbits.topUpWallet).not.toHaveBeenCalled();
+  });
+});
