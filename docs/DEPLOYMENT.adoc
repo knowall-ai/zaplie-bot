@@ -753,9 +753,9 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 | Portal backend
 
 | `ZAPLIE_ALLOWED_TENANTS`
-| Entra tenant ids whose tokens the portal accepts, comma-separated. Default:
-  `AAD_TENANT_ID` only. Any other tenant is refused even with a valid
-  signature. Admitting an organisation is a manual step:
+| Entra tenant ids whose tokens the portal accepts, comma-separated, in
+  addition to `AAD_TENANT_ID`, which is always accepted. Any other tenant is
+  refused even with a valid signature. Admitting an organisation is a manual step:
   `docs/MULTI_TENANT.adoc`
 | Portal backend
 

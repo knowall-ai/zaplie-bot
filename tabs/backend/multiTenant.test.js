@@ -25,6 +25,7 @@ const { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } = require('jose
 const { setKeyResolverForTests, verifyMsalPayload } = require('./msalValidator');
 const { createTenantMiddleware, requireHomeTenant, tenantMiddleware } = require('./tenantMiddleware');
 const { requireAdmin } = require('./adminAuth');
+const { allowedTenants, isAllowedTenant } = require('./tenantConfig');
 const { createDirectoryRouter } = require('./directoryRoutes');
 const tenantRoutes = require('./tenantRoutes');
 const { runWithTenant } = require('./tenantContext');
@@ -322,4 +323,10 @@ test('setup is refused when the token is for another organisation than the reque
       assert.equal(fs.existsSync(homeConfig), false);
     },
   );
+});
+
+test('the home tenant stays accepted when the allow-list names only a customer', () => {
+  const env = { AAD_TENANT_ID: HOME, ZAPLIE_ALLOWED_TENANTS: CUSTOMER };
+  assert.equal(isAllowedTenant(HOME, env), true);
+  assert.deepEqual([...allowedTenants(env)].sort(), [HOME, CUSTOMER].sort());
 });

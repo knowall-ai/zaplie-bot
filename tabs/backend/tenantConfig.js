@@ -2,9 +2,10 @@
 // Which Entra tenants (organisations) Zaplie serves, from the environment.
 //
 // Sign-in stays single-tenant until Ben approves customers: the app
-// registration is AzureADMyOrg, and ZAPLIE_ALLOWED_TENANTS defaults to the
-// home tenant (AAD_TENANT_ID) only. A token from any tenant not listed is
-// refused even when its signature is valid (msalValidator.js). Adding a
+// registration is AzureADMyOrg, and ZAPLIE_ALLOWED_TENANTS is unset, so only
+// the home tenant (AAD_TENANT_ID, always accepted) is served. A token from
+// any tenant not listed is refused even when its signature is valid
+// (msalValidator.js). Adding a
 // tenant id here, after the registration becomes multi-tenant, is the one
 // switch that admits an organisation (docs/MULTI_TENANT.adoc).
 const TENANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -17,14 +18,14 @@ const normalizeTid = (value) => {
 /** The tenant this deployment belongs to (KnowAll's), or null when unset. */
 const homeTenant = (env = process.env) => normalizeTid(env.AAD_TENANT_ID);
 
-/** Tenants whose tokens are accepted: ZAPLIE_ALLOWED_TENANTS, else the home tenant. */
+/** Tenants whose tokens are accepted: the home tenant, plus ZAPLIE_ALLOWED_TENANTS. */
 const allowedTenants = (env = process.env) => {
   const listed = String(env.ZAPLIE_ALLOWED_TENANTS || '')
     .split(',')
     .map(normalizeTid)
     .filter(Boolean);
   const home = homeTenant(env);
-  return new Set(listed.length > 0 ? listed : home ? [home] : []);
+  return new Set([...listed, ...(home ? [home] : [])]);
 };
 
 const isAllowedTenant = (tid, env = process.env) => {
