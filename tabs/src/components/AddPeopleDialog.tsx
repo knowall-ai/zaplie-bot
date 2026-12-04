@@ -1,4 +1,11 @@
-import React, { FunctionComponent, useId, useMemo, useState } from 'react';
+import React, {
+  FunctionComponent,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import styles from './setting.module.css';
 import Modal from './Modal';
 import SecretInput from './SecretInput';
@@ -9,10 +16,12 @@ import {
   ProvisionResult,
   provisionPeople,
 } from '../services/directory';
+import { getTenantMe } from '../services/tenant';
 
 const OID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_BUDGET_SATS = 25000;
+const PERIODS: ProvisionPeriod[] = ['daily', 'weekly', 'monthly'];
 // The backend's cap (MAX_BUDGET_SATS in tabs/backend/walletProvisioner.js).
 const MAX_BUDGET_SATS = 10_000_000;
 
@@ -81,10 +90,36 @@ const AddPeopleDialog: FunctionComponent<{
   const [token, setToken] = useState('');
   const [budgetSats, setBudgetSats] = useState(String(DEFAULT_BUDGET_SATS));
   const [period, setPeriod] = useState<ProvisionPeriod>('weekly');
+  // Set once the admin types in a field: the saved defaults, when they
+  // arrive, never replace what the admin chose.
+  const budgetTouched = useRef(false);
+  const periodTouched = useRef(false);
   const [manual, setManual] = useState<Record<string, ManualLink>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<ProvisionResult[] | null>(null);
+
+  // Start from the organisation's saved defaults ("Set up your
+  // organisation"). A failed read keeps 25000 and weekly, silently.
+  useEffect(() => {
+    let live = true;
+    getTenantMe()
+      .then(me => {
+        if (!live) return;
+        const saved = me.settings.provisioner;
+        if (!budgetTouched.current && saved.defaultBudgetSats) {
+          setBudgetSats(String(saved.defaultBudgetSats));
+        }
+        const savedPeriod = saved.defaultPeriod as ProvisionPeriod;
+        if (!periodTouched.current && PERIODS.includes(savedPeriod)) {
+          setPeriod(savedPeriod);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const chosen = candidates.filter(candidate => selected.has(candidate.oid));
   const budget = parseBudget(budgetSats.trim());
@@ -413,7 +448,10 @@ const AddPeopleDialog: FunctionComponent<{
                 aria-describedby={`${ids}-budget-help`}
                 className={`${styles.textBox} ${styles.editing}`}
                 value={budgetSats}
-                onChange={event => setBudgetSats(event.target.value)}
+                onChange={event => {
+                  budgetTouched.current = true;
+                  setBudgetSats(event.target.value);
+                }}
               />
               <span id={`${ids}-budget-help`} className={styles.secondaryLine}>
                 Whole sats, up to 10,000,000, and at least the allowance amount.
@@ -427,9 +465,10 @@ const AddPeopleDialog: FunctionComponent<{
                 id="provision-period"
                 className={styles.select}
                 value={period}
-                onChange={event =>
-                  setPeriod(event.target.value as ProvisionPeriod)
-                }
+                onChange={event => {
+                  periodTouched.current = true;
+                  setPeriod(event.target.value as ProvisionPeriod);
+                }}
               >
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
