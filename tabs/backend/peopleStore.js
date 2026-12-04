@@ -9,6 +9,7 @@
 // sealed by keyCipher.js; callers only ever see it decrypted through
 // `get`/`list`, and `toPublicPerson` is the projection anything leaving the
 // server goes through.
+const crypto = require('crypto');
 const fs = require('fs');
 const { dataPath } = require('./dataPaths');
 const { writeJsonSecure } = require('./secureJsonStore');
@@ -58,7 +59,8 @@ const createPeopleStore = ({
     if (!parsed || typeof parsed.people !== 'object' || parsed.people === null || Array.isArray(parsed.people)) {
       throw new PeopleStoreError('people store is malformed');
     }
-    // Tombstones of people an admin removed: { [oid]: { at, by } }.
+    // Tombstones of people an admin removed: { [oid]: { id, at, by } } (no id
+    // in one written before tombstones had ids).
     if (
       parsed.removed !== undefined &&
       (typeof parsed.removed !== 'object' || parsed.removed === null || Array.isArray(parsed.removed))
@@ -191,8 +193,9 @@ const createPeopleStore = ({
 
   /**
    * Removes a person: their record (and so their sealed NWC string) goes, and
-   * a tombstone `{ at, by }` stays so they are refused until an admin adds
-   * them again. One write. It does not mark the list complete.
+   * a tombstone `{ id, at, by }` stays so they are refused until an admin adds
+   * them again. The id is new for every removal, so two removals in the same
+   * millisecond are still two. One write. It does not mark the list complete.
    */
   const remove = (oidInput, { by = null } = {}) => {
     const oid = normalizeOid(oidInput);
@@ -200,7 +203,7 @@ const createPeopleStore = ({
     const store = readRaw();
     if (!store.people[oid]) throw new PeopleStoreError('unknown person', 404);
     delete store.people[oid];
-    store.removed = { ...(store.removed || {}), [oid]: { at: now(), by: cleanText(by, 64) || null } };
+    store.removed = { ...(store.removed || {}), [oid]: { id: crypto.randomUUID(), at: now(), by: cleanText(by, 64) || null } };
     store.version = STORE_VERSION;
     writeJsonSecure(filePath, store);
   };
@@ -216,6 +219,14 @@ const createPeopleStore = ({
     const oid = normalizeOid(oidInput);
     if (!oid || !exists()) return null;
     return readRaw().removed?.[oid]?.at ?? null;
+  };
+
+  /** Which removal is in force: the tombstone's id (its time for one written before ids), or null. */
+  const removalId = (oidInput) => {
+    const oid = normalizeOid(oidInput);
+    if (!oid || !exists()) return null;
+    const tombstone = readRaw().removed?.[oid];
+    return tombstone ? tombstone.id ?? tombstone.at ?? null : null;
   };
 
   const removedOids = () => {
@@ -258,6 +269,7 @@ const createPeopleStore = ({
     remove,
     isRemoved,
     removedAt,
+    removalId,
     removedOids,
     restore,
     upsertProfile,

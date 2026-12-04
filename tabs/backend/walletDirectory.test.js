@@ -441,6 +441,29 @@ test('a second removal of a re-added person made while LNbits was working stands
   assert.equal(store.get(OID), null);
 });
 
+test('a second removal in the same millisecond still stands', async (t) => {
+  const { directory, fake, store } = harness(t, { now: () => '2026-01-01T00:00:00.000Z' });
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  directory.removePerson(OID);
+  fake.add(nwcUrlFor(1));
+  fake.add(nwcUrlFor(2));
+  const provisioner = {
+    id: 'fake',
+    provisionAllowance: async ({ oid }) => {
+      // While LNbits works, an admin links Ada by hand, then removes her again,
+      // all on a clock that does not move.
+      await directory.linkAllowanceWallet({ oid, nwcUrl: nwcUrlFor(2), lightningAddress: 'zaplie-b@bank.example' });
+      directory.removePerson(oid, { by: 'admin-oid' });
+      return { nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' };
+    },
+  };
+  const [result] = await directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.message, 'this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits');
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.get(OID), null);
+});
+
 test('a re-added person removed again while someone earlier in the batch is provisioned is not provisioned', async (t) => {
   const { directory, fake, store } = harness(t, { now: tickingClock() });
   fake.add(nwcUrlFor(1));
