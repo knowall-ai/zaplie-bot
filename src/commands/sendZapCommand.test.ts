@@ -27,6 +27,7 @@ import {
   PaymentOutcomeUncertainError,
 } from '../services/peopleDirectory';
 import { GENERIC_ERROR_MESSAGE } from '../messages';
+import { UserService } from '../services/userService';
 import { parseSatsAmount } from '../utils/satsAmount';
 
 jest.mock('../services/peopleDirectory', () => {
@@ -100,6 +101,17 @@ const allText = (card: CardElement): string => {
     }
   });
   return texts.join('\n');
+};
+
+// Someone the sender can pick: with nobody to pick the command sends no card.
+const RECEIVER: User = {
+  id: 'receiver-1',
+  displayName: 'Bob',
+  profileImg: '',
+  aadObjectId: 'receiver-1',
+  email: 'bob@example.test',
+  canReceive: true,
+  allowanceWallet: null,
 };
 
 const baseReceipt = {
@@ -211,6 +223,34 @@ describe('SendZapCommand without an Allowance wallet', () => {
       expect.stringContaining('Allowance wallet has not been set up yet'),
     );
     expect(listPeople).not.toHaveBeenCalled();
+  });
+});
+
+describe('SendZapCommand when nobody else can receive yet', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('says so instead of sending a card nobody can be picked on', async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { context, sendActivity } = makeContext();
+    const sender = (context.turnState as Map<unknown, unknown>).get(
+      'user',
+    ) as User;
+    UserService.getInstance().setCurrentUser(sender);
+    jest
+      .mocked(listPeople)
+      .mockResolvedValue([sender, { ...RECEIVER, canReceive: false }]);
+    jest
+      .mocked(getBalances)
+      .mockResolvedValue({ allowanceSats: 1000, budgetRemainingSats: null });
+
+    await new SendZapCommand().execute(context);
+
+    expect(sendActivity).toHaveBeenCalledTimes(1);
+    expect(sendActivity).toHaveBeenCalledWith(
+      'Nobody else can receive zaps yet. Each person first sets where they receive zaps, on the Wallet page of the Zaplie tab.',
+    );
   });
 });
 
@@ -504,7 +544,7 @@ describe('the zap card caps the amount at the live balance', () => {
   // the card text, so the cap is tested where Teams reads it.
   const cardFor = async (balance: number) => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    jest.mocked(listPeople).mockResolvedValue([]);
+    jest.mocked(listPeople).mockResolvedValue([RECEIVER]);
     jest
       .mocked(getBalances)
       .mockResolvedValue({ allowanceSats: balance, budgetRemainingSats: null });
@@ -568,7 +608,7 @@ describe('the zap card caps the amount at the live balance', () => {
   test('an unreadable balance builds no card at all: the generic error, as for a rejected read', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
-    jest.mocked(listPeople).mockResolvedValue([]);
+    jest.mocked(listPeople).mockResolvedValue([RECEIVER]);
     jest.mocked(getBalances).mockResolvedValue({
       allowanceSats: Number.NaN,
       budgetRemainingSats: null,
@@ -783,7 +823,7 @@ describe('the zap card advertises the recipient cap', () => {
 
   const receiverInputFor = async (locale?: string) => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    jest.mocked(listPeople).mockResolvedValue([]);
+    jest.mocked(listPeople).mockResolvedValue([RECEIVER]);
     jest
       .mocked(getBalances)
       .mockResolvedValue({ allowanceSats: 1000, budgetRemainingSats: null });
@@ -887,11 +927,14 @@ describe('zap card and receipt in the user language', () => {
 
   test('sends the zap card in Spanish for a Spanish client', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    jest
-      .mocked(listPeople)
-      .mockResolvedValue([
-        { id: 'user-2', displayName: 'Bob', aadObjectId: 'aad-2' } as never,
-      ]);
+    jest.mocked(listPeople).mockResolvedValue([
+      {
+        id: 'user-2',
+        displayName: 'Bob',
+        aadObjectId: 'aad-2',
+        canReceive: true,
+      } as never,
+    ]);
     jest
       .mocked(getBalances)
       .mockResolvedValue({ allowanceSats: 15000, budgetRemainingSats: null });
@@ -940,7 +983,7 @@ describe('zap card numbers follow the client region', () => {
 
   const cardFor = async (locale: string, balance: number) => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    jest.mocked(listPeople).mockResolvedValue([]);
+    jest.mocked(listPeople).mockResolvedValue([RECEIVER]);
     jest
       .mocked(getBalances)
       .mockResolvedValue({ allowanceSats: balance, budgetRemainingSats: null });

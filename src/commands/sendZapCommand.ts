@@ -41,6 +41,12 @@ export class SendZapCommand extends SSOCommand {
         locale,
         resolveZapMaxRecipients(),
       );
+      // Nobody else can receive yet (on cutover day nobody has set a receive
+      // address): a card with an empty required picker cannot be submitted.
+      if (card === null) {
+        await context.sendActivity(t(locale, 'noOneCanReceiveYet'));
+        return;
+      }
       console.log('createZapCard:', card); // Log the card content
 
       // Create the message with the adaptive card
@@ -448,6 +454,10 @@ async function createZapCard(
 ) {
   console.log('Creating Zap Card ...');
   const walletChoices = await populateWalletChoices();
+  // No card when there is nobody to pick; the caller says why instead.
+  if (walletChoices.length === 0) {
+    return null;
+  }
 
   const currentBalance = await allowanceBalanceSats(sender);
   // A balance that cannot be read is the same failure as a rejected read:

@@ -59,6 +59,8 @@ export const en = {
   zapCardExpiredNewOnly:
     'This zap card is more than 24 hours old, so no new zaps were sent from it. Do not zap again for a payment that still needs checking: ask a Zaplie admin. For anyone else, start a new zap.',
   restOfCard: 'For the rest of this card: {{message}}',
+  noOneCanReceiveYet:
+    'Nobody else can receive zaps yet. Each person first sets where they receive zaps, on the Wallet page of the Zaplie tab.',
   noZapsConfirmed: 'No zaps were confirmed.',
   noZapsSent: 'No zaps were sent.',
   couldNotComplete: 'Could not complete: {{recipients}}.',
@@ -183,6 +185,8 @@ export const es: Record<MessageKey, string> = {
   zapCardExpiredNewOnly:
     'Esta tarjeta de zap tiene más de 24 horas, así que no se enviaron zaps nuevos desde ella. No vuelvas a enviar un zap que todavía está por comprobar: consulta a un administrador de Zaplie. Para cualquier otra persona, empieza un zap nuevo.',
   restOfCard: 'Para el resto de esta tarjeta: {{message}}',
+  noOneCanReceiveYet:
+    'Todavía nadie más puede recibir zaps. Cada persona indica primero dónde recibe sus zaps, en la página Wallet de la pestaña de Zaplie.',
   noZapsConfirmed: 'No se confirmó ningún zap.',
   noZapsSent: 'No se envió ningún zap.',
   couldNotComplete: 'No se pudo completar: {{recipients}}.',
