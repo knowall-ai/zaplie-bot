@@ -17,11 +17,21 @@ const withEnv = (t, values) => {
   }
 };
 
-test('a deployed backend refuses to seal keys without ZAPLIE_STORE_KEY', (t) => {
-  for (const deployed of [{ NODE_ENV: 'production' }, { WEBSITE_SITE_NAME: 'zaplie-prod-webapp' }]) {
-    withEnv(t, deployed);
-    assert.throws(() => createKeyCipher().encrypt('a'.repeat(32)), /ZAPLIE_STORE_KEY must be set/);
+test('a deployed backend refuses to seal keys without ZAPLIE_STORE_KEY', async (t) => {
+  const before = process.env.NODE_ENV;
+  // One subtest per case, so each case's hook restores what it found before
+  // the next case starts.
+  for (const [name, deployed] of [
+    ['NODE_ENV=production', { NODE_ENV: 'production' }],
+    ['WEBSITE_SITE_NAME set', { WEBSITE_SITE_NAME: 'zaplie-prod-webapp' }],
+  ]) {
+    await t.test(name, (st) => {
+      withEnv(st, deployed);
+      assert.throws(() => createKeyCipher().encrypt('a'.repeat(32)), /ZAPLIE_STORE_KEY must be set/);
+    });
   }
+  // Each case put back what it found.
+  assert.equal(process.env.NODE_ENV, before);
 });
 
 test('a deployed backend seals and opens keys with ZAPLIE_STORE_KEY', (t) => {

@@ -240,10 +240,16 @@ test('the feed is Zaplie\'s zap records as sending legs', async () => {
 
 test('the rewards store is off by default and an absent nostrmarket reads as empty', async (t) => {
   installLnbitsStub();
+  const names = ['ZAPLIE_REWARDS_STORE_ENABLED', 'ZAPLIE_REWARDS_STORE_INKEY'];
+  const saved = names.map((name) => [name, process.env[name]]);
   t.after(() => {
-    delete process.env.ZAPLIE_REWARDS_STORE_ENABLED;
-    delete process.env.ZAPLIE_REWARDS_STORE_INKEY;
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   });
+  // "Off by default" means with neither set, whatever the parent process has.
+  for (const name of names) delete process.env[name];
   assert.deepEqual(await getNostrRewards('stall-1'), []);
 
   process.env.ZAPLIE_REWARDS_STORE_ENABLED = 'true';
@@ -464,12 +470,22 @@ test('duplicate idempotency keys pay once and replay after restart', async (t) =
 // The key is consulted before anything that can change between the first
 // attempt and a re-ask (the ceiling, the directory): a `not_paid` answer to a
 // re-ask must prove that nothing was paid.
+// Both cap variables are process-wide, so each case sets exactly the state it
+// describes and restores whatever the parent process had. Deleting an inherited
+// value would silently change every case that runs after it.
+const CAP_VARS = ['ZAP_MAX_AMOUNT_SATS', 'REWARDS_MAX_AMOUNT_SATS'];
+
+// Sets the zap ceiling (undefined: none) and clears the reward ceiling for
+// the test; both are put back afterwards.
 const withZapCeiling = (t, value) => {
-  const original = process.env.ZAP_MAX_AMOUNT_SATS;
+  const original = CAP_VARS.map((name) => [name, process.env[name]]);
   t.after(() => {
-    if (original === undefined) delete process.env.ZAP_MAX_AMOUNT_SATS;
-    else process.env.ZAP_MAX_AMOUNT_SATS = original;
+    for (const [name, saved] of original) {
+      if (saved === undefined) delete process.env[name];
+      else process.env[name] = saved;
+    }
   });
+  delete process.env.REWARDS_MAX_AMOUNT_SATS;
   if (value === undefined) delete process.env.ZAP_MAX_AMOUNT_SATS;
   else process.env.ZAP_MAX_AMOUNT_SATS = value;
 };
@@ -498,6 +514,31 @@ test('a replayed key answers paid after the zap ceiling was lowered', async (t) 
   process.env.ZAP_MAX_AMOUNT_SATS = '100';
   const again = await sendZap(big);
   assert.equal(again.payment_hash, 'payment-500');
+  assert.equal(paymentCalls, 1);
+});
+
+test('a payment whose completion was stored but whose lock cleanup failed is answered as paid', async (t) => {
+  const storePath = tempZapStorePath(t, 'zaplie-zap-complete-cleanup-');
+  withZapCeiling(t, undefined);
+  const real = createZapIdempotencyStore({ storePath });
+  const wrapped = {
+    ...real,
+    complete: async (args) => {
+      await real.complete(args);
+      throw new Error('lock cleanup failed');
+    },
+  };
+  let paymentCalls = 0;
+  const pay = async () => {
+    paymentCalls += 1;
+    return { payment_hash: 'payment-stored', checking_id: 'payment-stored' };
+  };
+  const sendZap = createSendZap(createTestZapDependencies(wrapped, pay, { balance: () => 1000 }));
+
+  const first = await sendZap(validZap);
+  assert.equal(first.payment_hash, 'payment-stored');
+  const again = await sendZap(validZap);
+  assert.equal(again.payment_hash, 'payment-stored');
   assert.equal(paymentCalls, 1);
 });
 
@@ -872,11 +913,6 @@ test('a zap that cannot even be marked unknown is never recorded as failed', asy
   assert.equal(record.state, 'pending');
   assert.equal(record.payment.invoiceId, 'invoice-1');
 });
-
-// Both cap variables are process-wide, so each case sets exactly the state it
-// describes and restores whatever the parent process had. Deleting an inherited
-// value would silently change every case that runs after it.
-const CAP_VARS = ['ZAP_MAX_AMOUNT_SATS', 'REWARDS_MAX_AMOUNT_SATS'];
 
 const withCaps = (caps, assertions) => {
   const original = CAP_VARS.map((name) => [name, process.env[name]]);

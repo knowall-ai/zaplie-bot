@@ -194,6 +194,26 @@ test('markOutcomeUnknown keeps both identifiers for reconciliation', async (t) =
   });
 });
 
+test('markOutcomeUnknown leaves a succeeded record as it is', async (t) => {
+  const storePath = tempStore(t, 'zaplie-zap-unknown-succeeded-');
+  const store = createZapIdempotencyStore({ storePath });
+  const scope = scopeFor('succeeded-key-00001');
+  const requestHash = hashFor(20);
+  const result = { payment_hash: 'h1', checking_id: 'h1' };
+
+  await store.begin({ scope, requestHash });
+  await store.complete({ scope, requestHash, result });
+
+  // complete() can store `succeeded` and still reject on its lock cleanup;
+  // the caller then marks the outcome unknown, which must not downgrade it.
+  assert.deepEqual(await store.markOutcomeUnknown({ scope, requestHash, result }), {
+    state: 'succeeded',
+    result,
+  });
+  assert.equal(readRecords(storePath)[scope].state, 'succeeded');
+  assert.deepEqual(await store.begin({ scope, requestHash }), { state: 'replay', result });
+});
+
 test('only one waiter breaks a stale lock', async (t) => {
   const storePath = tempStore(t, 'zaplie-zap-lock-one-');
   const lockPath = `${storePath}.lock`;

@@ -461,12 +461,15 @@ const createIdempotentPayer = (idempotencyStore) => {
           await idempotencyStore.complete({ scope, requestHash, result });
         } catch (persistError) {
           console.error('Payment idempotency completion could not be persisted', persistError);
-          outcomeUnknown = true;
+          let marked;
           try {
-            await idempotencyStore.markOutcomeUnknown({ scope, requestHash, result });
+            marked = await idempotencyStore.markOutcomeUnknown({ scope, requestHash, result });
           } catch (markError) {
             console.error('Payment idempotency outcome could not be marked unknown', markError);
           }
+          // The completion was stored after all: the payment and its record stand.
+          if (marked?.state === 'succeeded') return marked.result;
+          outcomeUnknown = true;
           throw new WalletGatewayError(OUTCOME_UNKNOWN_MESSAGE, 503, { expose: true });
         }
         return result;

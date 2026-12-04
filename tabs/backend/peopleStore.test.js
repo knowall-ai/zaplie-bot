@@ -235,6 +235,87 @@ test('an unknown wallet-link option is refused before anything is written', (t) 
   assert.equal(store.get(OID).allowance.walletId, 'nwc_c');
 });
 
+test('linkAllowance ends a removal and writes the profile and the wallet together', (t) => {
+  const { filePath, store } = tempStore(t);
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.remove(OID, { by: 'admin' });
+  assert.equal(store.isRemoved(OID), true);
+
+  const person = store.linkAllowance(OID, {
+    displayName: 'Ada Lovelace',
+    walletId: 'nwc_1',
+    nwc: NWC,
+    lightningAddress: 'zaplie-0f8f@bank.example',
+    source: 'operator',
+  });
+
+  assert.equal(store.isRemoved(OID), false);
+  assert.equal(person.allowance.nwc, NWC);
+  assert.equal(store.get(OID).displayName, 'Ada Lovelace');
+  assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-0f8f@bank.example');
+  assert.equal(fs.readFileSync(filePath, 'utf8').includes(NWC), false);
+});
+
+test('a link that cannot be sealed leaves the removal in force', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-people-link-seal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const real = createKeyCipher({ keyProvider: keyOf('c') });
+  let broken = false;
+  const cipher = {
+    ...real,
+    encrypt: (plaintext) => {
+      if (broken) throw new Error('cannot seal');
+      return real.encrypt(plaintext);
+    },
+  };
+  const store = createPeopleStore({ filePath: path.join(dir, 'people.json'), cipher });
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.remove(OID, { by: 'admin' });
+
+  broken = true;
+  assert.throws(
+    () =>
+      store.linkAllowance(OID, {
+        displayName: 'Ada',
+        walletId: 'nwc_1',
+        nwc: NWC,
+        lightningAddress: 'zaplie-0f8f@bank.example',
+        source: 'operator',
+      }),
+    /cannot seal/,
+  );
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.get(OID), null);
+});
+
+test('linkAllowance with onlyIfUnset refuses before the name changes', (t) => {
+  const { store } = tempStore(t);
+  store.linkAllowance(OID, { displayName: 'Ada New', walletId: 'nwc_b', nwc: NWC, lightningAddress: 'zaplie-b@bank.example', source: 'operator' });
+  assert.throws(
+    () =>
+      store.linkAllowance(
+        OID,
+        { displayName: 'Ada Old', walletId: 'nwc_c', nwc: NWC, lightningAddress: 'zaplie-c@bank.example', source: 'operator' },
+        { onlyIfUnset: true },
+      ),
+    (error) => error.status === 409,
+  );
+  assert.equal(store.get(OID).displayName, 'Ada New');
+  assert.equal(store.get(OID).allowance.walletId, 'nwc_b');
+});
+
+test('linkAllowance refuses an unknown option before anything is written', (t) => {
+  const { store } = tempStore(t);
+  store.linkAllowance(OID, { displayName: 'Ada', walletId: 'nwc_b', nwc: NWC, lightningAddress: 'zaplie-b@bank.example', source: 'operator' });
+  const link = { displayName: 'Ada', walletId: 'nwc_c', nwc: NWC, lightningAddress: 'zaplie-c@bank.example', source: 'operator' };
+  assert.throws(
+    () => store.linkAllowance(OID, link, { onlyIfUnSet: true }),
+    (error) => error.status === 400 && /unknown wallet-link option/.test(error.message),
+  );
+  assert.throws(() => store.linkAllowance(OID, link, { onlyIfUnset: 'yes' }), (error) => error.status === 400);
+  assert.equal(store.get(OID).allowance.walletId, 'nwc_b');
+});
+
 test('the store can tell whether it is able to seal before anything is created', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-people-seal-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
