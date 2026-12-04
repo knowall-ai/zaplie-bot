@@ -11,6 +11,11 @@ describe('classifyError', () => {
     ],
     [new ApiError('Zaplie.Admin role required', 403), 'forbidden'],
     [
+      new ApiError('an administrator of this organisation is required', 403),
+      'forbidden',
+    ],
+    [new ApiError('not available for this organisation yet', 403), 'forbidden'],
+    [
       new ApiError('The wallet service is unavailable', 502),
       'wallet-unreachable',
     ],

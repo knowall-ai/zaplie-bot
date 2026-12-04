@@ -32,10 +32,10 @@ export const classifyError = (error: unknown): ErrorKind => {
   ) {
     return 'signed-out';
   }
-  if (
-    status === 403 &&
-    /not a member|organisation|tenant|No Zaplie wallet/i.test(message)
-  ) {
+  // Only the two refusals that mean this account is not in Zaplie. Other
+  // 403s name the organisation too (an admin check, a home-only feature,
+  // a token for another tenant): those are "Admins only".
+  if (status === 403 && /not a member|No Zaplie wallet/i.test(message)) {
     return 'not-member';
   }
   if (status === 403) return 'forbidden';
