@@ -54,6 +54,19 @@ export class PaymentNotSentError extends Error {
   }
 }
 
+// The request could not be built (WEBSITE_API_URL or TAB_BACKEND_TOKEN):
+// nothing left this process. Never PaymentNotSentError: on a re-ask that
+// would release a hold on an earlier payment that may have settled.
+export class PaymentNotAttemptedError extends Error {
+  constructor(
+    message: string,
+    readonly cause?: unknown,
+  ) {
+    super(message);
+    this.name = 'PaymentNotAttemptedError';
+  }
+}
+
 // The payment may have left: the portal could not say, or the bot never got
 // its answer. Never retried blind; reconciled by the payment records.
 export class PaymentOutcomeUncertainError extends Error {
@@ -265,6 +278,15 @@ const askToPay = async (
 // Shared by both payment routes. The request body is built once: a re-ask
 // is byte-for-byte the first request, same idempotency key included.
 const pay = async (route: string, payload: object): Promise<string> => {
+  try {
+    tabBackendApiUrl();
+    tabBackendAuthHeader();
+  } catch (error) {
+    throw new PaymentNotAttemptedError(
+      'The portal connection is not configured, so no payment was requested.',
+      error,
+    );
+  }
   const body = JSON.stringify(payload);
   let answer = await askToPay(route, body);
   for (

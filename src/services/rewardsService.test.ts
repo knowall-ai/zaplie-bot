@@ -10,6 +10,7 @@ import {
 import { getRewardConfig, RewardPolicy } from './fetchRewardPolicy';
 import {
   payReward as payRewardThroughPortal,
+  PaymentNotAttemptedError,
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
 } from './peopleDirectory';
@@ -277,6 +278,20 @@ describe('payReward', () => {
     );
 
     expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(RewardPaymentUncertainError);
+  });
+
+  test('a payment request that could not be built is passed on as not attempted', async () => {
+    const notAttempted = new PaymentNotAttemptedError(
+      'The portal connection is not configured, so no payment was requested.',
+    );
+    mockedPayInvoice.mockRejectedValue(notAttempted);
+
+    const error = await payReward(reward, RECIPIENT).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBe(notAttempted);
     expect(error).not.toBeInstanceOf(RewardPaymentUncertainError);
   });
 

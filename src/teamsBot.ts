@@ -864,8 +864,8 @@ export class TeamsBot extends TeamsActivityHandler {
    * portal is not asked. Paid moves the entry to paid (`already` when another
    * turn recorded it first: only one turn reports a payment); not paid
    * releases it for a new submit; anything else leaves it unknown. A local
-   * refusal before the request (a plain error, never PaymentNotSentError)
-   * leaves it unknown too.
+   * refusal before the request (a plain error or PaymentNotAttemptedError,
+   * never PaymentNotSentError) leaves it unknown too.
    */
   private async reaskUnknownZap(
     sender: User,

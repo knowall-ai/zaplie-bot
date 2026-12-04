@@ -4,6 +4,7 @@ import {
   getBalances,
   listPeople,
   payZap,
+  PaymentNotAttemptedError,
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
 } from '../services/peopleDirectory';
@@ -303,7 +304,10 @@ export async function SendZap(
         idempotencyKey,
       });
     } catch (error) {
-      if (error instanceof PaymentNotSentError) {
+      if (
+        error instanceof PaymentNotSentError ||
+        error instanceof PaymentNotAttemptedError
+      ) {
         throw error;
       }
       if (error instanceof PaymentOutcomeUncertainError) {

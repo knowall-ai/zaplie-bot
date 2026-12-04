@@ -16,6 +16,7 @@ import {
   listZaps,
   payReward,
   payZap,
+  PaymentNotAttemptedError,
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
   PersonRemovedError,
@@ -371,6 +372,51 @@ describe('payments', () => {
         `${API}/directory/internal/rewards`,
         `${API}/directory/internal/rewards`,
       ]);
+    });
+  });
+
+  describe('a request that cannot be built is not attempted', () => {
+    const rewardInput = {
+      recipientOid: PEER,
+      recipientLabel: 'octocat',
+      amountSats: 50,
+      memo: 'GitHub: PR #7 merged',
+      reward: { eventType: 'githubPrMerged', baseSats: 50 },
+      idempotencyKey: 'r'.repeat(64),
+    };
+    const expectNotAttempted = async (attempt: Promise<string>) => {
+      const error = await attempt.catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PaymentNotAttemptedError);
+      expect(error).not.toBeInstanceOf(PaymentOutcomeUncertainError);
+      expect(error).not.toBeInstanceOf(PaymentNotSentError);
+    };
+
+    test('without TAB_BACKEND_TOKEN nothing is requested', async () => {
+      delete process.env.TAB_BACKEND_TOKEN;
+      await expectNotAttempted(payReward(rewardInput));
+      await expectNotAttempted(payZap(zapInput));
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    test('with a plain-http WEBSITE_API_URL in production nothing is requested', async () => {
+      const nodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      process.env.WEBSITE_API_URL = 'http://portal.example/api';
+      try {
+        await expectNotAttempted(payReward(rewardInput));
+        await expectNotAttempted(payZap(zapInput));
+      } finally {
+        if (nodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = nodeEnv;
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    test('a request that was sent and failed is still uncertain', async () => {
+      fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+      await expect(payZap(zapInput)).rejects.toBeInstanceOf(
+        PaymentOutcomeUncertainError,
+      );
     });
   });
 

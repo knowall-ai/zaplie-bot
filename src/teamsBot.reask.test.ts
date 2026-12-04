@@ -31,6 +31,7 @@ import {
   getBalances,
   getPerson,
   payZap,
+  PaymentNotAttemptedError,
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
 } from './services/peopleDirectory';
@@ -333,6 +334,39 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     await expect(ledgerEntry('card-w1-still')).resolves.toMatchObject({
       state: 'unknown',
     });
+  });
+
+  const notAttempted = () =>
+    new PaymentNotAttemptedError(
+      'The portal connection is not configured, so no payment was requested.',
+    );
+
+  test('a new payment that could not be requested fails with no record, never uncertain', async () => {
+    jest.mocked(payZap).mockRejectedValueOnce(notAttempted());
+    const mock = submit('card-r6-not-attempted');
+    await new TeamsBot().run(mock.context);
+    expect(payZap).toHaveBeenCalledTimes(1);
+    await expect(ledgerEntry('card-r6-not-attempted')).resolves.toBeUndefined();
+    expect(replies(mock)).toContain('Could not complete:');
+    expect(replies(mock)).not.toContain('Payment outcome uncertain');
+  });
+
+  test('a re-ask that could not be requested keeps the entry unknown', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'))
+      .mockRejectedValueOnce(notAttempted());
+    await bot.run(submit('card-r6-reask-not-attempted').context);
+    const again = submit('card-r6-reask-not-attempted');
+    await bot.run(again.context);
+    expect(payZap).toHaveBeenCalledTimes(2);
+    expect(again.sendActivity).toHaveBeenCalledWith(
+      'I asked again and still could not confirm: Bob. Nothing was sent a second time. Try the card again later, or ask a Zaplie admin.',
+    );
+    await expect(
+      ledgerEntry('card-r6-reask-not-attempted'),
+    ).resolves.toMatchObject({ state: 'unknown' });
   });
 
   test('someone else resubmitting the card never re-asks on their own wallet', async () => {

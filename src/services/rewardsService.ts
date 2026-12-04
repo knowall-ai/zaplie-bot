@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import {
   payReward as payRewardThroughPortal,
+  PaymentNotAttemptedError,
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
 } from './peopleDirectory';
@@ -381,8 +382,13 @@ export async function payReward(
     return { paymentHash };
   } catch (error) {
     // A refusal before payment (no receive address, Treasury budget used
-    // up) is a plain error a retry may repeat; anything else may have paid.
-    if (error instanceof PaymentNotSentError) {
+    // up) or a request that could not be built (WEBSITE_API_URL or
+    // TAB_BACKEND_TOKEN) is a plain error a retry may repeat; anything else
+    // may have paid.
+    if (
+      error instanceof PaymentNotSentError ||
+      error instanceof PaymentNotAttemptedError
+    ) {
       throw error;
     }
     throw new RewardPaymentUncertainError(
