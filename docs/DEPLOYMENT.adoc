@@ -288,6 +288,10 @@ unit too:
   `bot-zap-ledger.json` has an `at` (milliseconds since the epoch) more
   than 24 hours old. From then on those records are reconciled by hand
   only.
+  To start the bot sooner, remove the `request` field from those records
+  with the `jq` command under <<Rolling the bot back>>: each stays
+  `unknown`, still blocks its recipient, and can no longer be asked again
+  from the card.
 * Clear a `processing`, `unknown` or `uncertain` record of the bot only
   after the paying wallet (the Treasury for a reward, the sender's
   Allowance wallet for a zap) shows no payment for that recipient and
