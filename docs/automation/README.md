@@ -370,11 +370,13 @@ To leave someone out, add their Entra object id to `excludedOids`; their
 schedule is deleted on the next apply.
 
 Two checks protect against deleting schedules by mistake. A warning
-(`people-incomplete`): the user list came back short, so nobody missing from
-it is treated as a leaver; their schedules (duplicates included) are left as
-they are and the rest of the plan applies. To clear it, onboard everyone,
-press *Mark the people list complete* in Settings, People, then preview
-again. A person an admin removed is a proven leaver, so their main schedule
+(`people-incomplete`): a schedule exists for someone who is not in the people
+list, and the list has not been marked complete, so that person is not
+treated as a leaver; their schedules (duplicates included) are left as they
+are and the rest of the plan applies. The warning stays, even when everyone
+is in the list, until an admin marks it complete. To clear it, onboard
+everyone, press *Mark the people list complete* in Settings, People, then
+preview again. A person an admin removed is a proven leaver, so their main schedule
 (the oldest `zaplie:<oid>` row) is deleted even while the list is incomplete,
 with the exceptions that apply to any leaver's main schedule: a schedule
 edited by hand since Zaplie last wrote it stays, as a `drift` line
