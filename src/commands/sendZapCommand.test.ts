@@ -265,6 +265,42 @@ describe('SendZapCommand when nobody else can receive yet', () => {
   });
 });
 
+describe('the zap card picker', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('leaves out the sender of this turn, not whoever the shared service saw last', async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const alice: User = {
+      ...RECEIVER,
+      id: 'alice-1',
+      aadObjectId: 'alice-1',
+      displayName: 'Alice',
+      email: 'alice@example.test',
+      allowanceWallet: { id: 'w-alice' },
+    };
+    // Another turn (Bob's) set the shared current user last.
+    UserService.getInstance().setCurrentUser(RECEIVER);
+    jest.mocked(listPeople).mockResolvedValue([alice, RECEIVER]);
+    jest
+      .mocked(getBalances)
+      .mockResolvedValue({ allowanceSats: 1000, budgetRemainingSats: null });
+    const { context, sendActivity } = makeContext();
+    (context.turnState as Map<unknown, unknown>).set('user', alice);
+
+    await new SendZapCommand().execute(context);
+
+    const [activity] = sendActivity.mock.calls[0] as unknown as [
+      { attachments: { content: CardElement }[] },
+    ];
+    const picker = (activity.attachments[0].content.body ?? []).find(
+      element => (element as { id?: string }).id === 'zapReceiverId',
+    ) as { choices?: { title: string }[] } | undefined;
+    expect(picker?.choices?.map(choice => choice.title)).toEqual(['Bob']);
+  });
+});
+
 describe('SendZapCommand error hygiene', () => {
   afterEach(() => {
     jest.restoreAllMocks();
@@ -593,7 +629,10 @@ describe('the zap card caps the amount at the live balance', () => {
   test('the submit carries the time the bot built the card', async () => {
     jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
     const { actions } = await cardFor(250);
-    expect(actions?.[0].data).toEqual({
+    const submitAction = actions?.find(
+      action => action.data?.action === 'submitZaps',
+    );
+    expect(submitAction?.data).toEqual({
       action: 'submitZaps',
       issuedAt: 1_700_000_000_000,
     });

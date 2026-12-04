@@ -112,9 +112,10 @@ const createWalletDirectory = ({
     }
   };
 
-  // Which removal is in force: the tombstone's time, null when there is none.
-  // (`true` for a tombstone without a time, or a store without removedAt.)
-  const removalStamp = (oid) => (store().isRemoved?.(oid) ? store().removedAt?.(oid) ?? true : null);
+  // Which removal is in force: the tombstone's id, null when there is none.
+  // (Its time for a tombstone written before ids or a store without removalId;
+  // `true` for a tombstone with neither.)
+  const removalStamp = (oid) => (store().isRemoved?.(oid) ? store().removalId?.(oid) ?? store().removedAt?.(oid) ?? true : null);
   // A removal newer than the one (or none) the batch started with.
   const removedSince = (oid, atStart) => {
     const current = removalStamp(oid);

@@ -16,6 +16,7 @@ import {
   listZaps,
   payReward,
   payZap,
+  PaymentNotAttemptedError,
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
   PersonRemovedError,
@@ -74,6 +75,17 @@ const lastCall = () => {
 };
 
 describe('least privilege', () => {
+  // An LNbits route, header, connection string or wallet credential setting.
+  const CREDENTIAL_PATTERN =
+    /\/api\/v1\/(auth|wallets?|payments)\b|\/users\/api\/v1|X-Api-Key|nostr\+walletconnect|LNBITS_(USERNAME|PASSWORD|ADMINKEY|API_TOKEN)\b|TREASURY_(ADMINKEY|NWC)|ALLOWANCE_FUND_ADMINKEY|ZAPLIE_STORE_KEY/;
+
+  test('the credential pattern matches a credential setting and not the portal URL', () => {
+    expect(CREDENTIAL_PATTERN.test('process.env.ALLOWANCE_FUND_ADMINKEY')).toBe(
+      true,
+    );
+    expect(CREDENTIAL_PATTERN.test('process.env.WEBSITE_API_URL')).toBe(false);
+  });
+
   // The bot holds no wallet credential: no LNbits login, no wallet key, no
   // NWC connection. Checked against the source itself.
   test('no bot source talks to LNbits or names a wallet credential', () => {
@@ -91,11 +103,7 @@ describe('least privilege', () => {
             .split('\n')
             .filter(line => !/^\s*(\/\/|\*|\/\*)/.test(line))
             .join('\n');
-          if (
-            /\/api\/v1\/(auth|wallets?|payments)\b|\/users\/api\/v1|X-Api-Key|nostr\+walletconnect|LNBITS_(USERNAME|PASSWORD|ADMINKEY|API_TOKEN)\b|TREASURY_(ADMINKEY|NWC)/.test(
-              code,
-            )
-          ) {
+          if (CREDENTIAL_PATTERN.test(code)) {
             offenders.push(path.relative(process.cwd(), full));
           }
         }
@@ -374,6 +382,51 @@ describe('payments', () => {
     });
   });
 
+  describe('a request that cannot be built is not attempted', () => {
+    const rewardInput = {
+      recipientOid: PEER,
+      recipientLabel: 'octocat',
+      amountSats: 50,
+      memo: 'GitHub: PR #7 merged',
+      reward: { eventType: 'githubPrMerged', baseSats: 50 },
+      idempotencyKey: 'r'.repeat(64),
+    };
+    const expectNotAttempted = async (attempt: Promise<string>) => {
+      const error = await attempt.catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PaymentNotAttemptedError);
+      expect(error).not.toBeInstanceOf(PaymentOutcomeUncertainError);
+      expect(error).not.toBeInstanceOf(PaymentNotSentError);
+    };
+
+    test('without TAB_BACKEND_TOKEN nothing is requested', async () => {
+      delete process.env.TAB_BACKEND_TOKEN;
+      await expectNotAttempted(payReward(rewardInput));
+      await expectNotAttempted(payZap(zapInput));
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    test('with a plain-http WEBSITE_API_URL in production nothing is requested', async () => {
+      const nodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      process.env.WEBSITE_API_URL = 'http://portal.example/api';
+      try {
+        await expectNotAttempted(payReward(rewardInput));
+        await expectNotAttempted(payZap(zapInput));
+      } finally {
+        if (nodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = nodeEnv;
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    test('a request that was sent and failed is still uncertain', async () => {
+      fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+      await expect(payZap(zapInput)).rejects.toBeInstanceOf(
+        PaymentOutcomeUncertainError,
+      );
+    });
+  });
+
   test('payZap refuses an amount that is not a whole number above zero, before any request', async () => {
     for (const amountSats of [1.5, -1, 0, Number.NaN]) {
       const error = await payZap({ ...zapInput, amountSats }).catch(
@@ -487,35 +540,38 @@ describe('reads', () => {
     const warn = jest
       .spyOn(console, 'warn')
       .mockImplementation(() => undefined);
-    fetchMock.mockResolvedValueOnce(
-      json({
-        zaps: [
-          {
-            paymentHash: 'ab'.repeat(32),
-            kind: 'zap',
-            time: 10,
-            amountSats: 3,
-            memo: '',
-            from: { oid: OID, displayName: 'Ada' },
-            to: { oid: PEER, displayName: 'Bea' },
-          },
-          { paymentHash: 'broken' },
-        ],
-      }),
-    );
+    try {
+      fetchMock.mockResolvedValueOnce(
+        json({
+          zaps: [
+            {
+              paymentHash: 'ab'.repeat(32),
+              kind: 'zap',
+              time: 10,
+              amountSats: 3,
+              memo: '',
+              from: { oid: OID, displayName: 'Ada' },
+              to: { oid: PEER, displayName: 'Bea' },
+            },
+            { paymentHash: 'broken' },
+          ],
+        }),
+      );
 
-    const zaps = await listZaps(1700000000);
+      const zaps = await listZaps(1700000000);
 
-    expect(lastCall().url).toBe(
-      `${API}/directory/internal/zaps?since=1700000000`,
-    );
-    expect(zaps).toHaveLength(1);
-    // One good and one malformed row: the drop is logged once, with its count.
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(
-      'listZaps: dropped 1 unreadable zap record(s).',
-    );
-    warn.mockRestore();
+      expect(lastCall().url).toBe(
+        `${API}/directory/internal/zaps?since=1700000000`,
+      );
+      expect(zaps).toHaveLength(1);
+      // One good and one malformed row: the drop is logged once, with its count.
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        'listZaps: dropped 1 unreadable zap record(s).',
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test('history rows with a bad kind, id or memo are dropped; the rest loads', async () => {

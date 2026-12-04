@@ -287,7 +287,8 @@ policy, the Fund balance, the extension's health and the last run. Only a
    run again. An underfunded Fund needs the explicit tick to go ahead, and so
    does a mass delete of leavers ("These people have left LNbits"). An
    incomplete people list is a warning, not a block: the schedules of people
-   missing from it are left alone and the rest of the plan applies.
+   missing from it are left alone, except those of a person an admin removed
+   (see the two checks below), and the rest of the plan applies.
    While another sync holds the lock (the CLI or the automatic one), preview
    and apply answer 409 `busy`; try again when it finishes.
 

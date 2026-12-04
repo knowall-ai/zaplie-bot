@@ -95,6 +95,17 @@ export const hasUncertainRecipientOutcome = async (
   );
 };
 
+// True only when every one of these recipients has a `paid` record. A
+// recipient with no record (never paid, or released) is unfinished work.
+export const everyRecipientPaid = async (
+  ledger: ZapLedger,
+  recipientIds: string[],
+  entryKey: (recipientId: string) => string,
+): Promise<boolean> => {
+  const entries = await ledger.getMany(recipientIds.map(id => entryKey(id)));
+  return recipientIds.every(id => entries.get(entryKey(id))?.state === 'paid');
+};
+
 // One recipient of a zap card. Extracted from the submitZaps loop so the
 // ledger transitions are exercised by tests rather than re-implemented in them.
 export async function processZapRecipient({

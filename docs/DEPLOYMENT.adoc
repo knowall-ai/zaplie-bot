@@ -439,7 +439,8 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
   more; anything else makes the bot refuse to start. The card shows the limit
   and the submit refuses more before reading the ledger or LNbits. Each new
   recipient costs a directory lookup, one portal zap request (asked a second
-  time when the first gets no answer, up to 25 seconds each) and two ledger
+  time when the first ends uncertain (no answer, or an answer that says
+  neither paid nor not paid), up to 25 seconds each) and two ledger
   writes on the sender's turn, which Teams ends after 15 seconds, so raise it
   only after measuring a
   submit in your tenant; from `4` up the estimated slow case crosses the

@@ -31,6 +31,7 @@ import {
   getBalances,
   getPerson,
   payZap,
+  PaymentNotAttemptedError,
   PaymentNotSentError,
   PaymentOutcomeUncertainError,
 } from './services/peopleDirectory';
@@ -335,6 +336,39 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     });
   });
 
+  const notAttempted = () =>
+    new PaymentNotAttemptedError(
+      'The portal connection is not configured, so no payment was requested.',
+    );
+
+  test('a new payment that could not be requested fails with no record, never uncertain', async () => {
+    jest.mocked(payZap).mockRejectedValueOnce(notAttempted());
+    const mock = submit('card-r6-not-attempted');
+    await new TeamsBot().run(mock.context);
+    expect(payZap).toHaveBeenCalledTimes(1);
+    await expect(ledgerEntry('card-r6-not-attempted')).resolves.toBeUndefined();
+    expect(replies(mock)).toContain('Could not complete:');
+    expect(replies(mock)).not.toContain('Payment outcome uncertain');
+  });
+
+  test('a re-ask that could not be requested keeps the entry unknown', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'))
+      .mockRejectedValueOnce(notAttempted());
+    await bot.run(submit('card-r6-reask-not-attempted').context);
+    const again = submit('card-r6-reask-not-attempted');
+    await bot.run(again.context);
+    expect(payZap).toHaveBeenCalledTimes(2);
+    expect(again.sendActivity).toHaveBeenCalledWith(
+      'I asked again and still could not confirm: Bob. Nothing was sent a second time. Try the card again later, or ask a Zaplie admin.',
+    );
+    await expect(
+      ledgerEntry('card-r6-reask-not-attempted'),
+    ).resolves.toMatchObject({ state: 'unknown' });
+  });
+
   test('someone else resubmitting the card never re-asks on their own wallet', async () => {
     const bot = new TeamsBot();
     jest
@@ -497,13 +531,19 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     });
     const one = submit('card-w2-race');
     const two = submit('card-w2-race');
-    const both = Promise.all([bot.run(one.context), bot.run(two.context)]);
+    const first = bot.run(one.context);
     try {
       await within(arrival, 'the re-ask to reach the portal');
+      // While that re-ask is still held at the portal, a second submit of the
+      // card runs to the end: it asks the portal nothing and claims nothing.
+      await within(bot.run(two.context), 'the second submit');
+      expect(payZap).toHaveBeenCalledTimes(2);
+      expect(replies(two)).not.toContain('Awesome! You sent 10');
+      expect(replies(two)).not.toContain('Something went wrong');
     } finally {
       release('hash-race');
     }
-    await both;
+    await first;
     await bot.settleBackgroundWork();
 
     // One re-ask asked the portal; the other never did.
@@ -702,6 +742,105 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     expect(payZap).not.toHaveBeenCalled();
     expect(replies(mock)).toContain('Something went wrong');
     expect(replies(mock)).not.toContain('Awesome!');
+  });
+
+  test('a payment the portal confirmed is reported as needing a check when the ledger cannot record it', async () => {
+    jest
+      .spyOn(ZapLedger.prototype, 'markPaid')
+      .mockRejectedValue(new ZapLedgerError('Zap ledger lock timed out'));
+    const mock = submit('card-r6-markpaid');
+    await new TeamsBot().run(mock.context);
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(replies(mock)).toContain('No zaps were confirmed.');
+    expect(replies(mock)).toContain('Payment outcome uncertain for:');
+    expect(replies(mock)).not.toContain('Something went wrong');
+    await expect(ledgerEntry('card-r6-markpaid')).resolves.toMatchObject({
+      state: 'processing',
+    });
+  });
+
+  test('a re-ask the portal confirmed is not answered with the generic error when the ledger cannot record it', async () => {
+    const bot = new TeamsBot();
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'));
+    await bot.run(submit('card-r6-resolve').context);
+
+    jest
+      .spyOn(ZapLedger.prototype, 'resolveUnknownPaid')
+      .mockRejectedValue(new ZapLedgerError('lock'));
+    const again = submit('card-r6-resolve');
+    await bot.run(again.context);
+    expect(payZap).toHaveBeenCalledTimes(2);
+    expect(replies(again)).toContain(
+      'I asked again and still could not confirm',
+    );
+    expect(replies(again)).not.toContain('Something went wrong');
+    await expect(ledgerEntry('card-r6-resolve')).resolves.toMatchObject({
+      state: 'unknown',
+    });
+  });
+
+  test('a failed ledger read after a confirmed payment still sends the receipt and the notification', async () => {
+    const bot = new TeamsBot();
+    const original = ZapLedger.prototype.getMany;
+    let reads = 0;
+    jest
+      .spyOn(ZapLedger.prototype, 'getMany')
+      .mockImplementation(async function (this: ZapLedger, keys: string[]) {
+        reads += 1;
+        if (reads === 1) return original.call(this, keys);
+        throw new ZapLedgerError('Zap ledger lock timed out');
+      });
+    const mock = submit('card-r6-read');
+    await bot.run(mock.context);
+    await bot.settleBackgroundWork();
+
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(replies(mock)).toContain('Awesome! You sent 10');
+    expect(replies(mock)).not.toContain('Something went wrong');
+    expect(cardSent(mock)).toContain('Bob');
+    expect(mock.updateActivity).not.toHaveBeenCalled();
+    expect(notified().map(({ recipient }) => recipient.displayName)).toEqual([
+      'Bob',
+    ]);
+  });
+
+  test('the card stays when a selected recipient was released by another turn', async () => {
+    const bot = new TeamsBot();
+    const ledger = testLedger();
+    const bobKey = keyOf('card-r6-released');
+    // Another turn holds Bob when this one reads the card.
+    await ledger.tryAcquire(bobKey);
+
+    let release: (hash: string) => void = () => undefined;
+    const held = new Promise<string>(resolve => {
+      release = resolve;
+    });
+    let arrived: () => void = () => undefined;
+    const arrival = new Promise<void>(resolve => {
+      arrived = resolve;
+    });
+    jest.mocked(payZap).mockImplementation(() => {
+      arrived();
+      return held;
+    });
+    const mock = submit('card-r6-released', {
+      zapReceiverId: 'recipient-1,recipient-2',
+    });
+    const turn = bot.run(mock.context);
+    try {
+      await within(arrival, "Carol's payment to reach the portal");
+      // That turn ends without paying Bob and frees his slot.
+      await ledger.releaseIfProcessing(bobKey);
+    } finally {
+      release('hash-carol');
+    }
+    await turn;
+
+    expect(payZap).toHaveBeenCalledTimes(1);
+    expect(mock.updateActivity).not.toHaveBeenCalled();
+    expect(cardSent(mock)).toContain('Carol');
   });
 
   const withoutWallet = (mock: MockContext): MockContext => {
