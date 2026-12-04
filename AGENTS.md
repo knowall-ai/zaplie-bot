@@ -259,4 +259,5 @@ steer them to any LNbits endpoint.
 
 User-typed amounts are parsed with `parseSatsAmount`
 (`src/utils/satsAmount.ts`), never `Number()` or `parseInt` alone; env
-ceilings with `positiveIntFromEnv` (including `ZAP_MAX_RECIPIENTS`).
+ceilings with `positiveIntFromEnv`/`boundedPositiveIntFromEnv` (including
+`ZAP_MAX_RECIPIENTS` and the `LEADERBOARD_*` ranges).
