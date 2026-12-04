@@ -717,13 +717,15 @@ In the portal the feed and the leaderboard both read `fetchZapActivity`
 (Zaplie's zap records, `PAYMENT_PAGE_SIZE` 1000 rows, at most
 `PAYMENT_FETCH_CAP` 10,000). A record is the sending Allowance leg only, and
 its recipient is the directory person named in its metadata (`extra.to.user`,
-an Entra object id); a zap from before the directory still counts when both
-of its legs are in view. Either way the sender and the recipient must be two
-different people, so a self-zap is left out of the feed and the leaderboard by
-the same rule as the bot's leaderboard, and each says when the history was
-truncated. The transaction log reads `fetchZapActivity` only to name the
-counterparty on a row; its rows are the signed-in user's own Allowance wallet
-history.
+an Entra object id). A zap paid before the migration has no record, so it is
+in neither the feed nor the leaderboard: their history starts at the
+migration (`docs/LNBITS_MIGRATION.adoc`, *Records*). `fetchZapActivity` still
+accepts a matched two-leg pair, but `/payments` never returns one. The sender
+and the recipient must be two different people, so a self-zap is left out of
+the feed and the leaderboard by the same rule as the bot's leaderboard, and
+each says when the history was truncated. The transaction log reads
+`fetchZapActivity` only to name the counterparty on a row; its rows are the
+signed-in user's own Allowance wallet history.
 
 === Scheduled top-ups are not bot code
 
