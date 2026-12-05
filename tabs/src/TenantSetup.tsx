@@ -32,7 +32,14 @@ const TenantSetupForm: FunctionComponent = () => {
   const { instance, accounts } = useMsal();
   // The account the API calls are made with (services/adminRole.ts).
   const allowed = isSetupAdmin(signedInAccount(instance, accounts));
-  const loadedFor = useRef(accountKey(signedInAccount(instance, accounts)));
+  // Read at the moment of the call: the active account can change in another
+  // tab with no render here, and every request goes out with its token.
+  const activeKey = useRef<() => string>(() => '');
+  activeKey.current = () => accountKey(signedInAccount(instance, accounts));
+  // The account the settings on screen were loaded with. Each (re)load goes
+  // out with the account active when it starts, so the key is recorded with
+  // its result, not only at mount: "Try again" can run under another account.
+  const loadedFor = useRef(activeKey.current());
   const [tenant, setTenant] = useState<TenantMe | null>(null);
   const [orgName, setOrgName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -44,8 +51,18 @@ const TenantSetupForm: FunctionComponent = () => {
   const [saved, setSaved] = useState(false);
 
   const load = useCallback(async () => {
+    const forAccount = activeKey.current();
     try {
       const me = await getTenantMe();
+      // The account changed while loading: these may be another
+      // organisation's settings, and are not shown or saved.
+      if (activeKey.current() !== forAccount) {
+        setError(
+          'The signed-in account changed. Reload the page before saving.',
+        );
+        return;
+      }
+      loadedFor.current = forAccount;
       setTenant(me);
       setGroupId(me.settings.adminsGroupId || '');
       setGuests(me.settings.guestAllowlist.join('\n'));
@@ -95,7 +112,7 @@ const TenantSetupForm: FunctionComponent = () => {
     if (!tenant || budgetValue === null) return;
     // The active account can change in another tab with no render here; the
     // request below would go out with that account's token.
-    if (accountKey(signedInAccount(instance, accounts)) !== loadedFor.current) {
+    if (activeKey.current() !== loadedFor.current) {
       setError('The signed-in account changed. Reload the page before saving.');
       return;
     }
