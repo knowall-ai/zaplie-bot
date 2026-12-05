@@ -124,10 +124,14 @@ signed-in admin's own delegated token:
 * Reading needs *GroupMember.Read.All*. Names appear when
   *User.ReadBasic.All* is granted too; without it a member is shown by
   object id.
-* Adding and removing appear only if the tenant granted the optional
-  *GroupMember.ReadWrite.All* (plus *User.ReadBasic.All* to find the person)
-  and Graph lets this admin manage the group.
-* Otherwise the list is read-only, with a link to the group in Entra.
+* Adding and removing appear when the tenant granted the optional
+  *GroupMember.ReadWrite.All* (plus *User.ReadBasic.All* to find the person).
+  Zaplie does not know beforehand whether Graph lets this admin manage the
+  group: Graph checks when a change is submitted, and a refusal is shown as a
+  message while the controls stay
+  (https://github.com/knowall-ai/zaplie-bot/issues/597).
+* Without that permission the list is read-only, with a link to the group in
+  Entra.
 * Without the read permission, the section says so and links to Entra.
 
 Delegated from the browser rather than on-behalf-of in the backend: the
