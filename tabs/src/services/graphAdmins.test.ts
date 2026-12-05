@@ -1,16 +1,27 @@
 import {
   GraphRefusedError,
+  addGroupMember,
   listGroupMembers,
   removeGroupMember,
 } from './graphAdmins';
+import {
+  AccountChangedError,
+  resetAccountGuardForTests,
+  startAccountGuard,
+} from './accountGuard';
+import { getMsalInstance } from './msalClient';
 
-jest.mock('./msalClient', () => ({
-  getMsalInstance: () => ({
-    getActiveAccount: () => ({ username: 'admin@example.com' }),
+let mockAccount: Record<string, string> = { username: 'admin@example.com' };
+
+jest.mock('./msalClient', () => {
+  const instance = {
+    getActiveAccount: () => mockAccount,
     getAllAccounts: () => [],
     acquireTokenSilent: async () => ({ accessToken: 'graph-token' }),
-  }),
-}));
+    addEventCallback: () => 'callback-id',
+  };
+  return { getMsalInstance: () => instance };
+});
 
 const GROUP = 'abcdef01-2345-4678-9abc-def012345678';
 const mockFetch = jest.fn();
@@ -64,5 +75,56 @@ describe('graphAdmins', () => {
 
     await expect(removeGroupMember(GROUP, 'id-1')).resolves.toBeUndefined();
     expect(json).not.toHaveBeenCalled();
+  });
+});
+
+describe('the account guard on Graph writes', () => {
+  const A = { homeAccountId: 'a.t1', localAccountId: 'a', tenantId: 't1' };
+  const B = { homeAccountId: 'b.t2', localAccountId: 'b', tenantId: 't2' };
+  let reload: jest.Mock;
+
+  beforeEach(() => {
+    mockAccount = A;
+    reload = jest.fn();
+    startAccountGuard(getMsalInstance(), { reload });
+  });
+
+  afterEach(() => {
+    resetAccountGuardForTests();
+    mockAccount = { username: 'admin@example.com' };
+  });
+
+  const writesSent = () =>
+    mockFetch.mock.calls.filter(([, init]) =>
+      ['POST', 'DELETE'].includes(
+        String((init as RequestInit | undefined)?.method).toUpperCase(),
+      ),
+    );
+
+  test('a Graph write after an account change is refused', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: 'user-x' }),
+    });
+    // Another tab switched the shared MSAL cache to B.
+    mockAccount = B;
+
+    await expect(removeGroupMember('g', 'm')).rejects.toBeInstanceOf(
+      AccountChangedError,
+    );
+    await expect(addGroupMember('g', 'x@y')).rejects.toBeInstanceOf(
+      AccountChangedError,
+    );
+    expect(writesSent()).toHaveLength(0);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  test('with no change, Graph writes go out', async () => {
+    mockFetch.mockResolvedValue({ ok: true, status: 204, json: jest.fn() });
+
+    await expect(removeGroupMember('g', 'm')).resolves.toBeUndefined();
+    expect(writesSent()).toHaveLength(1);
+    expect(reload).not.toHaveBeenCalled();
   });
 });

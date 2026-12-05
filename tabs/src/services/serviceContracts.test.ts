@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import {
   parseAutomationsResponse,
   parseRewardAmountsResponse,
@@ -237,5 +239,63 @@ describe('service response contracts — accepted backend payloads', () => {
     expect(parseRewardNameResponse({ rewardName: 'Sats' })).toEqual({
       rewardName: 'Sats',
     });
+  });
+});
+
+describe('the account guard covers every sender', () => {
+  // Every request the portal sends with a token or organisation data goes
+  // through one of these, and each refuses a write after an account change
+  // (services/accountGuard.ts). A new sender must be guarded and added here.
+  const SRC = path.join(__dirname, '..');
+  const sources = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) return sources(full);
+      return /\.(ts|tsx|js|jsx)$/.test(entry.name) &&
+        !/\.test\.(ts|tsx|js|jsx)$/.test(entry.name)
+        ? [full]
+        : [];
+    });
+  const files = sources(SRC).map(file => ({
+    name: path.relative(SRC, file).split(path.sep).join('/'),
+    text: fs.readFileSync(file, 'utf8'),
+  }));
+  const calling = (pattern: RegExp) =>
+    files
+      .filter(file => pattern.test(file.text))
+      .map(file => file.name)
+      .sort();
+
+  test('fetch is called only by the guarded transports', () => {
+    expect(calling(/\bfetch\(/)).toEqual([
+      'services/graphAdmins.ts',
+      'services/wallet/gateway.ts',
+      // The one allowed exception: the error report to /api/client-errors
+      // carries no token and no organisation data, and must still go out
+      // from a page that is reloading.
+      'utils/appErrors.ts',
+    ]);
+  });
+
+  test('no other axios instance bypasses the request check', () => {
+    expect(calling(/axios\.create\(/)).toEqual([]);
+  });
+
+  test('a form is submitted only by the guarded GitHub App start', () => {
+    expect(calling(/\.submit\(\)/)).toEqual(['services/setupService.ts']);
+  });
+
+  test('each transport checks the account', () => {
+    for (const name of [
+      'services/wallet/gateway.ts',
+      'services/graphAdmins.ts',
+      'services/setupService.ts',
+    ]) {
+      expect(
+        files
+          .find(file => file.name === name)
+          ?.text.includes('assertAccountUnchanged('),
+      ).toBe(true);
+    }
   });
 });
