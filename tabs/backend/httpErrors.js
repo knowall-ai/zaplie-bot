@@ -13,10 +13,12 @@ const MAX_FIELD = 300;
 const KEY_LIKE = /[0-9a-f]{32,}/gi;
 const NWC_LIKE = /nostr\+walletconnect:\/\/\S+/gi;
 const JWT_LIKE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
-// The value after a credential word ("password is x", "token=x",
-// "Authorization: Bearer x"). An auth scheme word after the label is
-// skipped, so the credential itself is what is removed.
-const CREDENTIAL = /\b(password|passwd|secret|token|authorization|bearer)\b(\s*(?:is|[:=])?\s*)(?:(?:bearer|basic)\s+)?\S+/gi;
+// The value after a credential word, quoted or not: "password is x",
+// "token=x", "Authorization: Bearer x", {"password": "x"}, client_secret=x.
+// A quoted value is removed whole, spaces included; an auth scheme word
+// after the label is skipped, so the credential itself is what is removed.
+const CREDENTIAL =
+  /((?:\b|_)[\w-]*(?:password|passwd|secret|token|authorization|bearer|api[_-]?key)[\w-]*)(\\*["']?\s*(?:is\b|[:=])?\s*)(?:\\*"(?:[^"\\]|\\.)*"?|\\*'(?:[^'\\]|\\.)*'?|(?:(?:bearer|basic)\s+)?\S+)/gi;
 const CLIENT_REPORT_KEYS = new Set(['referenceId', 'kind', 'route', 'message']);
 const MAX_REPORT_FIELD = 2000;
 const REFERENCE = /^[A-Z0-9]{8}$/;
