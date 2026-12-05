@@ -1,6 +1,7 @@
 import { loginRequest } from '../authConfig';
 import { getMsalInstance } from '../msalClient';
 import { apiUrl } from '../appLocation';
+import { ApiError, ServiceUnreachableError } from '../../utils/appErrors';
 import { assertAccountUnchanged, isWrite } from '../accountGuard';
 
 // No wallet backend is ever reached from the browser: every call below goes to the
@@ -76,7 +77,9 @@ export const apiRequestAt = async <T>(
       ]);
     } catch (error) {
       if (controller.signal.aborted) throw timedOut();
-      throw error;
+      // fetch itself rejected: the request never reached the gateway. Named,
+      // so screens show the unavailable state instead of a generic error.
+      throw new ServiceUnreachableError(error);
     }
     if (!response.ok) {
       let message = `Request failed with status ${response.status}`;
@@ -89,7 +92,9 @@ export const apiRequestAt = async <T>(
         if (controller.signal.aborted) throw timedOut();
         // Keep the status-only message for a non-JSON response.
       }
-      throw new Error(message);
+      // The status travels with the error, so screens can tell a session that
+      // ended (401) from an outage (502/503) and show the right state.
+      throw new ApiError(message, response.status);
     }
     try {
       return (await Promise.race([response.json(), deadline])) as T;

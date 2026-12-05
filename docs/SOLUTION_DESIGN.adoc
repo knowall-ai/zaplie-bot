@@ -482,9 +482,19 @@ work, not the turn.
 === Web Tabs
 
 Routes (`tabs/src/App.tsx`): `/feed`, `/users`, `/rewards`, `/wallet`,
-`/settings` — all wrapped in `RequireAuth` (MSAL `acquireTokenSilent`, redirect
-to `/login` on failure) — plus `/login`, `/auth-start`, `/auth-end`. Providers:
-`MsalProvider` → `RewardNameProvider` → `PageLayout`.
+`/settings`, `/setup` — all wrapped in `RequireAuth` (MSAL
+`acquireTokenSilent`, redirect to `/login` on failure) — plus `/login`,
+`/auth-start`, `/auth-end`. Providers: `MsalProvider` → `RewardNameProvider`
+→ `PageLayout`.
+
+An address that matches no route shows the portal's Not found page (`/`
+opens `/feed`). An error boundary wraps the providers and another wraps the
+routes (`tabs/src/components/ErrorBoundary.tsx`): a page that fails to render
+shows a friendly state with a reference id, and reports that id to
+`POST /api/client-errors` (open, validated, logged as
+`Portal client error <reference>`; `tabs/backend/httpErrors.js`). Unknown
+`/api/*` and `/internal/*` paths and missing files answer a JSON 404;
+`index.html` goes only to page requests. See `docs/TROUBLESHOOTING.adoc`.
 
 The app has two homes, built separately from the same source: the Teams tabs
 at the root of the portal App Service, and the browser portal at

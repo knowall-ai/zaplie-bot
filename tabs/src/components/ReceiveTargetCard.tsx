@@ -6,6 +6,8 @@ import React, {
 } from 'react';
 import { toast } from 'react-toastify';
 import styles from './setting.module.css';
+import { classifyError } from '../utils/appErrors';
+import { signInAgain } from '../services/signInAgain';
 import {
   getMyDirectoryEntry,
   MyDirectoryEntry,
@@ -14,7 +16,7 @@ import {
 
 type LoadState =
   | { status: 'loading' }
-  | { status: 'error'; message: string }
+  | { status: 'error'; message: string; signedOut: boolean }
   | { status: 'ready'; entry: MyDirectoryEntry };
 
 const formatSats = (sats: number | null): string =>
@@ -36,12 +38,20 @@ const ReceiveTargetCard: FunctionComponent = () => {
       setState({ status: 'ready', entry });
       setAddress(entry.receive.lightningAddress || '');
     } catch (error) {
+      const kind = classifyError(error);
+      const notSetUp =
+        error instanceof Error && /No Zaplie wallet/.test(error.message);
       setState({
         status: 'error',
-        message:
-          error instanceof Error && /No Zaplie wallet/.test(error.message)
-            ? 'You are not set up in Zaplie yet. Send the Zaplie bot a message in Teams, or ask an admin.'
-            : "We couldn't load your wallet details. Try again.",
+        // Retrying with the same ended session cannot work: Sign in instead.
+        signedOut: !notSetUp && kind === 'signed-out',
+        message: notSetUp
+          ? 'You are not set up in Zaplie yet. Send the Zaplie bot a message in Teams, or ask an admin.'
+          : kind === 'signed-out'
+            ? 'Your session has ended. Sign in again to see your wallet.'
+            : kind === 'wallet-unreachable'
+              ? 'The wallet service is unreachable right now. Nothing was paid; try again in a minute.'
+              : "We couldn't load your wallet details. Try again.",
       });
     }
   }, []);
@@ -85,13 +95,25 @@ const ReceiveTargetCard: FunctionComponent = () => {
           <p className={styles.errorText} role="alert">
             {state.message}
           </p>
-          <button
-            type="button"
-            className={styles.secondaryButton}
-            onClick={() => void load()}
-          >
-            Try again
-          </button>
+          {state.signedOut ? (
+            // Not a link to /login: a cached account would be sent straight
+            // back. signInAgain clears the local sign-in first.
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => void signInAgain()}
+            >
+              Sign in
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => void load()}
+            >
+              Try again
+            </button>
+          )}
         </div>
       </section>
     );

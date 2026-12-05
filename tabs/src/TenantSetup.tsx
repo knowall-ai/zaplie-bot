@@ -13,6 +13,7 @@ import {
   isSetupAdmin,
   signedInAccount,
 } from './services/adminRole';
+import { ErrorState } from './components/StatusPage';
 import { parseBudget } from './components/AddPeopleDialog';
 import {
   enterpriseAppUsersLink,
@@ -90,13 +91,7 @@ const TenantSetupForm: FunctionComponent = () => {
   }, [allowed, load]);
 
   if (!allowed) {
-    return (
-      <div className={settingsStyles.page}>
-        <p className={styles.errorText} role="alert">
-          Only your organisation&apos;s administrators can set up Zaplie.
-        </p>
-      </div>
-    );
+    return <ErrorState kind="forbidden" />;
   }
 
   const budgetValue = parseBudget(budget.trim());

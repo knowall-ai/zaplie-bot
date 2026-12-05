@@ -270,6 +270,10 @@ describe('the account guard covers every sender', () => {
     expect(calling(/\bfetch\(/)).toEqual([
       'services/graphAdmins.ts',
       'services/wallet/gateway.ts',
+      // The one allowed exception: the error report to /api/client-errors
+      // carries no token and no organisation data, and must still go out
+      // from a page that is reloading.
+      'utils/appErrors.ts',
     ]);
   });
 

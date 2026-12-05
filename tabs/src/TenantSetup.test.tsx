@@ -1,5 +1,6 @@
 import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import TenantSetup from './TenantSetup';
 
 const mockIsSetupAdmin = jest.fn();
@@ -32,7 +33,11 @@ const settle = async () => {
   });
 };
 const mount = () => {
-  root.render(<TenantSetup />);
+  root.render(
+    <MemoryRouter>
+      <TenantSetup />
+    </MemoryRouter>,
+  );
 };
 const render = async () => {
   await act(async () => {
@@ -78,7 +83,7 @@ describe('TenantSetup', () => {
     mockIsSetupAdmin.mockReturnValue(false);
     await render();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      'administrators',
+      'Admins only',
     );
     expect(mockGetTenantMe).not.toHaveBeenCalled();
   });
@@ -177,7 +182,7 @@ describe('TenantSetup', () => {
     await render();
 
     expect(container.querySelector('#setup-group')).not.toBe(null);
-    expect(container.textContent).not.toContain('Only your organisation');
+    expect(container.textContent).not.toContain('Admins only');
   });
 
   const button = (label: string) =>
