@@ -115,13 +115,25 @@ const AddPeopleDialog: FunctionComponent<{
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<ProvisionResult[] | null>(null);
 
+  // The check as the dialog opened; it reads the active account live.
+  const accountChangedAtOpen = useRef(accountChanged);
+
   // Start from the organisation's saved defaults ("Set up your
-  // organisation"). A failed read keeps 25000 and weekly, silently.
+  // organisation"). A failed read keeps 25000 and weekly, silently. The read
+  // goes out with the active account, so it is not sent, and its answer is
+  // not used, unless that is still the account the directory was loaded
+  // with: another organisation's defaults never fill this form.
   useEffect(() => {
+    if (accountChangedAtOpen.current()) {
+      setDefaultsSettled(true);
+      return undefined;
+    }
     let live = true;
     getTenantMe()
       .then(me => {
-        if (!live || started.current) return;
+        if (!live || started.current || accountChangedAtOpen.current()) {
+          return;
+        }
         const saved = me.settings.provisioner;
         if (!budgetTouched.current && saved.defaultBudgetSats) {
           setBudgetSats(String(saved.defaultBudgetSats));

@@ -967,4 +967,46 @@ describe('DirectoryAdminSetting and a change of account', () => {
     expect(mockRemove).not.toHaveBeenCalled();
     expect(alertText()).toContain('account changed');
   });
+  test('Add people ignores saved defaults that answer under another account', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    let answer: (value: unknown) => void = () => undefined;
+    mockGetTenantMe.mockReturnValue(
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+    );
+    mockProvision.mockResolvedValue({ results: [] });
+    await render();
+    await openDialog();
+
+    // B becomes active before the defaults answer, with B's defaults.
+    switchTo(accountB);
+    await act(async () => {
+      answer({
+        settings: {
+          provisioner: { defaultBudgetSats: 99999, defaultPeriod: 'monthly' },
+        },
+      });
+    });
+    await settle();
+    // A is active again: the dialog must not carry B's defaults.
+    switchTo(accountA);
+
+    expect(
+      document.querySelector<HTMLInputElement>('#provision-budget')!.value,
+    ).toBe('25000');
+    expect(
+      document.querySelector<HTMLSelectElement>('#provision-period')!.value,
+    ).toBe('weekly');
+    await setInput('provision-token', TOKEN);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+    expect(mockProvision).toHaveBeenCalledWith(
+      expect.objectContaining({ budgetSats: 25000, period: 'weekly' }),
+    );
+  });
 });
