@@ -10,6 +10,10 @@
 const crypto = require('crypto');
 
 const MAX_FIELD = 300;
+// A server-side stack is logged whole (scrubbed, on one line) up to this
+// size: the client-report limit above would drop every frame behind a long
+// message, and the correlation id must find the full details.
+const MAX_STACK = 8000;
 const KEY_LIKE = /[0-9a-f]{32,}/gi;
 const NWC_LIKE = /nostr\+walletconnect:\/\/\S+/gi;
 const JWT_LIKE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
@@ -27,14 +31,19 @@ const correlationId = () => crypto.randomBytes(5).toString('hex').toUpperCase().
 
 // Free text from a request or an error can carry a key, a token, a
 // password or a connection string; none is ever logged.
-const scrub = (value) =>
+const scrubTo = (max) => (value) =>
   String(value ?? '')
     .replace(NWC_LIKE, '[redacted]')
     .replace(JWT_LIKE, '[redacted]')
     .replace(CREDENTIAL, '$1$2[redacted]')
     .replace(KEY_LIKE, '[redacted]')
     .replace(/[\r\n\t]+/g, ' ')
-    .slice(0, MAX_FIELD);
+    .slice(0, max);
+
+/** A client-report field or a request path: scrubbed, at most 300 characters. */
+const scrub = scrubTo(MAX_FIELD);
+/** A server-side stack: scrubbed the same way, its frames kept. */
+const scrubStack = scrubTo(MAX_STACK);
 
 const notFoundJson = (_req, res) => {
   res.status(404).json({ error: 'not_found' });
@@ -47,7 +56,7 @@ const createErrorHandler = ({ log = console.error } = {}) =>
     const id = correlationId();
     const status =
       Number.isInteger(error?.status) && error.status >= 400 && error.status < 600 ? error.status : 500;
-    log('Unhandled request error', id, req.method, scrub(String(req.originalUrl || req.url).split('?')[0]), scrub(error?.stack || error?.message));
+    log('Unhandled request error', id, req.method, scrub(String(req.originalUrl || req.url).split('?')[0]), scrubStack(error?.stack || error?.message));
     // Part of the body is already out (a sendFile or static stream failed
     // mid-way): Express's own handler destroys the socket, so a kept-alive
     // client is not left waiting for the rest of a declared length.

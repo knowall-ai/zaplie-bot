@@ -92,6 +92,33 @@ test('a thrown error becomes JSON 500 with a correlation id; the stack stays in 
   }
 });
 
+test('a long error message keeps its scrubbed stack frames in the log', () => {
+  const logged = [];
+  const handler = createErrorHandler({ log: (...args) => logged.push(args.join(' ')) });
+  const failInNamedFrame = () => {
+    throw new Error(`${'upstream answered '.repeat(25)}with token=hunter2`);
+  };
+  let failure;
+  try {
+    failInNamedFrame();
+  } catch (error) {
+    failure = error;
+  }
+  const res = { headersSent: false, set() {}, status() { return this; }, json() {} };
+  handler(failure, { method: 'GET', url: '/boom' }, res, () => {});
+
+  assert.equal(logged.length, 1);
+  // The message is longer than a client report field, yet the frames survive.
+  assert.ok(failure.message.length > 300);
+  assert.match(logged[0], /at failInNamedFrame /);
+  assert.match(logged[0], /httpErrors\.test\.js:\d+/);
+  // Still scrubbed, and still one line.
+  assert.equal(logged[0].includes('hunter2'), false);
+  assert.equal(/[\r\n]/.test(logged[0]), false);
+  // A client report field keeps its own, shorter limit.
+  assert.equal(scrub('x'.repeat(1000)).length, 300);
+});
+
 test('client error reports are logged by reference, with keys scrubbed', async () => {
   const ok = await fetch(`${base}/api/client-errors`, {
     method: 'POST',
