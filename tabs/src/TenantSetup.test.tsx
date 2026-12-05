@@ -351,4 +351,52 @@ describe('TenantSetup', () => {
     expect(budget.getAttribute('aria-invalid')).toBe('false');
     expect(button('Save')!.disabled).toBe(false);
   });
+  test('Saved. goes when a field is edited', async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    mockGetTenantMe.mockResolvedValue(tenantMe);
+    mockSave.mockResolvedValue({ settings: tenantMe.settings });
+    await render();
+
+    await act(async () => {
+      button('Save')!.click();
+    });
+    await settle();
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Saved.',
+    );
+
+    await type(
+      container.querySelector<HTMLInputElement>('#setup-budget')!,
+      '30000',
+    );
+    expect(
+      Array.from(container.querySelectorAll('[role="status"]')).some(
+        status => status.textContent === 'Saved.',
+      ),
+    ).toBe(false);
+  });
+
+  test('the fields wait while a save is in flight', async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    mockGetTenantMe.mockResolvedValue(tenantMe);
+    let answer: (value: unknown) => void = () => undefined;
+    mockSave.mockReturnValueOnce(
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+    );
+    await render();
+
+    await act(async () => {
+      button('Save')!.click();
+    });
+    for (const field of setupFields()) expect(field.disabled).toBe(true);
+
+    await act(async () => {
+      answer({ settings: tenantMe.settings });
+    });
+    await settle();
+    for (const field of setupFields()) expect(field.disabled).toBe(false);
+    expect(container.textContent).toContain('Saved.');
+  });
 });

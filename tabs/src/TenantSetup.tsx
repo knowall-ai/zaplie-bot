@@ -83,6 +83,11 @@ const TenantSetupForm: FunctionComponent = () => {
   }
 
   const budgetValue = parseBudget(budget.trim());
+  // "Saved." describes the form on screen: any edit takes it away.
+  const edit = (set: (value: string) => void) => (value: string) => {
+    setSaved(false);
+    set(value);
+  };
 
   const save = async () => {
     // Nothing is saved before the settings have loaded: the empty form
@@ -187,8 +192,8 @@ const TenantSetupForm: FunctionComponent = () => {
               autoComplete="off"
               maxLength={36}
               value={groupId}
-              disabled={!tenant}
-              onChange={event => setGroupId(event.target.value)}
+              disabled={!tenant || saving}
+              onChange={event => edit(setGroupId)(event.target.value)}
             />
             {groupInvalid ? (
               <p
@@ -236,8 +241,8 @@ const TenantSetupForm: FunctionComponent = () => {
               }
               spellCheck={false}
               value={guests}
-              disabled={!tenant}
-              onChange={event => setGuests(event.target.value)}
+              disabled={!tenant || saving}
+              onChange={event => edit(setGuests)(event.target.value)}
             />
             <p id="setup-guests-help" className={styles.helperText}>
               One per line: a person&apos;s email, @domain for everyone at that
@@ -273,8 +278,8 @@ const TenantSetupForm: FunctionComponent = () => {
                 aria-invalid={budgetInvalid}
                 className={`${styles.textBox} ${styles.editing}`}
                 value={budget}
-                disabled={!tenant}
-                onChange={event => setBudget(event.target.value)}
+                disabled={!tenant || saving}
+                onChange={event => edit(setBudget)(event.target.value)}
               />
             </div>
             <div className={styles.field}>
@@ -285,8 +290,8 @@ const TenantSetupForm: FunctionComponent = () => {
                 id="setup-period"
                 className={styles.select}
                 value={period}
-                disabled={!tenant}
-                onChange={event => setPeriod(event.target.value)}
+                disabled={!tenant || saving}
+                onChange={event => edit(setPeriod)(event.target.value)}
               >
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
