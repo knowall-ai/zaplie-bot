@@ -14,7 +14,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { globalDataPath } = require('./dataPaths');
+const { assertHomeDataRoot, globalDataPath } = require('./dataPaths');
 const { ensureSecureDir, writeJsonSecure } = require('./secureJsonStore');
 
 const STATE_FILE = 'allowance-sync.json';
@@ -29,13 +29,27 @@ const isPlainObject = (value) =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const createAllowanceSyncStore = ({
-  // The allowance sync runs for the home tenant only (docs/MULTI_TENANT.adoc).
-  statePath = globalDataPath(STATE_FILE),
-  auditPath = globalDataPath(AUDIT_FILE),
-  lockPath = path.join(path.dirname(statePath), LOCK_FILE),
+  statePath: givenStatePath,
+  auditPath: givenAuditPath,
+  lockPath: givenLockPath,
   staleMs = LOCK_STALE_MS,
   clock = () => Date.now(),
 } = {}) => {
+  // The allowance sync runs for the home tenant only (docs/MULTI_TENANT.adoc).
+  // Its default files are in the data root, so the root's tenant marker is
+  // checked (dataPaths.js) before any of them is read or written: a root that
+  // belongs to another organisation is refused and nothing is created in it.
+  const inDataRoot = givenStatePath === undefined || givenAuditPath === undefined;
+  const statePath = givenStatePath ?? globalDataPath(STATE_FILE);
+  const auditPath = givenAuditPath ?? globalDataPath(AUDIT_FILE);
+  const lockPath = givenLockPath ?? path.join(path.dirname(statePath), LOCK_FILE);
+  const guarded =
+    (fn) =>
+    (...args) => {
+      if (inDataRoot) assertHomeDataRoot();
+      return fn(...args);
+    };
+
   const read = () => {
     let raw;
     try {
@@ -163,12 +177,12 @@ const createAllowanceSyncStore = ({
   };
 
   return {
-    read,
-    write,
-    appendAudit,
-    acquireLock,
-    lockHolder,
-    readLock,
+    read: guarded(read),
+    write: guarded(write),
+    appendAudit: guarded(appendAudit),
+    acquireLock: guarded(acquireLock),
+    lockHolder: guarded(lockHolder),
+    readLock: guarded(readLock),
     statePath,
     auditPath,
     lockPath,

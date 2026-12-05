@@ -5,7 +5,8 @@
 //   * a verified Entra token: its own `tid` (msalValidator.js has already
 //     refused any tenant not on the allow-list);
 //   * KnowAll's platform operator (adminRoles.js) may read another allowed
-//     organisation by sending X-Zaplie-Act-As-Tenant on a GET;
+//     organisation by sending X-Zaplie-Act-As-Tenant on a GET; a value that
+//     is not a tenant id is refused (400);
 //   * the bot's shared-token calls: X-Zaplie-Tenant, which must name an
 //     allowed tenant (absent: the home tenant). Only the bot's own token
 //     makes the header count: anyone else stays in the home tenant;
@@ -49,7 +50,14 @@ const createTenantMiddleware = ({ verifyMsalPayload = defaultVerify } = {}) => a
     try {
       const claims = await verifyMsalPayload(bearer);
       req.zaplie.tid = normalizeTid(claims.tid);
-      const actAs = normalizeTid(req.get('X-Zaplie-Act-As-Tenant'));
+      // Absent: the caller's own organisation. Supplied but not a tenant id:
+      // refused, never quietly served as the caller's own organisation.
+      const actAsHeader = req.get('X-Zaplie-Act-As-Tenant');
+      const actAs = normalizeTid(actAsHeader);
+      if (actAsHeader !== undefined && !actAs) {
+        res.status(400).json({ error: 'invalid X-Zaplie-Act-As-Tenant' });
+        return;
+      }
       if (actAs && actAs !== req.zaplie.tid) {
         if (!isPlatformOperator(claims) || req.method !== 'GET' || !isAllowedTenant(actAs)) {
           res.status(403).json({ error: 'not allowed to act for another organisation' });
