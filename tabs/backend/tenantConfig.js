@@ -35,9 +35,15 @@ const isAllowedTenant = (tid, env = process.env) => {
 
 /**
  * The only tenant whose Zaplie.PlatformOperator role is honoured:
- * ZAPLIE_PLATFORM_TENANT_ID, else the home tenant. A customer tenant can
- * assign itself that role name; it never counts there.
+ * ZAPLIE_PLATFORM_TENANT_ID, or the home tenant when it is unset or blank.
+ * A set value that is not a tenant id fails closed: null, so the role
+ * counts from no tenant (never silently the home tenant). A customer tenant
+ * can assign itself that role name; it never counts there.
  */
-const platformTenant = (env = process.env) => normalizeTid(env.ZAPLIE_PLATFORM_TENANT_ID) || homeTenant(env);
+const platformTenant = (env = process.env) => {
+  const raw = env.ZAPLIE_PLATFORM_TENANT_ID;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return homeTenant(env);
+  return normalizeTid(raw);
+};
 
 module.exports = { allowedTenants, homeTenant, isAllowedTenant, normalizeTid, platformTenant };

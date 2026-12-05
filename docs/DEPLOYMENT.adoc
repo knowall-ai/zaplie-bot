@@ -763,7 +763,8 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 
 | `ZAPLIE_PLATFORM_TENANT_ID`
 | The only tenant whose `Zaplie.PlatformOperator` role counts (KnowAll's).
-  Default: `AAD_TENANT_ID`
+  Default: `AAD_TENANT_ID`. A value that is not a tenant id means no
+  platform operator (it does not fall back)
 | Portal backend
 
 | `PORTAL_URL`
