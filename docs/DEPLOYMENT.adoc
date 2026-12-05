@@ -967,12 +967,23 @@ Complete these once per new environment, right after the first deployment:
   ** *Development and other provisioned environments:* they only materialise
      on the app registration after `teamsapp provision` runs again (the
      `aadApp/update` step applies the manifest), so re-run it once before
-     looking for them.
+     looking for them. The same step applies
+     `groupMembershipClaims: DirectoryRole` and the `Zaplie.PlatformOperator`
+     role; it must have run once on the app registration before the Global
+     Administrator fallback works.
   ** *Production:* create them by hand, as above. Don't provision. The same
      goes for the `acct` optional ID-token claim and the `/portal` SPA
      redirect URIs (https://github.com/knowall-ai/zaplie-bot/pull/488): add
      them in Entra (Token configuration, Authentication), not with
-     `teamsapp provision`.
+     `teamsapp provision`. Also by hand:
+     *Token configuration → Add groups claim → Directory roles* (this is
+     `groupMembershipClaims: DirectoryRole`;
+     it puts `wids` in the ID token) and *App roles →
+     Zaplie.PlatformOperator*. The directory roles are required, not
+     optional: without `wids` a Global Administrator who holds no
+     `Zaplie.Admin` role is not a Zaplie admin, and the IT admin who granted
+     consent cannot open "Set up your organisation"
+     (`tabs/backend/adminRoles.js`). See `docs/MULTI_TENANT.adoc`.
 . *Check the sign-out landing is registered.* Confirm the production
   registration lists `https://<portal host>/login` (and the `/portal/login`
   URIs above) as single-page application redirect URIs; sign-out depends on
