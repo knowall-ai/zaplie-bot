@@ -189,6 +189,24 @@ test('KnowAll\'s platform operator may read another organisation, and only read'
   assert.equal(stranger.status, 403);
 });
 
+test('a malformed act-as tenant is refused, not ignored', async () => {
+  const operator = await token(HOME, { oid: OID(9), roles: ['Zaplie.PlatformOperator'] });
+  const plain = await token(CUSTOMER, { oid: OID(4) });
+  for (const bearer of [operator, plain]) {
+    for (const value of ['not-a-tenant', `${CUSTOMER}x`, '']) {
+      const response = await call('GET', '/whoami', bearer, { headers: { 'X-Zaplie-Act-As-Tenant': value } });
+      assert.equal(response.status, 400, `act-as ${JSON.stringify(value)}`);
+      assert.deepEqual(response.body, { error: 'invalid X-Zaplie-Act-As-Tenant' });
+    }
+  }
+  // Absent, or naming the caller's own tenant (in any case): its own organisation.
+  assert.deepEqual((await call('GET', '/whoami', plain)).body, { tid: CUSTOMER });
+  const own = await call('GET', '/whoami', plain, { headers: { 'X-Zaplie-Act-As-Tenant': CUSTOMER.toUpperCase() } });
+  assert.deepEqual(own.body, { tid: CUSTOMER });
+  const acting = await call('GET', '/whoami', operator, { headers: { 'X-Zaplie-Act-As-Tenant': CUSTOMER } });
+  assert.deepEqual(acting.body, { tid: CUSTOMER });
+});
+
 test('the setup page is for that organisation\'s IT or Zaplie admins, and saves per tenant', async () => {
   const appAdmin = await token(CUSTOMER, { oid: OID(5), wids: ['9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3'] });
   const me = await call('GET', '/tenant/me', appAdmin);
