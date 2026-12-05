@@ -62,4 +62,51 @@ describe('useSignedInAccount', () => {
     expect(seen).toHaveLength(2);
     expect(seen[1]).toEqual(active);
   });
+
+  test('refreshed role claims for the same account hand back the new account', async () => {
+    let claims: { roles?: string[]; wids?: string[] } = {
+      roles: ['Zaplie.User'],
+      wids: ['w1'],
+    };
+    // MSAL builds a new object, with new claim arrays, on every read.
+    mockUseMsal.mockReturnValue({
+      instance: {
+        getActiveAccount: () => ({
+          homeAccountId: 'b.t2',
+          tenantId: 't2',
+          idTokenClaims: {
+            roles: claims.roles && [...claims.roles],
+            wids: claims.wids && [...claims.wids],
+          },
+        }),
+      },
+      accounts: [],
+    });
+
+    await render();
+    // The same claims read again are the same account: no new object.
+    claims = { roles: ['Zaplie.User'], wids: ['w1'] };
+    await render();
+    expect(seen).toHaveLength(1);
+
+    // Zaplie.Admin granted: the token is refreshed for the same account.
+    claims = { roles: ['Zaplie.User', 'Zaplie.Admin'], wids: ['w1'] };
+    await render();
+    expect(seen).toHaveLength(2);
+    expect(
+      (seen[1] as { idTokenClaims: { roles: string[] } }).idTokenClaims.roles,
+    ).toContain('Zaplie.Admin');
+    // The same roles in another order: still the same account.
+    claims = { roles: ['Zaplie.Admin', 'Zaplie.User'], wids: ['w1'] };
+    await render();
+    expect(seen).toHaveLength(2);
+
+    // A directory role revoked.
+    claims = { roles: ['Zaplie.Admin', 'Zaplie.User'], wids: [] };
+    await render();
+    expect(seen).toHaveLength(3);
+    expect(
+      (seen[2] as { idTokenClaims: { wids: string[] } }).idTokenClaims.wids,
+    ).toEqual([]);
+  });
 });

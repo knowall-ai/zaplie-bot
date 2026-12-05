@@ -306,6 +306,84 @@ describe('TenantSetup', () => {
     );
   });
 
+  test("Try again under another account does not let the first account save that account's settings", async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    let active: object = accountA;
+    mockUseMsal.mockReturnValue({
+      accounts: [accountA, accountB],
+      instance: { getActiveAccount: () => active },
+    });
+    mockGetTenantMe.mockRejectedValueOnce(new Error('Service unavailable'));
+    mockSave.mockResolvedValue({ settings: {} });
+    await render();
+    expect(button('Try again')).toBeDefined();
+
+    // Another tab makes B active, nothing here renders, and the retry goes
+    // out with B's token.
+    active = accountB;
+    mockGetTenantMe.mockResolvedValue(tenantFor('t2', '@b.example'));
+    await act(async () => {
+      button('Try again')!.click();
+    });
+    await settle();
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#setup-guests')!.value,
+    ).toBe('@b.example');
+
+    // Back to A: the form on screen is B's, so A must not save it.
+    active = accountA;
+    await act(async () => {
+      button('Save')!.click();
+    });
+    await settle();
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'account changed',
+    );
+  });
+
+  test('a retry whose account changed while it was loading is discarded', async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    let active: object = accountA;
+    mockUseMsal.mockReturnValue({
+      accounts: [accountA, accountB],
+      instance: { getActiveAccount: () => active },
+    });
+    mockGetTenantMe.mockRejectedValueOnce(new Error('Service unavailable'));
+    mockSave.mockResolvedValue({ settings: {} });
+    await render();
+
+    let answer: (value: unknown) => void = () => undefined;
+    mockGetTenantMe.mockReturnValueOnce(
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+    );
+    await act(async () => {
+      button('Try again')!.click();
+    });
+    // The account changes while the retry is loading.
+    active = accountB;
+    await act(async () => {
+      answer(tenantFor('t2', '@b.example'));
+    });
+    await settle();
+
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#setup-guests')!.value,
+    ).toBe('');
+    expect(container.querySelector('[data-testid="setup-tenant"]')).toBe(null);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'account changed',
+    );
+    active = accountA;
+    await act(async () => {
+      button('Save')!.click();
+    });
+    await settle();
+    expect(mockSave).not.toHaveBeenCalled();
+  });
+
   const setupFields = () =>
     ['#setup-group', '#setup-guests', '#setup-budget', '#setup-period'].map(
       selector =>
