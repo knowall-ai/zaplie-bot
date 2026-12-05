@@ -159,4 +159,49 @@ describe('the tenant marker', () => {
 
     assert.throws(() => runWithTenant(HOME, () => dataPath('x.json')), /belongs to tenant/);
   });
+
+  test('a marker without a tenant is refused on the first read', () => {
+    fs.writeFileSync(markerPath(), JSON.stringify({}));
+
+    assert.throws(() => runWithTenant(HOME, () => dataPath('x.json')), /the tenant marker in .* names no tenant/);
+    // Nothing was cached and the marker was left alone: the next call is refused too.
+    assert.throws(() => runWithTenant(HOME, () => dataPath('x.json')), /names no tenant/);
+    assert.deepEqual(readMarker(), {});
+  });
+
+  // Another instance has created the marker but not finished writing it: the
+  // first `count` reads see an empty file, later reads see the whole marker.
+  const markerStillBeingWritten = (count) => {
+    const realRead = fs.readFileSync;
+    let partialReads = 0;
+    mock.method(fs, 'readFileSync', (file, ...rest) => {
+      if (partialReads < count && path.resolve(String(file)) === path.resolve(markerPath())) {
+        partialReads += 1;
+        return '';
+      }
+      return realRead.call(fs, file, ...rest);
+    });
+    return () => partialReads;
+  };
+
+  test('a marker still being written on the first read is retried', () => {
+    fs.writeFileSync(markerPath(), JSON.stringify({ tid: HOME, assignedAt: '2026-01-01T00:00:00.000Z' }));
+    const partialReads = markerStillBeingWritten(2);
+
+    assert.equal(
+      runWithTenant(HOME, () => dataPath('x.json')),
+      path.join(root, 'x.json'),
+    );
+    assert.equal(partialReads(), 2);
+  });
+
+  test('a marker still unreadable on the first read after the retries is refused', () => {
+    fs.writeFileSync(markerPath(), '{"tid": "1111');
+
+    assert.throws(
+      () => runWithTenant(HOME, () => dataPath('x.json')),
+      /the tenant marker in .* could not be read/,
+    );
+    assert.equal(fs.readFileSync(markerPath(), 'utf8'), '{"tid": "1111');
+  });
 });

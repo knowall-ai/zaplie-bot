@@ -31,13 +31,14 @@ const MARKER_READ_ATTEMPTS = 5;
 const MARKER_READ_DELAY_MS = 20;
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-// The marker another instance just created: it may not have finished writing
-// it, so an empty or partial file is read again a few times. Fails closed.
-const readWinnersMarker = (markerPath, root) => {
+// The marker, or null when there is none (only if `mayBeMissing`). Another
+// instance may have created it and not finished writing it, so an empty or
+// partial file is read again a few times. Fails closed.
+const readSettledMarker = (markerPath, root, { mayBeMissing }) => {
   for (let attempt = 1; attempt <= MARKER_READ_ATTEMPTS; attempt += 1) {
     try {
       const marker = readMarker(markerPath);
-      if (marker) return marker;
+      if (marker || mayBeMissing) return marker;
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
@@ -45,6 +46,11 @@ const readWinnersMarker = (markerPath, root) => {
   }
   throw new Error(`the tenant marker in ${root} could not be read`);
 };
+
+const namesNoTenant = (root, home) =>
+  new Error(
+    `the tenant marker in ${root} names no tenant, so its data cannot be confirmed as the home tenant ${home}'s; record the owner's tid in it before starting`,
+  );
 
 const belongsElsewhere = (root, tid, home) =>
   new Error(
@@ -54,7 +60,7 @@ const belongsElsewhere = (root, tid, home) =>
 const assertRootBelongsToHome = (root, home) => {
   if (markerChecked === `${root}|${home}`) return;
   const markerPath = path.join(root, MARKER);
-  let marker = readMarker(markerPath);
+  let marker = readSettledMarker(markerPath, root, { mayBeMissing: true });
   if (!marker) {
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     try {
@@ -70,14 +76,14 @@ const assertRootBelongsToHome = (root, home) => {
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
     }
-    // Another instance won: its marker decides, and it must name a tenant.
-    marker = readWinnersMarker(markerPath, root);
-    if (!marker.tid) throw new Error(`the tenant marker in ${root} names no tenant`);
+    // Another instance won: its marker decides.
+    marker = readSettledMarker(markerPath, root, { mayBeMissing: false });
   }
-  if (marker.tid && marker.tid !== home) throw belongsElsewhere(root, marker.tid, home);
-  // A marker without a tenant, found on the first read, is accepted as it
-  // always was, but ownership is cached only on one that names this tenant.
-  if (marker.tid === home) markerChecked = `${root}|${home}`;
+  // A marker must name its tenant: one that does not cannot prove the root
+  // is the home tenant's, so it is refused like a marker naming another.
+  if (!marker.tid) throw namesNoTenant(root, home);
+  if (marker.tid !== home) throw belongsElsewhere(root, marker.tid, home);
+  markerChecked = `${root}|${home}`;
 };
 
 /**
