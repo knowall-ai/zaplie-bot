@@ -399,4 +399,20 @@ describe('TenantSetup', () => {
     for (const field of setupFields()) expect(field.disabled).toBe(false);
     expect(container.textContent).toContain('Saved.');
   });
+  test("the guest help names the deployment's list only on the home organisation", async () => {
+    mockIsSetupAdmin.mockReturnValue(true);
+    mockGetTenantMe.mockResolvedValue({ ...tenantMe, isHomeTenant: true });
+    await render();
+    expect(
+      container.querySelector('#setup-guests-help')?.textContent,
+    ).toContain('ZAPLIE_GUEST_ALLOWLIST');
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    mockGetTenantMe.mockResolvedValue({ ...tenantMe, isHomeTenant: false });
+    await render();
+    expect(
+      container.querySelector('#setup-guests-help')?.textContent,
+    ).not.toContain('ZAPLIE_GUEST_ALLOWLIST');
+  });
 });

@@ -248,6 +248,11 @@ const TenantSetupForm: FunctionComponent = () => {
               One per line: a person&apos;s email, @domain for everyone at that
               domain, or an Entra object id. Leave empty to allow only your own
               organisation.
+              {/* The backend adds the deployment's list for the home
+                  organisation only (tabs/backend/walletRoutes.js). */}
+              {tenant?.isHomeTenant
+                ? " On the home organisation, people on the deployment's guest list (ZAPLIE_GUEST_ALLOWLIST) are allowed in as well."
+                : null}
             </p>
           </div>
         </div>
