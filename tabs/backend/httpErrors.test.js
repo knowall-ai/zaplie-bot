@@ -174,3 +174,49 @@ test('a missing file is a JSON 404 even when the client accepts anything', async
     assert.deepEqual(await response.json(), { error: 'not_found' });
   }
 });
+
+test('an error after the headers were sent goes on to Express, which closes the connection', async () => {
+  const http = require('node:http');
+  const logged = [];
+  const handler = createErrorHandler({ log: (...args) => logged.push(args.join(' ')) });
+
+  // Called directly: the error is passed on, not swallowed by res.end().
+  const failure = new Error('stream broke');
+  const passed = [];
+  let ended = false;
+  handler(failure, { method: 'GET', url: '/file' }, { headersSent: true, end: () => { ended = true; } }, (error) => passed.push(error));
+  assert.deepEqual(passed, [failure]);
+  assert.equal(ended, false);
+  assert.equal(logged.length, 1);
+
+  // Over HTTP: part of a declared body is written, then the stream fails.
+  const probe = express();
+  probe.get('/partial', (_req, res, next) => {
+    res.set('Content-Length', '100');
+    res.write('0123456789');
+    setImmediate(() => next(new Error('read failed mid-stream')));
+  });
+  probe.use(handler);
+  const probeServer = await new Promise((resolve) => {
+    const s = probe.listen(0, () => resolve(s));
+  });
+  const agent = new http.Agent({ keepAlive: true });
+  try {
+    const outcome = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve('still open'), 1000);
+      const request = http.get({ host: '127.0.0.1', port: probeServer.address().port, path: '/partial', agent }, (response) => {
+        response.on('data', () => {});
+        response.on('aborted', () => { clearTimeout(timer); resolve('aborted'); });
+        response.on('error', () => { clearTimeout(timer); resolve('aborted'); });
+        response.on('end', () => { clearTimeout(timer); resolve('ended short'); });
+      });
+      request.on('error', () => { clearTimeout(timer); resolve('aborted'); });
+    });
+    assert.equal(outcome, 'aborted');
+    assert.equal(logged.length, 2);
+  } finally {
+    agent.destroy();
+    probeServer.closeAllConnections?.();
+    await new Promise((resolve) => probeServer.close(resolve));
+  }
+});

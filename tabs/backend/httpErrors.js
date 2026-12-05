@@ -43,14 +43,16 @@ const notFoundJson = (_req, res) => {
 /** The last middleware: JSON, a correlation id, no stack. */
 const createErrorHandler = ({ log = console.error } = {}) =>
   // Express recognises an error handler by its four parameters.
-  // eslint-disable-next-line no-unused-vars
   (error, req, res, next) => {
     const id = correlationId();
     const status =
       Number.isInteger(error?.status) && error.status >= 400 && error.status < 600 ? error.status : 500;
     log('Unhandled request error', id, req.method, scrub(String(req.originalUrl || req.url).split('?')[0]), scrub(error?.stack || error?.message));
+    // Part of the body is already out (a sendFile or static stream failed
+    // mid-way): Express's own handler destroys the socket, so a kept-alive
+    // client is not left waiting for the rest of a declared length.
     if (res.headersSent) {
-      res.end();
+      next(error);
       return;
     }
     res.set('X-Correlation-Id', id);
