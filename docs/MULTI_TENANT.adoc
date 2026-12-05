@@ -102,6 +102,11 @@ organisation (`PUT /api/tenant/setup`):
 . *Zaplie Admins group.* Create it in Entra and assign it the Zaplie.Admin
   role. The page deep-links to *Enterprise applications → Zaplie → Users and
   groups*. Paste the group's object id so Settings → Admins can list it.
+  Assigning a role to a group needs Microsoft Entra ID P1 or P2. Without it,
+  assign Zaplie.Admin to each admin individually on the same page: they are
+  admins, but Settings → Admins lists only the group's members, so they do
+  not appear there. Global Administrators of the organisation are Zaplie
+  admins with neither step.
 . *Who can use Zaplie.* The page explains *Assignment required* (Enterprise
   application → Properties), and sets the organisation's guest allow-list
   (`person@domain`, `@domain` or an object id) for that organisation's
