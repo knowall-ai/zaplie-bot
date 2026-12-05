@@ -132,7 +132,8 @@ signed-in admin's own delegated token:
   (https://github.com/knowall-ai/zaplie-bot/issues/597).
 * Without that permission the list is read-only, with a link to the group in
   Entra.
-* Without the read permission, the section says so and links to Entra.
+* Without the read permission, or when Graph refuses this account, the
+  section says which and links to Entra.
 
 Delegated from the browser rather than on-behalf-of in the backend: the
 portal backend holds no client secret and receives ID tokens, which cannot be
