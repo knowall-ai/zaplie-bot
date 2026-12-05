@@ -1,6 +1,8 @@
 import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import ReceiveTargetCard from './ReceiveTargetCard';
+import { ApiError } from '../utils/appErrors';
+import { signInAgain } from '../services/signInAgain';
 
 const mockGetMyDirectoryEntry = jest.fn();
 const mockSetMyReceiveAddress = jest.fn();
@@ -10,6 +12,8 @@ jest.mock('../services/directory', () => ({
   getMyDirectoryEntry: () => mockGetMyDirectoryEntry(),
   setMyReceiveAddress: (address: unknown) => mockSetMyReceiveAddress(address),
 }));
+
+jest.mock('../services/signInAgain', () => ({ signInAgain: jest.fn() }));
 
 jest.mock('react-toastify', () => ({
   toast: { success: (...args: unknown[]) => mockToastSuccess(...args) },
@@ -206,5 +210,43 @@ describe('ReceiveTargetCard', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       'not set up in Zaplie yet',
     );
+  });
+
+  const buttonNamed = (name: string) =>
+    Array.from(container.querySelectorAll('button')).find(
+      button => button.textContent === name,
+    );
+
+  test('an ended session offers Sign in, not Try again', async () => {
+    mockGetMyDirectoryEntry.mockRejectedValue(
+      new ApiError('Unauthorized', 401),
+    );
+
+    await render();
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Your session has ended',
+    );
+    expect(buttonNamed('Try again')).toBeUndefined();
+    const signIn = buttonNamed('Sign in');
+    expect(signIn).toBeDefined();
+
+    await act(async () => {
+      signIn!.click();
+    });
+
+    expect(signInAgain).toHaveBeenCalledTimes(1);
+    expect(mockGetMyDirectoryEntry).toHaveBeenCalledTimes(1);
+  });
+
+  test('another failure still offers Try again', async () => {
+    mockGetMyDirectoryEntry.mockRejectedValue(
+      new ApiError('Service Unavailable', 503),
+    );
+
+    await render();
+
+    expect(buttonNamed('Try again')).toBeDefined();
+    expect(buttonNamed('Sign in')).toBeUndefined();
   });
 });
