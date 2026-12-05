@@ -169,12 +169,15 @@ const DirectoryAdminList: FunctionComponent = () => {
   const { instance, accounts } = useMsal();
   // The account the API calls are made with (services/adminRole.ts).
   const isAdmin = isZaplieAdmin(signedInAccount(instance, accounts));
-  const loadedFor = useRef(accountKey(signedInAccount(instance, accounts)));
+  const activeKey = () => accountKey(signedInAccount(instance, accounts));
+  // The account the list on screen was loaded with. A refresh goes out with
+  // the account active when it starts, so the key is recorded with its
+  // result, not only at mount.
+  const loadedFor = useRef(activeKey());
   // The active account can change in another tab with no render here; every
   // write checks it at the moment of the click, since the request would go
   // out with that account's token.
-  const accountChanged = () =>
-    accountKey(signedInAccount(instance, accounts)) !== loadedFor.current;
+  const accountChanged = () => activeKey() !== loadedFor.current;
   const [view, setView] = useState<DirectoryAdminView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -184,12 +187,15 @@ const DirectoryAdminList: FunctionComponent = () => {
   // last would put a removed person back on screen.
   const latestLoad = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (forAccount: string) => {
     const call = ++latestLoad.current;
     setLoadError(null);
     try {
       const next = await listDirectoryPeople();
-      if (call === latestLoad.current) setView(next);
+      if (call === latestLoad.current) {
+        loadedFor.current = forAccount;
+        setView(next);
+      }
     } catch (error) {
       if (call === latestLoad.current) {
         setLoadError(errorText(error, 'The directory is unavailable.'));
@@ -198,7 +204,7 @@ const DirectoryAdminList: FunctionComponent = () => {
   }, []);
 
   useEffect(() => {
-    if (isAdmin) void load();
+    if (isAdmin) void load(loadedFor.current);
   }, [isAdmin, load]);
 
   if (!isAdmin) return null;
@@ -327,7 +333,7 @@ const DirectoryAdminList: FunctionComponent = () => {
           accountChanged={accountChanged}
           onClose={() => {
             setDialogOpen(false);
-            void load();
+            void load(activeKey());
           }}
         />
       ) : null}
@@ -338,7 +344,7 @@ const DirectoryAdminList: FunctionComponent = () => {
           onClose={() => setRemoving(null)}
           onRemoved={() => {
             setRemoving(null);
-            void load();
+            void load(activeKey());
           }}
         />
       ) : null}
@@ -348,7 +354,7 @@ const DirectoryAdminList: FunctionComponent = () => {
           onClose={() => setMarking(false)}
           onMarked={() => {
             setMarking(false);
-            void load();
+            void load(activeKey());
           }}
         />
       ) : null}
