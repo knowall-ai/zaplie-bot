@@ -70,8 +70,9 @@ const statusPill: Record<
 // Connections and tokens are sent once and never shown back.
 //
 // accountChanged: true once the active account is no longer the one the
-// directory was loaded with (DirectoryAdminSetting). Checked at the click,
-// since the request would go out with the new account's token.
+// directory was loaded with (DirectoryAdminSetting). Checked at the click
+// and before each link of a batch, since a request would go out with the new
+// account's token.
 const AddPeopleDialog: FunctionComponent<{
   pending: DirectoryPerson[];
   provisioners: string[];
@@ -219,7 +220,22 @@ const AddPeopleDialog: FunctionComponent<{
     setBusy(true);
     setError(null);
     const outcome: ProvisionResult[] = [];
+    // Each link reads the active account when it asks for its token, so the
+    // check runs before every request, not only before the first: once
+    // another account is active, nobody else is sent (a link already on its
+    // way is let finish) and the rest are reported as not linked.
+    let changed = false;
     for (const { oid, displayName } of chosen) {
+      if (changed || accountChanged()) {
+        changed = true;
+        outcome.push({
+          oid,
+          displayName,
+          status: 'failed',
+          message: ACCOUNT_CHANGED,
+        });
+        continue;
+      }
       const link = manual[oid];
       try {
         const { person } = await linkAllowanceWallet(oid, {
@@ -246,6 +262,7 @@ const AddPeopleDialog: FunctionComponent<{
     }
     // Connection strings are sent once: clear them from the form.
     setManual({});
+    if (changed) setError(ACCOUNT_CHANGED);
     setResults(outcome);
     setBusy(false);
   };
