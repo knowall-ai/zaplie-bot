@@ -103,6 +103,17 @@ const dataPath = (filename) => {
   return path.join(root, 'tenants', tid, filename);
 };
 
+/**
+ * Refuses a data root whose marker names another organisation (or none),
+ * whatever tenant is being served: for home-only files kept in the root (the
+ * allowance sync's state, audit trail and lock). Fails closed. Without a home
+ * tenant there is nothing to check, as in dataPath.
+ */
+const assertHomeDataRoot = () => {
+  const home = homeNow();
+  if (home) assertRootBelongsToHome(getDataDir(), home);
+};
+
 /** A file the whole deployment shares (internal secrets, the GitHub App, ...). */
 const globalDataPath = (filename) => path.join(getDataDir(), filename);
 
@@ -110,4 +121,4 @@ const resetTenantMarkerForTests = () => {
   markerChecked = null;
 };
 
-module.exports = { dataPath, getDataDir, globalDataPath, resetTenantMarkerForTests };
+module.exports = { assertHomeDataRoot, dataPath, getDataDir, globalDataPath, resetTenantMarkerForTests };

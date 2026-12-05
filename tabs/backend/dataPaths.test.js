@@ -204,4 +204,46 @@ describe('the tenant marker', () => {
     );
     assert.equal(fs.readFileSync(markerPath(), 'utf8'), '{"tid": "1111');
   });
+
+  // The allowance sync is home-only and keeps its state, audit trail and lock
+  // in the root: a root another organisation owns is refused before any of
+  // them is read, written or created.
+  test('the allowance sync refuses a root whose marker names another tenant', () => {
+    const { createAllowanceSyncStore } = require('./allowanceSyncStore');
+    fs.writeFileSync(markerPath(), JSON.stringify({ tid: OTHER }));
+    fs.writeFileSync(path.join(root, 'allowance-sync.json'), JSON.stringify({ byPerson: { theirs: {} } }));
+    const store = createAllowanceSyncStore();
+
+    assert.throws(() => store.acquireLock(), /belongs to tenant/);
+    assert.throws(() => store.lockHolder(), /belongs to tenant/);
+    assert.throws(() => store.read(), /belongs to tenant/);
+    assert.throws(() => store.write({ runs: [], byPerson: {} }), /belongs to tenant/);
+    assert.throws(() => store.appendAudit([{ change: 'x' }]), /belongs to tenant/);
+    assert.equal(fs.existsSync(path.join(root, 'allowance-sync.lock')), false);
+    assert.equal(fs.existsSync(path.join(root, 'allowance-audit.jsonl')), false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'allowance-sync.json'), 'utf8')), {
+      byPerson: { theirs: {} },
+    });
+  });
+
+  test('the allowance sync refuses a root whose marker names no tenant', () => {
+    const { createAllowanceSyncStore } = require('./allowanceSyncStore');
+    fs.writeFileSync(markerPath(), JSON.stringify({}));
+
+    assert.throws(() => createAllowanceSyncStore().acquireLock(), /names no tenant/);
+    assert.equal(fs.existsSync(path.join(root, 'allowance-sync.lock')), false);
+  });
+
+  test('the allowance sync uses a root the home tenant owns, whatever tenant is being served', () => {
+    const { createAllowanceSyncStore } = require('./allowanceSyncStore');
+    fs.writeFileSync(markerPath(), JSON.stringify({ tid: HOME }));
+    const store = runWithTenant(OTHER, () => createAllowanceSyncStore());
+
+    assert.equal(store.statePath, path.join(root, 'allowance-sync.json'));
+    const lock = runWithTenant(OTHER, () => store.acquireLock());
+    assert.equal(lock.acquired, true);
+    store.write({ runs: [], byPerson: { a: {} } });
+    assert.deepEqual(store.read().byPerson, { a: {} });
+    lock.release();
+  });
 });
