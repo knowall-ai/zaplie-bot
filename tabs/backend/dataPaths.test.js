@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { after, test } = require('node:test');
+const { after, afterEach, beforeEach, describe, mock, test } = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -57,4 +57,106 @@ test('a named organisation is refused when the home tenant is not configured', (
     if (saved === undefined) delete process.env.AAD_TENANT_ID;
     else process.env.AAD_TENANT_ID = saved;
   }
+});
+
+describe('the tenant marker', () => {
+  const HOME = '11111111-1111-4111-8111-111111111111';
+  const OTHER = '33333333-3333-4333-8333-333333333333';
+  const { runWithTenant } = require('./tenantContext');
+  const { resetTenantMarkerForTests } = require('./dataPaths');
+  let root;
+  let saved;
+
+  beforeEach(() => {
+    saved = { dir: process.env.ZAPLIE_DATA_DIR, tid: process.env.AAD_TENANT_ID };
+    root = fs.mkdtempSync(path.join(tempDir, 'marker-'));
+    process.env.ZAPLIE_DATA_DIR = root;
+    process.env.AAD_TENANT_ID = HOME;
+    resetTenantMarkerForTests();
+  });
+
+  afterEach(() => {
+    mock.restoreAll();
+    resetTenantMarkerForTests();
+    process.env.ZAPLIE_DATA_DIR = saved.dir;
+    if (saved.tid === undefined) delete process.env.AAD_TENANT_ID;
+    else process.env.AAD_TENANT_ID = saved.tid;
+  });
+
+  const markerPath = () => path.join(root, 'tenant.json');
+  const readMarker = () => JSON.parse(fs.readFileSync(markerPath(), 'utf8'));
+
+  // Another instance writes the marker between our read and our write: our
+  // first read of the marker sees nothing, every later read is real.
+  const loseTheRace = () => {
+    const realRead = fs.readFileSync;
+    let first = true;
+    mock.method(fs, 'readFileSync', (file, ...rest) => {
+      if (first && path.resolve(String(file)) === path.resolve(markerPath())) {
+        first = false;
+        throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+      }
+      return realRead.call(fs, file, ...rest);
+    });
+  };
+
+  test('a marker another instance wrote first is never overwritten', () => {
+    const theirs = { tid: OTHER, assignedAt: '2026-01-01T00:00:00.000Z' };
+    fs.writeFileSync(markerPath(), JSON.stringify(theirs));
+    loseTheRace();
+
+    assert.throws(() => runWithTenant(HOME, () => dataPath('x.json')), /belongs to tenant/);
+    assert.deepEqual(readMarker(), theirs);
+    // Ownership was not cached: the next call is refused too.
+    assert.throws(() => runWithTenant(HOME, () => dataPath('x.json')), /belongs to tenant/);
+    assert.deepEqual(readMarker(), theirs);
+  });
+
+  test('losing the race to the same tenant is fine', () => {
+    const theirs = { tid: HOME, assignedAt: '2026-01-01T00:00:00.000Z' };
+    fs.writeFileSync(markerPath(), JSON.stringify(theirs));
+    loseTheRace();
+
+    assert.equal(
+      runWithTenant(HOME, () => dataPath('x.json')),
+      path.join(root, 'x.json'),
+    );
+    assert.deepEqual(readMarker(), theirs);
+  });
+
+  test('a marker without a tenant, found after losing the race, is refused', () => {
+    fs.writeFileSync(markerPath(), JSON.stringify({ assignedAt: '2026-01-01T00:00:00.000Z' }));
+    loseTheRace();
+
+    assert.throws(() => runWithTenant(HOME, () => dataPath('x.json')), /tenant marker/);
+  });
+
+  test('a marker the winner has not finished writing is retried, then refused', () => {
+    fs.writeFileSync(markerPath(), '{"tid": "3333');
+    loseTheRace();
+
+    assert.throws(
+      () => runWithTenant(HOME, () => dataPath('x.json')),
+      /the tenant marker in .* could not be read/,
+    );
+  });
+
+  test('a first start writes the marker', () => {
+    assert.equal(
+      runWithTenant(HOME, () => dataPath('x.json')),
+      path.join(root, 'x.json'),
+    );
+    assert.equal(readMarker().tid, HOME);
+  });
+
+  test('a first start writes the marker owner-only', posixOnly, () => {
+    runWithTenant(HOME, () => dataPath('x.json'));
+    assert.equal(fs.statSync(markerPath()).mode & 0o777, 0o600);
+  });
+
+  test('a marker naming another tenant is refused on the first read', () => {
+    fs.writeFileSync(markerPath(), JSON.stringify({ tid: OTHER }));
+
+    assert.throws(() => runWithTenant(HOME, () => dataPath('x.json')), /belongs to tenant/);
+  });
 });
