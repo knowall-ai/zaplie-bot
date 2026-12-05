@@ -9,6 +9,7 @@ const mockProvision = jest.fn();
 const mockRemove = jest.fn();
 const mockMarkComplete = jest.fn();
 const mockToastSuccess = jest.fn();
+const mockGetTenantMe = jest.fn();
 const mockMsal: {
   instance: { getActiveAccount: () => unknown };
   accounts: unknown[];
@@ -29,6 +30,11 @@ jest.mock('../services/directory', () => ({
   provisionPeople: (request: unknown) => mockProvision(request),
   removePerson: (oid: string) => mockRemove(oid),
   markPeopleListComplete: () => mockMarkComplete(),
+}));
+
+// Add people reads the organisation's saved defaults.
+jest.mock('../services/tenant', () => ({
+  getTenantMe: () => mockGetTenantMe(),
 }));
 
 jest.mock('react-toastify', () => ({
@@ -103,6 +109,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockMsal.instance = { getActiveAccount: () => null };
   mockMsal.accounts = [{}];
+  // No saved defaults unless a test says so: the dialog keeps its own.
+  mockGetTenantMe.mockRejectedValue(new Error('not loaded'));
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -140,6 +148,127 @@ const openDialog = async () => {
 };
 
 describe('DirectoryAdminSetting', () => {
+  test("Add people starts from the organisation's saved budget and period", async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    mockGetTenantMe.mockResolvedValue({
+      settings: {
+        provisioner: { defaultBudgetSats: 50000, defaultPeriod: 'monthly' },
+      },
+    });
+    mockProvision.mockResolvedValue({ results: [] });
+
+    await render();
+    await openDialog();
+    await settle();
+
+    expect(
+      document.querySelector<HTMLInputElement>('#provision-budget')!.value,
+    ).toBe('50000');
+    expect(
+      document.querySelector<HTMLSelectElement>('#provision-period')!.value,
+    ).toBe('monthly');
+    await setInput('provision-token', TOKEN);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+    expect(mockProvision).toHaveBeenCalledWith(
+      expect.objectContaining({ budgetSats: 50000, period: 'monthly' }),
+    );
+  });
+
+  test('Add people keeps 25000 and weekly when the saved defaults cannot be read', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+
+    await render();
+    await openDialog();
+    await settle();
+
+    expect(mockGetTenantMe).toHaveBeenCalled();
+    expect(
+      document.querySelector<HTMLInputElement>('#provision-budget')!.value,
+    ).toBe('25000');
+    expect(
+      document.querySelector<HTMLSelectElement>('#provision-period')!.value,
+    ).toBe('weekly');
+    expect(document.querySelector('[role="alert"]')).toBe(null);
+  });
+
+  const pendingDefaults = () => {
+    const answer: {
+      resolve: (value: unknown) => void;
+      reject: (reason: unknown) => void;
+    } = { resolve: () => undefined, reject: () => undefined };
+    mockGetTenantMe.mockReturnValue(
+      new Promise((resolve, reject) => {
+        answer.resolve = resolve;
+        answer.reject = reject;
+      }),
+    );
+    return answer;
+  };
+
+  test('Create wallets waits for the saved defaults before anything is sent', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    mockProvision.mockResolvedValue({ results: [] });
+    const defaults = pendingDefaults();
+
+    await render();
+    await openDialog();
+    await setInput('provision-token', TOKEN);
+    expect(button('Create wallets').disabled).toBe(true);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    expect(mockProvision).not.toHaveBeenCalled();
+
+    await act(async () => {
+      defaults.resolve({
+        settings: {
+          provisioner: { defaultBudgetSats: 50000, defaultPeriod: 'monthly' },
+        },
+      });
+    });
+    await settle();
+    expect(button('Create wallets').disabled).toBe(false);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+    expect(mockProvision).toHaveBeenCalledTimes(1);
+    expect(mockProvision).toHaveBeenCalledWith(
+      expect.objectContaining({ budgetSats: 50000, period: 'monthly' }),
+    );
+  });
+
+  test('Create wallets opens with 25000 and weekly once the saved defaults fail to load', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    mockProvision.mockResolvedValue({ results: [] });
+    const defaults = pendingDefaults();
+
+    await render();
+    await openDialog();
+    await setInput('provision-token', TOKEN);
+    expect(button('Create wallets').disabled).toBe(true);
+
+    await act(async () => {
+      defaults.reject(new Error('not loaded'));
+    });
+    await settle();
+    expect(button('Create wallets').disabled).toBe(false);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+    expect(mockProvision).toHaveBeenCalledWith(
+      expect.objectContaining({ budgetSats: 25000, period: 'weekly' }),
+    );
+  });
+
   test('renders nothing, and reads nothing, for a non-admin', async () => {
     mockIsZaplieAdmin.mockReturnValue(false);
 
@@ -627,5 +756,257 @@ describe('DirectoryAdminSetting wave 1', () => {
 
     expect(mockIsZaplieAdmin).toHaveBeenCalledWith(admin);
     expect(button('Add people')).toBeTruthy();
+  });
+});
+
+describe('DirectoryAdminSetting and a change of account', () => {
+  const accountA = { homeAccountId: 'a.home', tenantId: 'tenant-a' };
+  const accountB = { homeAccountId: 'b.home', tenantId: 'tenant-b' };
+  const BEA = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+  const bea = { ...person, oid: BEA, displayName: 'Bea' };
+  const linked = {
+    ...person,
+    allowanceWalletId: 'nwc_ada',
+    allowanceSource: 'operator',
+    allowanceLightningAddress: 'zaplie-ada@bank.example',
+  };
+
+  const rowOf = (oid: string) =>
+    container.querySelector(`[data-testid="person-row-${oid}"]`);
+  const confirmButton = (label: string) =>
+    Array.from(dialog()?.querySelectorAll('button') || []).find(
+      candidate => candidate.textContent === label,
+    )!;
+  const alertText = () =>
+    dialog()?.querySelector('[role="alert"]')?.textContent || '';
+
+  // Two cached admin accounts; `switchTo` changes the active one the way
+  // another tab does: MSAL's cache changes, nothing here renders.
+  let active: object;
+  const twoAccounts = () => {
+    active = accountA;
+    mockMsal.instance = { getActiveAccount: () => active };
+    mockMsal.accounts = [accountA, accountB];
+  };
+  const switchTo = (account: object) => {
+    active = account;
+  };
+
+  test("another account sees its own organisation's directory", async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: [], people: [person] });
+    await render();
+    expect(rowOf(OID)).not.toBe(null);
+
+    switchTo(accountB);
+    mockList.mockResolvedValue({ provisioners: [], people: [bea] });
+    await act(async () => {
+      mount();
+    });
+    await settle();
+
+    expect(rowOf(OID)).toBe(null);
+    expect(rowOf(BEA)).not.toBe(null);
+  });
+
+  test('Mark complete is refused when the active account changed', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({
+      provisioners: [],
+      people: [linked],
+      complete: false,
+    });
+    mockMarkComplete.mockResolvedValue({ complete: true });
+    await render();
+    await act(async () => {
+      button('Mark the people list complete').click();
+    });
+
+    switchTo(accountB);
+    await act(async () => {
+      confirmButton('Mark complete').click();
+    });
+    await settle();
+    expect(mockMarkComplete).not.toHaveBeenCalled();
+    expect(alertText()).toContain('account changed');
+  });
+
+  test('Remove is refused when the active account changed', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: [], people: [linked, bea] });
+    mockRemove.mockResolvedValue({ removed: true });
+    await render();
+    await act(async () => {
+      rowOf(OID)!
+        .querySelector<HTMLButtonElement>('[data-testid="remove-person"]')!
+        .click();
+    });
+
+    switchTo(accountB);
+    await act(async () => {
+      confirmButton('Remove from Zaplie').click();
+    });
+    await settle();
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(alertText()).toContain('account changed');
+  });
+
+  test('Create wallets is refused when the active account changed', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    mockProvision.mockResolvedValue({ results: [] });
+    await render();
+    await openDialog();
+    await setInput('provision-token', TOKEN);
+
+    switchTo(accountB);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+    expect(mockProvision).not.toHaveBeenCalled();
+    expect(alertText()).toContain('account changed');
+  });
+
+  test('Link wallets is refused when the active account changed', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: [], people: [person] });
+    mockLink.mockResolvedValue({ person, balanceSats: 0 });
+    await render();
+    await openDialog();
+    await setValue(
+      document.querySelector<HTMLInputElement>(
+        'input[aria-label="NWC connection for Ada"]',
+      )!,
+      NWC,
+    );
+
+    switchTo(accountB);
+    await act(async () => {
+      button('Link wallets').click();
+    });
+    await settle();
+    expect(mockLink).not.toHaveBeenCalled();
+    expect(alertText()).toContain('account changed');
+  });
+  test('Link wallets stops before the next person once the active account changed', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: [], people: [person, bea] });
+    let answerFirst: (value: unknown) => void = () => undefined;
+    mockLink
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            answerFirst = resolve;
+          }),
+      )
+      .mockResolvedValue({ person: bea, balanceSats: 0 });
+    await render();
+    await openDialog();
+    for (const name of ['Ada', 'Bea']) {
+      await setValue(
+        document.querySelector<HTMLInputElement>(
+          `input[aria-label="NWC connection for ${name}"]`,
+        )!,
+        NWC,
+      );
+    }
+
+    await act(async () => {
+      button('Link wallets').click();
+    });
+    expect(mockLink).toHaveBeenCalledTimes(1);
+    // Another tab signs in as someone else while Ada's link is pending.
+    switchTo(accountB);
+    await act(async () => {
+      answerFirst({ person, balanceSats: 0 });
+    });
+    await settle();
+
+    expect(mockLink).toHaveBeenCalledTimes(1);
+    expect(alertText()).toContain('account changed');
+    expect(
+      document.querySelector('[data-status="failed"]')?.textContent,
+    ).toContain('Bea');
+  });
+  test('a refresh made under another account is refused writes once the first account is back', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: [], people: [linked] });
+    mockRemove.mockResolvedValue({ removed: true });
+    await render();
+    await openDialog();
+
+    // Another tab makes B active; closing Add people refreshes the list,
+    // which goes out with B's token and shows B's directory.
+    switchTo(accountB);
+    mockList.mockResolvedValue({ provisioners: [], people: [bea] });
+    await act(async () => {
+      button('Cancel').click();
+    });
+    await settle();
+    expect(rowOf(BEA)).not.toBe(null);
+
+    // A is active again: the list on screen is still B's.
+    switchTo(accountA);
+    await act(async () => {
+      rowOf(BEA)!
+        .querySelector<HTMLButtonElement>('[data-testid="remove-person"]')!
+        .click();
+    });
+    await act(async () => {
+      confirmButton('Remove from Zaplie').click();
+    });
+    await settle();
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(alertText()).toContain('account changed');
+  });
+  test('Add people ignores saved defaults that answer under another account', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [person] });
+    let answer: (value: unknown) => void = () => undefined;
+    mockGetTenantMe.mockReturnValue(
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+    );
+    mockProvision.mockResolvedValue({ results: [] });
+    await render();
+    await openDialog();
+
+    // B becomes active before the defaults answer, with B's defaults.
+    switchTo(accountB);
+    await act(async () => {
+      answer({
+        settings: {
+          provisioner: { defaultBudgetSats: 99999, defaultPeriod: 'monthly' },
+        },
+      });
+    });
+    await settle();
+    // A is active again: the dialog must not carry B's defaults.
+    switchTo(accountA);
+
+    expect(
+      document.querySelector<HTMLInputElement>('#provision-budget')!.value,
+    ).toBe('25000');
+    expect(
+      document.querySelector<HTMLSelectElement>('#provision-period')!.value,
+    ).toBe('weekly');
+    await setInput('provision-token', TOKEN);
+    await act(async () => {
+      button('Create wallets').click();
+    });
+    await settle();
+    expect(mockProvision).toHaveBeenCalledWith(
+      expect.objectContaining({ budgetSats: 25000, period: 'weekly' }),
+    );
   });
 });

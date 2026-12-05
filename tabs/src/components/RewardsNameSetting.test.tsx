@@ -14,9 +14,14 @@ jest.mock('@azure/msal-react', () => ({
   useMsal: () => mockUseMsal(),
 }));
 
+const mockIsZaplieAdmin = jest.fn();
 jest.mock('../services/adminRole', () => ({
-  acquireIdToken: () => mockAcquireIdToken(),
-  isZaplieAdmin: () => true,
+  // The real choice of account, so the test sees which one is used.
+  signedInAccount: jest.requireActual('../services/adminRole').signedInAccount,
+  accountKey: jest.requireActual('../services/adminRole').accountKey,
+  acquireIdToken: (instance: unknown, account: unknown) =>
+    mockAcquireIdToken(instance, account),
+  isZaplieAdmin: (account: unknown) => mockIsZaplieAdmin(account),
 }));
 
 jest.mock('../apiService', () => ({
@@ -96,6 +101,7 @@ describe('RewardsNameSetting', () => {
     ).IS_REACT_ACT_ENVIRONMENT = true;
     jest.clearAllMocks();
     mockAcquireIdToken.mockResolvedValue('id-token');
+    mockIsZaplieAdmin.mockReturnValue(true);
     mockUseMsal.mockReturnValue({
       instance: {},
       accounts: [{ localAccountId: 'aad-1' }],
@@ -361,5 +367,44 @@ describe('RewardsNameSetting', () => {
       setInputValue(input, 'a'.repeat(33));
     });
     expect(count()).toBe('1 character over the limit');
+  });
+  test('checks and saves with the active account, not the first cached one', async () => {
+    const first = { homeAccountId: 'a.t1', tenantId: 't1' };
+    const active = { homeAccountId: 'b.t2', tenantId: 't2' };
+    mockUseMsal.mockReturnValue({
+      instance: { getActiveAccount: () => active },
+      accounts: [first, active],
+    });
+    mockIsZaplieAdmin.mockImplementation(account => account === active);
+    mockUpdateRewardName.mockResolvedValue({ rewardName: 'Points' });
+
+    await renderSetting({
+      rewardName: 'Sats',
+      rewardNameLabel: 'Sats',
+      setRewardName: jest.fn(),
+      isLoading: false,
+      error: null,
+      retry: jest.fn(),
+    });
+    await act(async () => {
+      getButton('Edit').click();
+    });
+    const input = container.querySelector('input');
+    if (!input) throw new Error('Reward name input was not rendered.');
+    await act(async () => {
+      setInputValue(input, 'Points');
+    });
+    await act(async () => {
+      getButton('Save').click();
+    });
+
+    await eventually(() => {
+      expect(mockUpdateRewardName).toHaveBeenCalled();
+    });
+    expect(mockAcquireIdToken).toHaveBeenCalledWith(expect.anything(), active);
+    expect(mockAcquireIdToken).not.toHaveBeenCalledWith(
+      expect.anything(),
+      first,
+    );
   });
 });

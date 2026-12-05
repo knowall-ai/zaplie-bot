@@ -4,7 +4,6 @@ import React, {
   useEffect,
   useState,
 } from 'react';
-import { useMsal } from '@azure/msal-react';
 import { toast } from 'react-toastify';
 import styles from './setting.module.css';
 import {
@@ -13,6 +12,7 @@ import {
   updateBotPersona,
 } from '../apiService';
 import { acquireIdToken, isZaplieAdmin } from '../services/adminRole';
+import { useSignedInAccount } from '../hooks/useSignedInAccount';
 
 // Mirrors validateBotPersona in tabs/backend/botPersona.js. The backend is
 // still the enforcement point — this only means a rule the admin can see
@@ -88,8 +88,8 @@ const serverErrorMessage = (error: unknown): string | null => {
 // The persona sets tone only — the assistant's safety and tool rules live in
 // the bot and are not editable here.
 const BotPersonaSetting: FunctionComponent = () => {
-  const { instance, accounts } = useMsal();
-  const account = accounts[0];
+  // The active account, as the API gateway uses (not the first cached one).
+  const { instance, account } = useSignedInAccount();
   const isAdmin = isZaplieAdmin(account);
 
   const [persona, setPersona] = useState<string | null>(null);

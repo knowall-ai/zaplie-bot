@@ -7,8 +7,12 @@ import React, {
 } from 'react';
 import { useMsal } from '@azure/msal-react';
 import styles from './setting.module.css';
-import { isZaplieAdmin, signedInAccount } from '../services/adminRole';
-import AddPeopleDialog from './AddPeopleDialog';
+import {
+  accountKey,
+  isZaplieAdmin,
+  signedInAccount,
+} from '../services/adminRole';
+import AddPeopleDialog, { ACCOUNT_CHANGED } from './AddPeopleDialog';
 import Modal from './Modal';
 import {
   DirectoryAdminView,
@@ -26,13 +30,18 @@ const errorText = (error: unknown, fallback: string) =>
 // One person out: Zaplie forgets them, nobody else is touched.
 const RemovePersonDialog: FunctionComponent<{
   person: DirectoryPerson;
+  accountChanged: () => boolean;
   onClose: () => void;
   onRemoved: () => void;
-}> = ({ person, onClose, onRemoved }) => {
+}> = ({ person, accountChanged, onClose, onRemoved }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const confirm = async () => {
+    if (accountChanged()) {
+      setError(ACCOUNT_CHANGED);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -89,13 +98,18 @@ const RemovePersonDialog: FunctionComponent<{
 // The admin's statement that the list is everyone: from then on the sync
 // reads every schedule for someone not in it as a leaver's.
 const MarkCompleteDialog: FunctionComponent<{
+  accountChanged: () => boolean;
   onClose: () => void;
   onMarked: () => void;
-}> = ({ onClose, onMarked }) => {
+}> = ({ accountChanged, onClose, onMarked }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const confirm = async () => {
+    if (accountChanged()) {
+      setError(ACCOUNT_CHANGED);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -151,9 +165,19 @@ const MarkCompleteDialog: FunctionComponent<{
 // Zaplie.Admin only (the backend enforces it regardless). Lists who has an
 // Allowance wallet and where they receive, opens Add people, removes one
 // person, and marks the list complete.
-const DirectoryAdminSetting: FunctionComponent = () => {
+const DirectoryAdminList: FunctionComponent = () => {
   const { instance, accounts } = useMsal();
+  // The account the API calls are made with (services/adminRole.ts).
   const isAdmin = isZaplieAdmin(signedInAccount(instance, accounts));
+  const activeKey = () => accountKey(signedInAccount(instance, accounts));
+  // The account the list on screen was loaded with. A refresh goes out with
+  // the account active when it starts, so the key is recorded with its
+  // result, not only at mount.
+  const loadedFor = useRef(activeKey());
+  // The active account can change in another tab with no render here; every
+  // write checks it at the moment of the click, since the request would go
+  // out with that account's token.
+  const accountChanged = () => activeKey() !== loadedFor.current;
   const [view, setView] = useState<DirectoryAdminView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -163,12 +187,15 @@ const DirectoryAdminSetting: FunctionComponent = () => {
   // last would put a removed person back on screen.
   const latestLoad = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (forAccount: string) => {
     const call = ++latestLoad.current;
     setLoadError(null);
     try {
       const next = await listDirectoryPeople();
-      if (call === latestLoad.current) setView(next);
+      if (call === latestLoad.current) {
+        loadedFor.current = forAccount;
+        setView(next);
+      }
     } catch (error) {
       if (call === latestLoad.current) {
         setLoadError(errorText(error, 'The directory is unavailable.'));
@@ -177,7 +204,7 @@ const DirectoryAdminSetting: FunctionComponent = () => {
   }, []);
 
   useEffect(() => {
-    if (isAdmin) void load();
+    if (isAdmin) void load(loadedFor.current);
   }, [isAdmin, load]);
 
   if (!isAdmin) return null;
@@ -303,32 +330,45 @@ const DirectoryAdminSetting: FunctionComponent = () => {
         <AddPeopleDialog
           pending={pending}
           provisioners={view.provisioners}
+          accountChanged={accountChanged}
           onClose={() => {
             setDialogOpen(false);
-            void load();
+            void load(activeKey());
           }}
         />
       ) : null}
       {removing ? (
         <RemovePersonDialog
           person={removing}
+          accountChanged={accountChanged}
           onClose={() => setRemoving(null)}
           onRemoved={() => {
             setRemoving(null);
-            void load();
+            void load(activeKey());
           }}
         />
       ) : null}
       {marking ? (
         <MarkCompleteDialog
+          accountChanged={accountChanged}
           onClose={() => setMarking(false)}
           onMarked={() => {
             setMarking(false);
-            void load();
+            void load(activeKey());
           }}
         />
       ) : null}
     </section>
+  );
+};
+
+// Keyed by account and organisation: another account starts the list and
+// its dialogs again, so one organisation's people are never changed with
+// another's token.
+const DirectoryAdminSetting: FunctionComponent = () => {
+  const { instance, accounts } = useMsal();
+  return (
+    <DirectoryAdminList key={accountKey(signedInAccount(instance, accounts))} />
   );
 };
 

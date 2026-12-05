@@ -5,12 +5,18 @@ import {
 } from '../../testUtils/fetchMock';
 import { apiRequest } from './gateway';
 import { getMsalInstance } from '../msalClient';
+import {
+  AccountChangedError,
+  resetAccountGuardForTests,
+  startAccountGuard,
+} from '../accountGuard';
 
 jest.mock('../msalClient', () => {
   const instance = {
     getActiveAccount: jest.fn(),
     getAllAccounts: jest.fn(),
     acquireTokenSilent: jest.fn(),
+    addEventCallback: jest.fn(),
   };
 
   return { getMsalInstance: () => instance };
@@ -162,5 +168,79 @@ describe('the request timeout covers the body', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('the account guard on gateway writes', () => {
+  const A = { homeAccountId: 'a.t1', localAccountId: 'a', tenantId: 't1' };
+  const B = { homeAccountId: 'b.t2', localAccountId: 'b', tenantId: 't2' };
+  let mockFetch: jest.MockedFunction<typeof fetch>;
+  let reload: jest.Mock;
+
+  const signInAs = (account: typeof A) => {
+    mockMsal.getActiveAccount.mockReturnValue(account);
+    mockMsal.getAllAccounts.mockReturnValue([account]);
+  };
+
+  beforeEach(() => {
+    mockFetch = installFetchMock();
+    mockMsal.acquireTokenSilent.mockResolvedValue({
+      idToken: 'entra-id-token',
+    });
+    signInAs(A);
+    reload = jest.fn();
+    startAccountGuard(getMsalInstance(), { reload });
+  });
+
+  afterEach(() => {
+    resetAccountGuardForTests();
+  });
+
+  test('a write after a cross-tab account change is refused; a read is not', async () => {
+    // Another tab switched the shared MSAL cache to B; no event has arrived.
+    signInAs(B);
+
+    await expect(
+      apiRequest('/zaps', { method: 'POST', body: '{}' }),
+    ).rejects.toThrow('The signed-in account changed');
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    // Reads are not refused: the page is already reloading.
+    mockFetch.mockResolvedValueOnce(jsonResponse([{ id: 'wallet-b' }]));
+    await expect(apiRequest('/wallets')).resolves.toEqual([{ id: 'wallet-b' }]);
+  });
+
+  test('with no change, reads and writes go out', async () => {
+    resetAccountGuardForTests();
+    signInAs(A);
+    startAccountGuard(getMsalInstance(), { reload });
+    mockFetch.mockResolvedValueOnce(jsonResponse([{ id: 'wallet-1' }]));
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+    await expect(apiRequest('/wallets')).resolves.toEqual([{ id: 'wallet-1' }]);
+    await expect(
+      apiRequest('/zaps', { method: 'POST', body: '{}' }),
+    ).resolves.toEqual({ ok: true });
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  test('an account change while the token is being acquired is refused', async () => {
+    let resolveToken: (value: { idToken: string }) => void = () => undefined;
+    mockMsal.acquireTokenSilent.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveToken = resolve;
+      }),
+    );
+
+    const pending = apiRequest('/zaps', { method: 'POST', body: '{}' });
+    // Let the request reach the token await.
+    await Promise.resolve();
+    signInAs(B);
+    resolveToken({ idToken: 'entra-id-token' });
+
+    await expect(pending).rejects.toBeInstanceOf(AccountChangedError);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 });
