@@ -31,6 +31,10 @@ jest.mock('./services/msalClient', () => ({
   getMsalInstance: require('@jest/globals').jest.fn(),
 }));
 
+jest.mock('./services/accountGuard', () => ({
+  startAccountGuard: require('@jest/globals').jest.fn(),
+}));
+
 const mockBroadcast = jest.fn(async () => undefined);
 
 // A package "exports" subpath that CRA's Jest cannot resolve.
@@ -205,6 +209,38 @@ describe('index startup sequence', () => {
     expect(instance.handleRedirectPromise).toHaveBeenCalledTimes(1);
     expect(root.textContent).toContain('Zaplie');
   });
+
+  const startAccountGuard = () =>
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    jest.mocked(require('./services/accountGuard').startAccountGuard);
+
+  test('the account guard starts once, after the redirect is handled', async () => {
+    window.history.replaceState(null, '', '/feed');
+    const instance = makeInstance();
+    getMsalInstance().mockReturnValue(instance);
+
+    await bootstrap();
+
+    expect(startAccountGuard()).toHaveBeenCalledTimes(1);
+    expect(startAccountGuard()).toHaveBeenCalledWith(instance);
+    expect(startAccountGuard().mock.invocationCallOrder[0]).toBeGreaterThan(
+      instance.handleRedirectPromise.mock.invocationCallOrder[0],
+    );
+    expect(root.textContent).toContain('Zaplie');
+  });
+
+  test.each(['/auth-end', '/auth-start', '/tabs/auth-end/'])(
+    'the Teams sign-in pop-up page %s starts no account guard',
+    async pathname => {
+      window.history.replaceState(null, '', pathname);
+      getMsalInstance().mockReturnValue(makeInstance());
+
+      await bootstrap();
+
+      expect(startAccountGuard()).not.toHaveBeenCalled();
+      expect(root.textContent).toContain('Zaplie');
+    },
+  );
 
   test('the silent sign-in iframe still only relays its response', async () => {
     window.history.replaceState(

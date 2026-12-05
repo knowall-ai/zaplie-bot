@@ -1,5 +1,6 @@
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { getMsalInstance } from './msalClient';
+import { assertAccountUnchanged, isWrite } from './accountGuard';
 
 // The tenant's "Zaplie Admins" group, read and (when allowed) changed through
 // Microsoft Graph with the signed-in admin's own delegated token. Entra stays
@@ -66,6 +67,9 @@ export const graphRequest = async <T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> => {
+  // A write after an account change is refused (services/accountGuard.ts),
+  // outside the try so the timeout handling below does not rewrite it.
+  if (isWrite(init.method)) assertAccountUnchanged();
   // One signal for the request and the body read. An AbortController with
   // a timer (as services/wallet/gateway.ts), cleared when the call is done.
   const controller = new AbortController();
