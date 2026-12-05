@@ -6,6 +6,10 @@ import { ErrorState, NotFound } from './StatusPage';
 import { ApiError } from '../utils/appErrors';
 
 const mockReport = jest.fn();
+const mockSignInAgain = jest.fn();
+jest.mock('../services/signInAgain', () => ({
+  signInAgain: () => mockSignInAgain(),
+}));
 jest.mock('../utils/appErrors', () => {
   const actual = jest.requireActual('../utils/appErrors');
   return {
@@ -123,7 +127,17 @@ describe('ErrorBoundary', () => {
     expect(container.querySelector('h1')?.textContent).toBe(
       'Please sign in again',
     );
-    expect(container.querySelector('a[href="/login"]')).not.toBe(null);
+    // Sign in clears the cached sign-in first (services/signInAgain.ts): a
+    // plain link to /login would send a cached account back to the feed.
+    expect(container.querySelector('a[href="/login"]')).toBe(null);
+    const signIn = Array.from(container.querySelectorAll('button')).find(
+      candidate => candidate.textContent === 'Sign in',
+    );
+    expect(signIn).toBeDefined();
+    await act(async () => {
+      signIn!.click();
+    });
+    expect(mockSignInAgain).toHaveBeenCalledTimes(1);
   });
 
   test('moving to another page clears the error', async () => {

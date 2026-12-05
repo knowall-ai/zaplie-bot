@@ -2,6 +2,7 @@ import React, { FunctionComponent, ReactNode, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import styles from './StatusPage.module.css';
 import { ErrorKind } from '../utils/appErrors';
+import { signInAgain } from '../services/signInAgain';
 
 // One branded page for every "this did not work" state: the Not found page,
 // the error boundary and the friendly failure states. The heading takes focus
@@ -110,9 +111,15 @@ export const ErrorState: FunctionComponent<{
   const actions = (
     <>
       {kind === 'signed-out' ? (
-        <Link className={styles.primary} to="/login">
+        // Not a link to /login: a cached account would be sent straight
+        // back to the feed. signInAgain clears the local sign-in first.
+        <button
+          type="button"
+          className={styles.primary}
+          onClick={() => void signInAgain()}
+        >
           Sign in
-        </Link>
+        </button>
       ) : null}
       {kind !== 'signed-out' &&
       kind !== 'forbidden' &&
