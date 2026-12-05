@@ -55,12 +55,19 @@ export const classifyError = (error: unknown): ErrorKind => {
     return 'not-member';
   }
   if (status === 403) return 'forbidden';
+  // A bug in a screen (TypeError, ReferenceError, RangeError) is not an
+  // outage, whatever words its message happens to contain.
+  const programming =
+    error instanceof TypeError ||
+    error instanceof ReferenceError ||
+    error instanceof RangeError;
   if (
     error instanceof ServiceUnreachableError ||
     status === 502 ||
     status === 503 ||
     status === 504 ||
-    /wallet service is unavailable|timed out|NWC|relay/i.test(message)
+    (!programming &&
+      /wallet service is unavailable|timed out|NWC|relay/i.test(message))
   ) {
     return 'wallet-unreachable';
   }

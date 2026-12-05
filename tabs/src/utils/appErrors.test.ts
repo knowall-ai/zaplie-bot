@@ -44,6 +44,18 @@ describe('classifyError', () => {
       classifyError(new TypeError('Cannot read properties of undefined')),
     ).toBe('unknown');
     expect(classifyError(new TypeError('Failed to fetch'))).toBe('unknown');
+    // Whatever words the message of a bug happens to contain.
+    expect(
+      classifyError(
+        new TypeError("Cannot read properties of undefined (reading 'relay')"),
+      ),
+    ).toBe('unknown');
+    expect(classifyError(new ReferenceError('NWC is not defined'))).toBe(
+      'unknown',
+    );
+    expect(classifyError(new Error('NWC get_balance timed out'))).toBe(
+      'wallet-unreachable',
+    );
   });
 
   test('reference ids are short and unambiguous', () => {
