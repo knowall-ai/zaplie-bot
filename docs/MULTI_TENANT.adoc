@@ -85,7 +85,8 @@ Entra is the single source of truth; Zaplie keeps no admin list.
 
 | Platform operator (KnowAll support)
 | The *Zaplie.PlatformOperator* app role, honoured *only* in a token from
-  `ZAPLIE_PLATFORM_TENANT_ID` (default the home tenant). It allows reading
+  `ZAPLIE_PLATFORM_TENANT_ID` (default the home tenant when unset; a value
+  that is not a tenant id means no platform operator). It allows reading
   another organisation's admin views and `GET /api/tenant/platform/tenants`,
   and nothing else: writes are refused. A customer tenant can create a role
   of that name; it never counts.

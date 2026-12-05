@@ -189,6 +189,31 @@ test('KnowAll\'s platform operator may read another organisation, and only read'
   assert.equal(stranger.status, 403);
 });
 
+test('a set but invalid platform tenant means no platform operator, not the home tenant', async () => {
+  const saved = process.env.ZAPLIE_PLATFORM_TENANT_ID;
+  const operator = await token(HOME, { oid: OID(9), roles: ['Zaplie.PlatformOperator'] });
+  const actAs = { headers: { 'X-Zaplie-Act-As-Tenant': CUSTOMER } };
+  try {
+    // A typo in the setting fails closed: the role counts from no tenant.
+    for (const value of ['not-a-tenant', `${HOME}x`]) {
+      process.env.ZAPLIE_PLATFORM_TENANT_ID = value;
+      const read = await call('GET', '/directory/admin/people', operator, actAs);
+      assert.equal(read.status, 403, `platform tenant ${JSON.stringify(value)}`);
+      assert.equal((await call('GET', '/tenant/platform/tenants', operator)).status, 403);
+    }
+    // Unset or blank still means the home tenant.
+    for (const value of [undefined, '', '   ']) {
+      if (value === undefined) delete process.env.ZAPLIE_PLATFORM_TENANT_ID;
+      else process.env.ZAPLIE_PLATFORM_TENANT_ID = value;
+      const read = await call('GET', '/directory/admin/people', operator, actAs);
+      assert.equal(read.status, 200, `platform tenant ${JSON.stringify(value)}`);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.ZAPLIE_PLATFORM_TENANT_ID;
+    else process.env.ZAPLIE_PLATFORM_TENANT_ID = saved;
+  }
+});
+
 test('a malformed act-as tenant is refused, not ignored', async () => {
   const operator = await token(HOME, { oid: OID(9), roles: ['Zaplie.PlatformOperator'] });
   const plain = await token(CUSTOMER, { oid: OID(4) });

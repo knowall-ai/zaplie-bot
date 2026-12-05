@@ -99,8 +99,8 @@ deployable components in one repository:
   from the home tenant (`AAD_TENANT_ID`) and the tenants in
   `ZAPLIE_ALLOWED_TENANTS`. Admin checks are tenant-scoped (`adminRoles.js`:
   Zaplie.Admin or Global Administrator; Zaplie.PlatformOperator only from the
-  platform tenant, `ZAPLIE_PLATFORM_TENANT_ID`, default the home tenant,
-  read-only).
+  platform tenant, `ZAPLIE_PLATFORM_TENANT_ID`, default the home tenant; a
+  value that is not a tenant id means no platform operator; read-only).
 - **Tabs app**: routes `/feed`, `/users`, `/rewards`, `/wallet`, `/settings`
   (MSAL-guarded via `RequireAuth`, which also adds the signed-in person to
   the directory through `POST /api/wallet/users/me` on first use outside
