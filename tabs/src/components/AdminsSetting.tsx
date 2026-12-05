@@ -23,6 +23,7 @@ import {
   addGroupMember,
   canManageMembers,
   GraphPermissionMissingError,
+  GraphRefusedError,
   GroupMember,
   listGroupMembers,
   removeGroupMember,
@@ -32,6 +33,7 @@ type State =
   | { status: 'loading' }
   | { status: 'no-group'; tenant: TenantMe }
   | { status: 'no-permission'; tenant: TenantMe }
+  | { status: 'refused'; tenant: TenantMe }
   | { status: 'error'; message: string }
   | {
       status: 'ready';
@@ -43,9 +45,9 @@ type State =
 // Settings -> Admins (Zaplie admins only). The members of the organisation's
 // "Zaplie Admins" group, straight from Microsoft Graph with the signed-in
 // admin's own token: Entra is the single source of truth. Adding and removing
-// appear only when the tenant granted the optional GroupMember.ReadWrite.All
-// and Graph lets this admin manage the group; otherwise the list is read-only
-// with a link to Entra.
+// appear when the tenant granted the optional GroupMember.ReadWrite.All; Graph
+// checks this admin's right on the group when a change is submitted. Without
+// that permission the list is read-only with a link to Entra.
 const AdminsSettingList: FunctionComponent = () => {
   const { instance, accounts } = useMsal();
   // The account the API calls are made with (services/adminRole.ts).
@@ -72,6 +74,10 @@ const AdminsSettingList: FunctionComponent = () => {
         ]);
         setState({ status: 'ready', tenant, members, writable });
       } catch (error) {
+        if (error instanceof GraphRefusedError) {
+          setState({ status: 'refused', tenant });
+          return;
+        }
         if (error instanceof GraphPermissionMissingError) {
           setState({ status: 'no-permission', tenant });
           return;
@@ -110,7 +116,8 @@ const AdminsSettingList: FunctionComponent = () => {
       await load();
     } catch (error) {
       setActionError(
-        error instanceof GraphPermissionMissingError
+        error instanceof GraphRefusedError ||
+          error instanceof GraphPermissionMissingError
           ? 'Microsoft Graph refused: you cannot manage this group here. Change it in Entra instead.'
           : error instanceof Error
             ? error.message
@@ -164,6 +171,24 @@ const AdminsSettingList: FunctionComponent = () => {
             </span>
             An administrator has not granted Zaplie the GroupMember.Read.All
             permission. See the members in{' '}
+            <a
+              className={styles.link}
+              href={groupMembersLink(state.tenant.settings.adminsGroupId || '')}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Entra
+            </a>
+            .
+          </p>
+        ) : null}
+        {state.status === 'refused' ? (
+          <p className={styles.calloutWarning} data-testid="admins-refused">
+            <span className={styles.calloutTitle}>
+              Zaplie can&apos;t read the admins group
+            </span>
+            Microsoft Graph refused to show this group&apos;s members to your
+            account. See the members in{' '}
             <a
               className={styles.link}
               href={groupMembersLink(state.tenant.settings.adminsGroupId || '')}

@@ -1,13 +1,13 @@
 // filepath: tabs/backend/tenantConfig.js
 // Which Entra tenants (organisations) Zaplie serves, from the environment.
 //
-// Sign-in stays single-tenant until Ben approves customers: the app
-// registration is AzureADMyOrg, and ZAPLIE_ALLOWED_TENANTS is unset, so only
-// the home tenant (AAD_TENANT_ID, always accepted) is served. A token from
-// any tenant not listed is refused even when its signature is valid
-// (msalValidator.js). Adding a
-// tenant id here, after the registration becomes multi-tenant, is the one
-// switch that admits an organisation (docs/MULTI_TENANT.adoc).
+// Sign-in stays single-tenant until a customer organisation is admitted
+// (docs/MULTI_TENANT.adoc): the app registration is AzureADMyOrg, and
+// ZAPLIE_ALLOWED_TENANTS is unset, so only the home tenant (AAD_TENANT_ID,
+// always accepted) is served. A token from any tenant not listed is refused
+// even when its signature is valid (msalValidator.js). Adding a tenant id
+// here, after the registration becomes multi-tenant, is the one switch that
+// admits an organisation.
 const TENANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const normalizeTid = (value) => {

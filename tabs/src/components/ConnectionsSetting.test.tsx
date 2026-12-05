@@ -20,6 +20,7 @@ interface TestIdentity {
 interface MsalContextStub {
   instance: {
     acquireTokenSilent: (request: unknown) => Promise<{ idToken: string }>;
+    getActiveAccount?: () => unknown;
   };
   accounts: { homeAccountId: string }[];
 }
@@ -356,5 +357,27 @@ describe('ConnectionsSetting', () => {
 
     expect(window.location.search).toBe('');
     expect(mockToastSuccess).not.toHaveBeenCalled();
+  });
+  test('loads and links with the active account, not the first cached one', async () => {
+    const first = { homeAccountId: 'account-1' };
+    const active = { homeAccountId: 'account-2' };
+    mockGetMyIdentities.mockResolvedValue([]);
+    mockUseMsal.mockReturnValue({
+      instance: {
+        acquireTokenSilent: mockAcquireTokenSilent,
+        getActiveAccount: () => active,
+      },
+      accounts: [first, active],
+    });
+
+    await renderConnections();
+    await eventually(() => {
+      expect(mockGetMyIdentities).toHaveBeenCalled();
+    });
+
+    for (const [request] of mockAcquireTokenSilent.mock.calls) {
+      expect((request as { account: unknown }).account).toBe(active);
+    }
+    expect(mockAcquireTokenSilent).toHaveBeenCalled();
   });
 });

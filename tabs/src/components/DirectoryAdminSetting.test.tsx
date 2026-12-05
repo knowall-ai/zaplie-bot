@@ -894,4 +894,77 @@ describe('DirectoryAdminSetting and a change of account', () => {
     expect(mockLink).not.toHaveBeenCalled();
     expect(alertText()).toContain('account changed');
   });
+  test('Link wallets stops before the next person once the active account changed', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: [], people: [person, bea] });
+    let answerFirst: (value: unknown) => void = () => undefined;
+    mockLink
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            answerFirst = resolve;
+          }),
+      )
+      .mockResolvedValue({ person: bea, balanceSats: 0 });
+    await render();
+    await openDialog();
+    for (const name of ['Ada', 'Bea']) {
+      await setValue(
+        document.querySelector<HTMLInputElement>(
+          `input[aria-label="NWC connection for ${name}"]`,
+        )!,
+        NWC,
+      );
+    }
+
+    await act(async () => {
+      button('Link wallets').click();
+    });
+    expect(mockLink).toHaveBeenCalledTimes(1);
+    // Another tab signs in as someone else while Ada's link is pending.
+    switchTo(accountB);
+    await act(async () => {
+      answerFirst({ person, balanceSats: 0 });
+    });
+    await settle();
+
+    expect(mockLink).toHaveBeenCalledTimes(1);
+    expect(alertText()).toContain('account changed');
+    expect(
+      document.querySelector('[data-status="failed"]')?.textContent,
+    ).toContain('Bea');
+  });
+  test('a refresh made under another account is refused writes once the first account is back', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    twoAccounts();
+    mockList.mockResolvedValue({ provisioners: [], people: [linked] });
+    mockRemove.mockResolvedValue({ removed: true });
+    await render();
+    await openDialog();
+
+    // Another tab makes B active; closing Add people refreshes the list,
+    // which goes out with B's token and shows B's directory.
+    switchTo(accountB);
+    mockList.mockResolvedValue({ provisioners: [], people: [bea] });
+    await act(async () => {
+      button('Cancel').click();
+    });
+    await settle();
+    expect(rowOf(BEA)).not.toBe(null);
+
+    // A is active again: the list on screen is still B's.
+    switchTo(accountA);
+    await act(async () => {
+      rowOf(BEA)!
+        .querySelector<HTMLButtonElement>('[data-testid="remove-person"]')!
+        .click();
+    });
+    await act(async () => {
+      confirmButton('Remove from Zaplie').click();
+    });
+    await settle();
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(alertText()).toContain('account changed');
+  });
 });

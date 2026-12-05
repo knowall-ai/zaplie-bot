@@ -21,8 +21,8 @@ const { homeTenant } = require('./tenantConfig');
 const BALANCE_CACHE_MS = 30 * 1000;
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._~-]{16,128}$/;
 // The organisation an idempotency key belongs to: null for the home
-// organisation (and when no home tenant is configured), so its scopes keep
-// their original form (zapIdempotencyStore.js, scopeDigest).
+// organisation, so its scopes keep their original form
+// (zapIdempotencyStore.js, scopeDigest).
 const scopeTenant = () => {
   const tid = currentTenant();
   return tid && tid !== homeTenant() ? tid : null;

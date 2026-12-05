@@ -1,4 +1,8 @@
-import { listGroupMembers } from './graphAdmins';
+import {
+  GraphRefusedError,
+  listGroupMembers,
+  removeGroupMember,
+} from './graphAdmins';
 
 jest.mock('./msalClient', () => ({
   getMsalInstance: () => ({
@@ -45,5 +49,20 @@ describe('graphAdmins', () => {
     );
     const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
     expect(init.signal).toBeDefined();
+  });
+  test('a 403 on the members read is a refusal, not a missing permission', async () => {
+    mockFetch.mockResolvedValue({ ok: false, status: 403 });
+
+    await expect(listGroupMembers(GROUP)).rejects.toBeInstanceOf(
+      GraphRefusedError,
+    );
+  });
+
+  test("removing a member accepts Graph's 204", async () => {
+    const json = jest.fn();
+    mockFetch.mockResolvedValue({ ok: true, status: 204, json });
+
+    await expect(removeGroupMember(GROUP, 'id-1')).resolves.toBeUndefined();
+    expect(json).not.toHaveBeenCalled();
   });
 });

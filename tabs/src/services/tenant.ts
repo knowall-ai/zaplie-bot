@@ -1,6 +1,6 @@
 import { apiUrl } from './appLocation';
 import { apiRequestAt } from './wallet/gateway';
-import { graphToken } from './graphAdmins';
+import { graphRequest, graphToken } from './graphAdmins';
 
 // The organisation's own view of Zaplie (tabs/backend/tenantRoutes.js).
 const TENANT_BASE = apiUrl('/api/tenant');
@@ -47,19 +47,17 @@ export const groupMembersLink = (groupId: string): string =>
 /**
  * The organisation's display name from Microsoft Graph (GET /organization
  * needs only User.Read, which sign-in already has), or null when Graph is
- * unavailable: the page then shows the tenant id alone.
+ * unavailable or does not answer in time: the page then shows the tenant
+ * id alone.
  */
 export const getOrganizationName = async (): Promise<string | null> => {
   try {
     const token = await graphToken(['User.Read']);
-    const response = await fetch(
-      'https://graph.microsoft.com/v1.0/organization?$select=displayName',
-      { headers: { Authorization: `Bearer ${token}` } },
+    // The Graph helper's deadline covers the headers and the body.
+    const body = await graphRequest<{ value?: { displayName?: string }[] }>(
+      token,
+      '/organization?$select=displayName',
     );
-    if (!response.ok) return null;
-    const body = (await response.json()) as {
-      value?: { displayName?: string }[];
-    };
     return body.value?.[0]?.displayName?.trim() || null;
   } catch {
     return null;

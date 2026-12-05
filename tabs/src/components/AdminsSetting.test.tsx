@@ -40,8 +40,10 @@ jest.mock('../services/tenant', () => ({
 }));
 jest.mock('../services/graphAdmins', () => {
   class GraphPermissionMissingError extends Error {}
+  class GraphRefusedError extends Error {}
   return {
     GraphPermissionMissingError,
+    GraphRefusedError,
     listGroupMembers: (id: string) => mockList(id),
     canManageMembers: () => mockCanManage(),
     addGroupMember: (id: string, upn: string) => mockAdd(id, upn),
@@ -134,6 +136,25 @@ describe('AdminsSetting', () => {
     );
     expect(note?.textContent).toContain('GroupMember.Read.All');
     expect(note?.querySelector('a')?.getAttribute('href')).toContain(GROUP);
+  });
+
+  test('when Graph refuses the read it says so, not that the permission is missing', async () => {
+    const { GraphRefusedError } = jest.requireMock(
+      '../services/graphAdmins',
+    ) as {
+      GraphRefusedError: new () => Error;
+    };
+    mockGetTenantMe.mockResolvedValue(tenant(GROUP));
+    mockList.mockRejectedValue(new GraphRefusedError());
+    mockCanManage.mockResolvedValue(true);
+    await render();
+    const note = container.querySelector('[data-testid="admins-refused"]');
+    expect(note).not.toBe(null);
+    expect(note?.textContent).not.toContain('GroupMember.Read.All');
+    expect(note?.querySelector('a')?.getAttribute('href')).toContain(GROUP);
+    expect(
+      container.querySelector('[data-testid="admins-no-permission"]'),
+    ).toBe(null);
   });
 
   test('read-only when the write permission is missing', async () => {
