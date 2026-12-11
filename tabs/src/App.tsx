@@ -16,6 +16,7 @@ import Feed from './Feed';
 import Users from './Users';
 import './App.css';
 import Rewards from './Rewards';
+import Bounties from './Bounties';
 import Automations from './Automations';
 import Reports from './Reports';
 import Wallet from './Wallet';
@@ -35,6 +36,7 @@ function TitleUpdater() {
       '/feed': 'Feed - Zaplie',
       '/users': 'Users - Zaplie',
       '/rewards': 'Rewards - Zaplie',
+      '/bounties': 'Bounties - Zaplie',
       '/wallet': 'Wallet - Zaplie',
       '/login': 'Login - Zaplie',
       '/auth-start': 'Authenticating...',
@@ -89,6 +91,14 @@ function App({ pca }: AppProps) {
                 element={
                   <RequireAuth>
                     <Rewards />
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/bounties"
+                element={
+                  <RequireAuth>
+                    <Bounties />
                   </RequireAuth>
                 }
               />

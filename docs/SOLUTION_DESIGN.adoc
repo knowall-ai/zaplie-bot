@@ -608,6 +608,10 @@ per-request via HTTP Basic auth plus `siteURL`/`adminkey` query parameters.
 | `zap-records.json` under the portal backend's `ZAPLIE_DATA_DIR`
 | One record per payment Zaplie made (payment hash, both people by Entra id, amount, memo, reward details). The feed, leaderboards, reports and automation stats read it
 
+| Bounties
+| `bounties.json` under the portal backend's `ZAPLIE_DATA_DIR` (`tabs/backend/bountyStore.js`)
+| Title, description, prize, optional deadline, status (`open`, `awarding`, `awarded`, `cancelled`) and the winner by Entra id. A Zaplie.Admin creates, awards and cancels them (`/api/bounties`, `bountyRoutes.js`); everyone signed in reads them on the Bounties page. An award writes `awarding` (the intent) before it pays the prize from the Treasury through the automation-reward path (`payReward`, idempotency key `bounty-<id>`), so a retry replays the first payment instead of paying again. A payment that provably did not leave reopens the bounty; one whose outcome is unknown keeps it `awarding` until an operator reconciles the Treasury payment. The prize is capped by `REWARDS_MAX_AMOUNT_SATS`, and the payment is recorded in `zap-records.json` as a reward (`reward.source: 'bounty'`)
+
 | Transactions / Zaps
 | The zap records above, and each Allowance wallet's history over NWC
 | The feed and the leaderboard page the portal's `/payments` (the zap records)

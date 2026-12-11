@@ -81,6 +81,7 @@ app.use('/api/connections', require('./connectionsRoutes'));
 app.use('/api/webhook-keys', require('./webhookKeysRoutes'));
 app.use('/api/automations-stats', require('./automationsStatsRoutes'));
 app.use('/api/reports', require('./reportsRoutes'));
+app.use('/api/bounties', require('./bountyRoutes'));
 
 // Same reason: the manifest/callback routes are the admin's browser round trip
 // to GitHub and apply their own admin check, not the shared backend token.

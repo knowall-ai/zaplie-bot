@@ -1,0 +1,370 @@
+// The /api/bounties routes on a real Express app with stubbed MSAL and a
+// stubbed Treasury wallet behind the real payReward and idempotency store:
+// who may call what, what is refused, and that an award pays at most once.
+process.env.TAB_BACKEND_TOKEN = 'test-internal-token';
+process.env.AAD_TENANT_ID = 'test-tenant';
+process.env.AAD_CLIENT_ID = 'test-client';
+
+const assert = require('node:assert/strict');
+const { after, before, beforeEach, test } = require('node:test');
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+const express = require('express');
+
+const ADMIN_TOKEN = 'admin-token';
+const USER_TOKEN = 'user-token';
+const ADMIN_OID = '11111111-2222-3333-4444-555555555555';
+const WINNER = { oid: '00000000-0000-4000-8000-000000000001', displayName: 'Poppie', receive: { lightningAddress: 'poppie@wallet.example' } };
+const RUNNER_UP = { oid: '00000000-0000-4000-8000-000000000002', displayName: 'Ollie', receive: { lightningAddress: 'ollie@wallet.example' } };
+const NO_ADDRESS = { oid: '00000000-0000-4000-8000-000000000003', displayName: 'Pennie', receive: { lightningAddress: null } };
+const ADMIN_PERSON = { oid: ADMIN_OID, displayName: 'Admin', receive: { lightningAddress: 'admin@wallet.example' } };
+const PEOPLE = new Map([WINNER, RUNNER_UP, NO_ADDRESS, ADMIN_PERSON].map((person) => [person.oid, person]));
+
+const claimsFor = (token) => {
+  if (token !== ADMIN_TOKEN && token !== USER_TOKEN) throw new Error('invalid token');
+  return {
+    oid: token === ADMIN_TOKEN ? ADMIN_OID : '99999999-2222-3333-4444-555555555555',
+    roles: token === ADMIN_TOKEN ? ['Zaplie.Admin'] : [],
+  };
+};
+const validatorPath = require.resolve('./msalValidator');
+require.cache[validatorPath] = {
+  id: validatorPath,
+  filename: validatorPath,
+  loaded: true,
+  exports: {
+    verifyMsalPayload: async (token) => claimsFor(token),
+    verifyMsalToken: async (token) => claimsFor(token).oid,
+    verifyMsalClaims: async (token) => claimsFor(token),
+    extractBearerToken: (req) => {
+      const header = req.headers.authorization || '';
+      return header.startsWith('Bearer ') ? header.slice(7) : null;
+    },
+  },
+};
+
+const { createBountyRouter, validateBounty, awardKey } = require('./bountyRoutes');
+const { createBountyStore } = require('./bountyStore');
+const { createPayReward } = require('./walletGateway');
+const { createZapIdempotencyStore } = require('./zapIdempotencyStore');
+const { NwcPaymentRefused, NwcPaymentUnknown } = require('./nwcWallet');
+
+const NOW = Date.parse('2026-12-11T12:00:00Z');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-bounties-'));
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+let store;
+let payReward;
+let payments; // invoices the Treasury was asked to pay
+let recorded;
+let payBehavior; // (paymentRequest) => result, or throws
+let run = 0;
+
+const createStack = () => {
+  run += 1;
+  store = createBountyStore({ filePath: path.join(dir, `bounties-${run}.json`), now: () => NOW });
+  payments = [];
+  recorded = [];
+  payBehavior = () => ({ paymentHash: 'ee'.repeat(32) });
+  payReward = createPayReward({
+    findRecipient: async (oid) => PEOPLE.get(oid) || null,
+    treasuryWallet: () => ({
+      payInvoice: async (paymentRequest) => {
+        payments.push(paymentRequest);
+        return payBehavior(paymentRequest);
+      },
+    }),
+    createInvoiceForReward: async (recipient) => ({ paymentRequest: `lnbc1${recipient.oid.slice(-4)}` }),
+    recordReward: (entry) => recorded.push(entry),
+    idempotencyStore: createZapIdempotencyStore({ storePath: path.join(dir, `idempotency-${run}.json`) }),
+  });
+};
+
+const app = express();
+app.use(express.json());
+app.use(
+  '/api/bounties',
+  createBountyRouter({
+    store: () => store,
+    findPerson: async (oid) => PEOPLE.get(oid) || null,
+    payReward: (input) => payReward(input),
+    cap: () => 10000,
+    now: () => NOW,
+  }),
+);
+
+let server;
+let base;
+before(async () => {
+  await new Promise((resolve) => {
+    server = app.listen(0, '127.0.0.1', () => {
+      base = `http://127.0.0.1:${server.address().port}`;
+      resolve();
+    });
+  });
+});
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+});
+beforeEach(createStack);
+
+const call = (method, route, token, body) =>
+  new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : JSON.stringify(body);
+    const req = http.request(
+      `${base}/api/bounties${route}`,
+      {
+        method,
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+        },
+      },
+      (res) => {
+        let text = '';
+        res.on('data', (chunk) => {
+          text += chunk;
+        });
+        res.on('end', () => resolve({ status: res.statusCode, body: text ? JSON.parse(text) : null }));
+      },
+    );
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+
+const VALID = { title: 'Win the KnowAll quiz', description: 'Top score on Friday.', prizeSats: 2100, deadline: '2026-12-18' };
+
+const createBounty = async (overrides = {}) => {
+  const response = await call('POST', '/', ADMIN_TOKEN, { ...VALID, ...overrides });
+  assert.equal(response.status, 201, JSON.stringify(response.body));
+  return response.body.bounty;
+};
+
+test('everyone signed in reads the list; nobody reads it anonymously', async () => {
+  await createBounty();
+  assert.equal((await call('GET', '/')).status, 401);
+  const listed = await call('GET', '/', USER_TOKEN);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.bounties.length, 1);
+  assert.equal(listed.body.bounties[0].status, 'open');
+  assert.equal(listed.body.maxPrizeSats, 10000);
+  assert.equal(listed.body.bounties[0].createdBy, undefined, 'no admin id leaves the server');
+});
+
+test('a non-admin gets 403 on create, award and cancel, and nothing changes', async () => {
+  const bounty = await createBounty();
+  assert.equal((await call('POST', '/', USER_TOKEN, VALID)).status, 403);
+  assert.equal((await call('POST', `/${bounty.id}/award`, USER_TOKEN, { winnerOid: WINNER.oid })).status, 403);
+  assert.equal((await call('POST', `/${bounty.id}/cancel`, USER_TOKEN)).status, 403);
+  assert.equal((await call('POST', '/', null, VALID)).status, 401);
+  assert.equal((await call('POST', `/${bounty.id}/award`, null, { winnerOid: WINNER.oid })).status, 401);
+  assert.equal(payments.length, 0);
+  assert.equal(store.list().length, 1);
+  assert.equal(store.get(bounty.id).status, 'open');
+});
+
+test('validation: title, prize and deadline', async () => {
+  const refused = [
+    { title: '' },
+    { title: '   ' },
+    { title: 'x'.repeat(121) },
+    { title: 'two\nlines' },
+    { title: 42 },
+    { description: 'y'.repeat(2001) },
+    { description: 'bell\u0007' },
+    { prizeSats: 0 },
+    { prizeSats: -5 },
+    { prizeSats: 1.5 },
+    { prizeSats: '2100' },
+    { prizeSats: 10001 },
+    { prizeSats: Number.MAX_SAFE_INTEGER + 1 },
+    { deadline: '18/12/2026' },
+    { deadline: '2026-02-30' },
+    { deadline: '2026-12-10' },
+    { deadline: '2032-01-01' },
+    { extra: true },
+  ];
+  for (const overrides of refused) {
+    const response = await call('POST', '/', ADMIN_TOKEN, { ...VALID, ...overrides });
+    assert.equal(response.status, 400, `expected 400 for ${JSON.stringify(overrides).slice(0, 60)}`);
+  }
+  assert.equal(store.list().length, 0);
+
+  const ok = await createBounty({ title: `  ${'x'.repeat(120)}  `, description: undefined, deadline: null, prizeSats: 10000 });
+  assert.equal(ok.title, 'x'.repeat(120));
+  assert.equal(ok.description, '');
+  assert.equal(ok.deadline, null);
+  assert.equal((await createBounty({ deadline: '2026-12-11' })).deadline, '2026-12-11', 'today is allowed');
+});
+
+test('a malformed prize ceiling refuses a new bounty as 503', () => {
+  assert.throws(
+    () => validateBounty(VALID, { nowMs: NOW, cap: () => { throw new Error('REWARDS_MAX_AMOUNT_SATS must be a positive integer'); } }),
+    (error) => error.status === 503,
+  );
+});
+
+test('an award pays the winner once from the Treasury and closes the bounty', async () => {
+  const bounty = await createBounty();
+  const awarded = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(awarded.status, 200, JSON.stringify(awarded.body));
+  assert.equal(awarded.body.outcome, 'paid');
+  assert.equal(awarded.body.bounty.status, 'awarded');
+  assert.equal(awarded.body.bounty.award.winnerName, 'Poppie');
+  assert.equal(awarded.body.bounty.award.amountSats, 2100);
+  assert.ok(awarded.body.bounty.award.awardedAt);
+  assert.deepEqual(payments, ['lnbc10001']);
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].amountSats, 2100);
+  assert.equal(recorded[0].memo, 'Bounty: Win the KnowAll quiz');
+  assert.deepEqual(recorded[0].reward, { source: 'bounty', eventType: 'bounty' });
+
+  // A second award, for anyone, never pays again.
+  const again = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.code, 'ALREADY_AWARDED');
+  const other = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: RUNNER_UP.oid });
+  assert.equal(other.status, 409);
+  assert.equal((await call('POST', `/${bounty.id}/cancel`, ADMIN_TOKEN)).status, 409);
+  assert.equal(payments.length, 1);
+});
+
+test('a double click pays once', async () => {
+  const bounty = await createBounty();
+  let releasePayment;
+  const gate = new Promise((resolve) => {
+    releasePayment = resolve;
+  });
+  payBehavior = async () => {
+    await gate;
+    return { paymentHash: 'ee'.repeat(32) };
+  };
+  const first = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  // The first click has recorded its intent and is waiting on the wallet.
+  while (payments.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  const second = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  const third = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: RUNNER_UP.oid });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  releasePayment();
+  const results = await Promise.all([first, second, third]);
+  assert.equal(results[0].status, 200);
+  assert.ok([200, 409].includes(results[1].status), `second click: ${results[1].status}`);
+  assert.equal(results[2].status, 409, 'a different winner mid-award is refused');
+  assert.equal(payments.length, 1);
+  assert.equal(store.get(bounty.id).status, 'awarded');
+  assert.equal(store.get(bounty.id).award.winnerOid, WINNER.oid);
+});
+
+test('a winner with no receive target is refused before any intent is recorded', async () => {
+  const bounty = await createBounty();
+  const refused = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: NO_ADDRESS.oid });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, 'NO_RECEIVE_TARGET');
+  assert.match(refused.body.error, /Pennie has not set up where they receive/);
+  assert.equal(store.get(bounty.id).status, 'open');
+  assert.equal(store.get(bounty.id).award, null);
+  assert.equal(payments.length, 0);
+
+  assert.equal((await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: '00000000-0000-4000-8000-0000000000ff' })).status, 404);
+  assert.equal((await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: 'poppie@wallet.example' })).status, 400);
+  assert.equal((await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid, amountSats: 1 })).status, 400);
+  assert.equal((await call('POST', '/00000000-0000-4000-8000-000000000999/award', ADMIN_TOKEN, { winnerOid: WINNER.oid })).status, 404);
+});
+
+test('an admin cannot award a bounty to themselves', async () => {
+  const bounty = await createBounty();
+  const refused = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: ADMIN_OID });
+  assert.equal(refused.status, 409);
+  assert.equal(store.get(bounty.id).status, 'open');
+  assert.equal(payments.length, 0);
+});
+
+test('a refused payment shows the error and leaves the bounty open; a retry then pays once', async () => {
+  const bounty = await createBounty();
+  payBehavior = () => {
+    throw new NwcPaymentRefused('The wallet does not have enough sats for this payment.', 'INSUFFICIENT_BALANCE');
+  };
+  const failed = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(failed.status, 409);
+  assert.equal(failed.body.outcome, 'not_paid');
+  assert.match(failed.body.error, /not paid: The wallet does not have enough sats/);
+  assert.match(failed.body.error, /still open/);
+  assert.equal(failed.body.bounty.status, 'open');
+  assert.match(failed.body.bounty.note, /Award to Poppie failed/);
+  assert.equal(store.get(bounty.id).status, 'open');
+
+  // Open again: it can be cancelled, or awarded (even to someone else).
+  payBehavior = () => ({ paymentHash: 'ee'.repeat(32) });
+  const retried = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: RUNNER_UP.oid });
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  assert.equal(retried.body.bounty.award.winnerName, 'Ollie');
+  assert.equal(retried.body.bounty.note, null);
+  assert.equal(recorded.length, 1);
+});
+
+test('a payment with an unknown outcome locks the bounty to its winner and never pays twice', async () => {
+  const bounty = await createBounty();
+  payBehavior = () => {
+    throw new NwcPaymentUnknown('no answer from the wallet');
+  };
+  const unknown = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(unknown.status, 503);
+  assert.equal(unknown.body.outcome, 'unknown');
+  assert.equal(unknown.body.bounty.status, 'awarding');
+  assert.match(unknown.body.error, /Do not award it again/);
+
+  payBehavior = () => ({ paymentHash: 'ee'.repeat(32) });
+  assert.equal((await call('POST', `/${bounty.id}/cancel`, ADMIN_TOKEN)).status, 409);
+  const other = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: RUNNER_UP.oid });
+  assert.equal(other.status, 409);
+  assert.equal(other.body.code, 'AWARD_IN_PROGRESS');
+  const retry = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(retry.status, 503, 'the same award replays the unknown outcome');
+  assert.equal(payments.length, 1, 'the Treasury was asked to pay once');
+  assert.equal(store.get(bounty.id).status, 'awarding');
+});
+
+test('a crash after paying but before closing the bounty is finished by a retry, not paid again', async () => {
+  const bounty = await createBounty();
+  // The intent was written and the payment went through; the process died
+  // before the bounty was marked awarded.
+  store.beginAward(bounty.id, { winnerOid: WINNER.oid, winnerName: 'Poppie' });
+  await payReward({
+    recipientOid: WINNER.oid,
+    recipientLabel: 'Poppie',
+    amountSats: 2100,
+    memo: 'Bounty: Win the KnowAll quiz',
+    reward: { source: 'bounty', eventType: 'bounty' },
+    idempotencyKey: awardKey(bounty.id),
+  });
+  assert.equal(payments.length, 1);
+  assert.equal(store.get(bounty.id).status, 'awarding');
+
+  const retry = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.equal(retry.body.bounty.status, 'awarded');
+  assert.equal(payments.length, 1);
+});
+
+test('an admin cancels an open bounty without paying; a cancelled one cannot be awarded', async () => {
+  const bounty = await createBounty();
+  assert.equal((await call('POST', `/${bounty.id}/cancel`, ADMIN_TOKEN, { reason: 'x' })).status, 400);
+  const cancelled = await call('POST', `/${bounty.id}/cancel`, ADMIN_TOKEN);
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.body.bounty.status, 'cancelled');
+  assert.ok(cancelled.body.bounty.cancelledAt);
+  assert.equal((await call('POST', `/${bounty.id}/cancel`, ADMIN_TOKEN)).status, 409);
+  const award = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(award.status, 409);
+  assert.equal(payments.length, 0);
+});
+
+test('an unreadable bounty file is an error, never an empty list', async () => {
+  fs.writeFileSync(path.join(dir, `bounties-${run}.json`), '{ broken');
+  const response = await call('GET', '/', USER_TOKEN);
+  assert.equal(response.status, 500);
+  assert.equal(response.body.error, 'bounties are unavailable');
+});

@@ -247,8 +247,9 @@ unit too:
 
 . Stop the portal backend before copying.
 . Copy `people.json` (the people directory), `zap-records.json` (Zaplie's
-  record of every zap and reward) and `lnbits-zap-idempotency.json` (the
-  portal's payment keys) together with the other JSON stores in that
+  record of every zap and reward), `bounties.json` (bounties and their
+  awards) and `lnbits-zap-idempotency.json` (the portal's payment keys,
+  including each bounty award's) together with the other JSON stores in that
   directory; never copy `.lock` or `.tmp` artifacts.
 . Keep `ZAPLIE_STORE_KEY` with the backup, but not in it. The NWC
   connections in `people.json` are sealed with that key, and in a deployed
