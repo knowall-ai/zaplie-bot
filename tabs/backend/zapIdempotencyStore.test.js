@@ -290,3 +290,26 @@ test('release leaves a lock that is no longer the one it took', async (t) => {
   assert.equal(fs.existsSync(lockPath), true);
   assert.equal(fs.statSync(lockPath).ino, swappedIno);
 });
+
+test('a replay-only begin answers a stored key and refuses a missing one without writing or pruning', async (t) => {
+  const storePath = tempStore(t, 'zaplie-replay-only-');
+  let nowMs = Date.parse('2026-11-01T00:00:00Z');
+  const store = createZapIdempotencyStore({ storePath, now: () => new Date(nowMs).toISOString() });
+  const scope = scopeFor('replay-only-key-0001');
+  const result = { payment_hash: 'ab'.repeat(32), checking_id: 'ab'.repeat(32) };
+
+  await assert.rejects(
+    store.begin({ scope, requestHash: hashFor(5), replayOnly: true }),
+    (error) => error.code === 'REPLAY_UNAVAILABLE',
+  );
+  assert.equal(fs.existsSync(storePath), false, 'nothing is written for a refused replay');
+
+  assert.equal((await store.begin({ scope, requestHash: hashFor(5) })).state, 'started');
+  await store.complete({ scope, requestHash: hashFor(5), result });
+  // Past its TTL but not pruned yet: replay-only still replays it, and never
+  // prunes it (only new work prunes).
+  nowMs += 40 * 86_400_000;
+  assert.deepEqual(await store.begin({ scope, requestHash: hashFor(5), replayOnly: true }), { state: 'replay', result });
+  assert.ok(readRecords(storePath)[scope]);
+  assert.equal((await store.inspect({ scope })).state, 'succeeded');
+});

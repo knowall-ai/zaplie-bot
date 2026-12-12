@@ -91,7 +91,7 @@ deployable components in one repository:
   resolved server-side from their Entra id to their registered Lightning
   address; never a client-supplied invoice or address, never the sender.
   `functions/services/lnbitsService.ts` is legacy (#438).
-- **Tabs app**: routes `/feed`, `/users`, `/rewards`, `/wallet`, `/settings`
+- **Tabs app**: routes `/feed`, `/users`, `/rewards`, `/bounties`, `/wallet`, `/settings`
   (MSAL-guarded via `RequireAuth`, which also adds the signed-in person to
   the directory through `POST /api/wallet/users/me` on first use outside
   Teams; the Wallet page registers where they receive, and Settings lets a

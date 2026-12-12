@@ -393,7 +393,10 @@ const keyReused = () =>
 const createIdempotentPayer = (idempotencyStore) => {
   const inFlight = new Map();
 
-  return async ({ scope, requestHash, prepare, onAttempted = () => {} }) => {
+  // replayOnly: answer only from a key already on file, never start new work.
+  // Decided by the store under the same lock as the replay itself, so a key
+  // pruned or lost after any earlier check refuses instead of paying.
+  return async ({ scope, requestHash, prepare, onAttempted = () => {}, replayOnly = false }) => {
     const active = inFlight.get(scope);
     if (active) {
       if (active.requestHash !== requestHash) throw keyReused();
@@ -403,9 +406,17 @@ const createIdempotentPayer = (idempotencyStore) => {
     const operation = (async () => {
       let idempotency;
       try {
-        idempotency = await idempotencyStore.begin({ scope, requestHash });
+        idempotency = await idempotencyStore.begin({ scope, requestHash, ...(replayOnly ? { replayOnly: true } : {}) });
       } catch (error) {
         if (error instanceof ZapIdempotencyError && error.code === 'IDEMPOTENCY_KEY_REUSED') throw keyReused();
+        if (error instanceof ZapIdempotencyError && error.code === 'REPLAY_UNAVAILABLE') {
+          // Nothing was attempted, but the earlier attempt this replays may
+          // have paid: never 'not_paid', which would invite a fresh payment.
+          throw Object.assign(
+            new WalletGatewayError('No stored payment outcome to replay for this key', 409, { expose: true }),
+            { code: 'REPLAY_UNAVAILABLE', paymentOutcome: 'unknown' },
+          );
+        }
         throw error;
       }
       if (idempotency.state === 'replay') return idempotency.result;
@@ -609,7 +620,17 @@ const createPayReward = ({
 } = {}) => {
   const pay = createIdempotentPayer(idempotencyStore);
 
-  return async ({ recipientOid: oidInput, recipientLabel, amountSats, memo, reward = {}, idempotencyKey }) => {
+  // replayOnly (bounty resumes): replay the key's stored outcome or refuse
+  // with code REPLAY_UNAVAILABLE; never pays. Off for every other caller.
+  const payRewardOnce = async ({
+    recipientOid: oidInput,
+    recipientLabel,
+    amountSats,
+    memo,
+    reward = {},
+    idempotencyKey,
+    replayOnly = false,
+  }) => {
     const recipientOid = normalizeOid(oidInput);
     if (
       !recipientOid ||
@@ -624,6 +645,7 @@ const createPayReward = ({
     return pay({
       scope: idempotencyStore.scopeDigest({ aadObjectId: TREASURY_SCOPE, idempotencyKey }),
       requestHash: idempotencyStore.requestDigest({ recipientUserId: recipientOid, amount: amountSats, memo }),
+      replayOnly: replayOnly === true,
       // Errors thrown here, before the payment, release the key: not_paid. The
       // ceiling is read here, after the key, so a reward already paid replays
       // as paid after REWARDS_MAX_AMOUNT_SATS is lowered or broken.
@@ -663,6 +685,12 @@ const createPayReward = ({
       },
     });
   };
+  // What the store knows about one reward key, without starting work:
+  // { state, prunableAtMs } or null when the key is absent (never used,
+  // released, or a success pruned after ZAP_IDEMPOTENCY_TTL_DAYS).
+  payRewardOnce.keyState = (idempotencyKey) =>
+    idempotencyStore.inspect({ scope: idempotencyStore.scopeDigest({ aadObjectId: TREASURY_SCOPE, idempotencyKey }) });
+  return payRewardOnce;
 };
 
 const payReward = createPayReward();

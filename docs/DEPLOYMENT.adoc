@@ -247,8 +247,9 @@ unit too:
 
 . Stop the portal backend before copying.
 . Copy `people.json` (the people directory), `zap-records.json` (Zaplie's
-  record of every zap and reward) and `lnbits-zap-idempotency.json` (the
-  portal's payment keys) together with the other JSON stores in that
+  record of every zap and reward), `bounties.json` (bounties and their
+  awards) and `lnbits-zap-idempotency.json` (the portal's payment keys,
+  including each bounty award's) together with the other JSON stores in that
   directory; never copy `.lock` or `.tmp` artifacts.
 . Keep `ZAPLIE_STORE_KEY` with the backup, but not in it. The NWC
   connections in `people.json` are sealed with that key, and in a deployed
@@ -270,6 +271,14 @@ unit too:
   is correct beside older copies of the other stores: every key paid since
   the backup still replays its first answer, and every reward queued since
   is still queued.
+. Put the current `bounties.json` back over the restored one the same way,
+  if it still reads (valid JSON with a `bounties` list at the top). Never
+  move it backward by choice: a bounty only ever moves forward (`open` to
+  `awarding` to `awarded`, or to `cancelled`), so the current file is
+  correct, and an older one shows a bounty awarded since the backup as
+  `open` again, which an admin could award, and pay, a second time. The
+  bot's ledgers do not record bounty payments: none of the bot-ledger
+  checks in this list covers them.
 . If the current `pending-rewards.json` was lost or does not read, the
   rewards queued since the backup are gone from the portal, and the bot
   does not queue them again: it holds each as `pending` in
@@ -337,6 +346,17 @@ unit too:
   that is there is a queued reward: do not send it again.
   A lost `bot-reward-budget.json` starts empty, so reserve the whole cap for
   the current period before the bot starts (<<The reward budget ledger>>).
+. If the current `bounties.json` or the current
+  `lnbits-zap-idempotency.json` was lost or does not read, reconcile the
+  bounties before the portal starts, so no award is made before the check.
+  For each bounty the file now in place shows as `open` or `awarding`, look
+  in the Treasury wallet for a payment of its `prizeSats` with the memo
+  `Bounty: <title>`, from one hour before the backup was taken onward (for
+  an `awarding` one, from one hour before its `award.startedAt`). Mark each
+  one that was paid as awarded, and each `awarding` one that was not as
+  open, as <<Reconciling a bounty award>> describes. Without its payment
+  key the portal refuses to resume an `awarding` bounty (below), but it
+  cannot tell that an `open` one was paid after the backup.
 . Start the portal. Redo at once what the older files undid, removals
   first: a person removed since the backup is back in `people.json` with
   their wallet link (remove them again in Settings), and a webhook key
@@ -389,6 +409,57 @@ Each ledger sweeps its own `.tmp` files older than an hour once, when the bot
 starts, so a crash between writing a temporary and renaming it cannot
 accumulate ledger snapshots on the share; nothing younger is touched, because
 it may belong to a write in flight.
+
+==== Reconciling a bounty award
+
+An award writes the bounty as `awarding` (the winner, `award.startedAt`)
+before it pays the prize from the Treasury, under the payment key
+`bounty-<id>` in the portal's `lnbits-zap-idempotency.json`
+(`tabs/backend/bountyRoutes.js`). Resuming an `awarding` bounty is
+replay-only: the portal answers from that key's stored outcome, or refuses,
+and decides which under the key file's lock, so it never pays a resumed
+award again. It answers `NEEDS_RECONCILIATION` when the key is not on file
+(pruned `ZAP_IDEMPOTENCY_TTL_DAYS` after the payment settled, default 30,
+lost in a restore, or never written), or is within a day of being pruned,
+and "may have been paid" after a payment whose outcome is unknown. Either
+way the bounty stays `awarding` and locked to that winner (no other winner,
+no cancel). An operator settles it:
+
+. Look in the Treasury wallet for a payment of the bounty's `prizeSats`
+  with the memo `Bounty: <title>`, from one hour before `award.startedAt`
+  onward. `zap-records.json` holds the payment hash of each paid one.
+. Stop the portal and keep a copy of `bounties.json` and
+  `lnbits-zap-idempotency.json`.
+. *Paid:* in `bounties.json` set `status` to `awarded`, `award.awardedAt` to
+  the payment time (ISO 8601) and `award.paymentHash` to its hash; for a
+  bounty found `open` after a restore, also set `award` to the winner
+  (`winnerOid`, `winnerName`; the recipient of the payment). Leave the
+  bounty's entry in `lnbits-zap-idempotency.json` as it is.
+. *Not paid* (the wallet shows no payment, and none can still be in
+  flight): in `bounties.json` set `status` to `open`, `award` to `null` and
+  `note` to `null`, *and* remove the bounty's entry from
+  `lnbits-zap-idempotency.json`. That entry is still `pending`, `failed` or
+  `outcome_unknown`, and while it is there a fresh award of the bounty is
+  refused before any payment (payment in progress, or "may have been
+  paid") and the bounty goes straight back to `awarding`. The entry is
+  filed under the Treasury scope digest of `bounty-<id>` (the payer
+  `treasury` is `TREASURY_SCOPE` in `tabs/backend/walletGateway.js`). In
+  the portal's deployed folder (`tabs/backend`), print it with the repo's
+  own helper and remove it with `jq`:
++
+[source,bash]
+----
+digest=$(node -e "console.log(require('./zapIdempotencyStore').scopeDigest({ aadObjectId: 'treasury', idempotencyKey: 'bounty-' + process.argv[1] }))" <bounty id>)
+keys="$ZAPLIE_DATA_DIR/lnbits-zap-idempotency.json"
+jq --arg k "$digest" '.records[$k].state' "$keys"   # must not be "succeeded"
+jq --arg k "$digest" 'del(.records[$k])' "$keys" > "$keys.new" && mv "$keys.new" "$keys"
+----
++
+A `succeeded` entry means the prize was paid: go back to the *Paid* step
+and leave the entry. `null` means there is no entry to remove.
+. *Still uncertain:* change nothing. Leave the bounty `awarding` and its
+  entry in place until the wallet answers either way.
+. Start the portal.
 
 ==== Rolling the bot back
 
