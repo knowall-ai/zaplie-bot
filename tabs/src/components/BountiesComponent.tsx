@@ -1,4 +1,10 @@
-import React, { useCallback, useContext, useEffect, useState } from 'react';
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useMsal } from '@azure/msal-react';
 import styles from './BountiesComponent.module.css';
 import settingStyles from './setting.module.css';
@@ -192,15 +198,26 @@ interface BountyCardProps {
   unit: string;
   isAdmin: boolean;
   people: DirectoryPerson[] | null;
+  peopleFailed: boolean;
   onChanged: (bounty: Bounty) => void;
+  onReload: () => void;
 }
+
+// The bounty's state from a failed request's body, when the backend sent one.
+const bountyFromError = (error: unknown): Bounty | null => {
+  const details = (error as { details?: { bounty?: unknown } } | null)?.details;
+  const bounty = details?.bounty as Bounty | undefined;
+  return bounty && typeof bounty.id === 'string' ? bounty : null;
+};
 
 const BountyCard: React.FC<BountyCardProps> = ({
   bounty,
   unit,
   isAdmin,
   people,
+  peopleFailed,
   onChanged,
+  onReload,
 }) => {
   const [winnerOid, setWinnerOid] = useState('');
   const [busy, setBusy] = useState(false);
@@ -226,6 +243,14 @@ const BountyCard: React.FC<BountyCardProps> = ({
       onChanged(updated);
     } catch (awardError) {
       setError(errorMessage(awardError, 'The prize could not be paid.'));
+      // The server may have moved on (paying, paid, or reopened after a
+      // refusal): show its state, or fetch it. Never pay again from here.
+      const latest = bountyFromError(awardError);
+      if (latest) {
+        onChanged(latest);
+      } else {
+        onReload();
+      }
     } finally {
       setBusy(false);
     }
@@ -289,7 +314,11 @@ const BountyCard: React.FC<BountyCardProps> = ({
             disabled={busy || people === null}
           >
             <option value="">
-              {people === null ? 'Loading people…' : 'Choose the winner'}
+              {people !== null
+                ? 'Choose the winner'
+                : peopleFailed
+                  ? 'People could not be loaded'
+                  : 'Loading people…'}
             </option>
             {(people || []).map(person => (
               <option
@@ -343,15 +372,40 @@ const BountiesComponent: React.FC = () => {
   const [maxPrizeSats, setMaxPrizeSats] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [people, setPeople] = useState<DirectoryPerson[] | null>(null);
+  const [peopleError, setPeopleError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  // Only the newest list request may apply its answer, and changes made on
+  // this page while it was in flight (a bounty created, awarded or
+  // cancelled) win over it: its answer may predate them.
+  const loadSeq = useRef(0);
+  const changedDuringLoad = useRef(new Map<string, Bounty>());
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    changedDuringLoad.current = new Map();
     setLoadError(null);
     try {
       const list = await listBounties();
-      setBounties(list.bounties);
+      if (!mounted.current || seq !== loadSeq.current) return;
+      const changed = changedDuringLoad.current;
+      const merged = list.bounties.map(
+        bounty => changed.get(bounty.id) ?? bounty,
+      );
+      const created = Array.from(changed.values()).filter(
+        bounty => !list.bounties.some(listed => listed.id === bounty.id),
+      );
+      setBounties([...created, ...merged]);
       setMaxPrizeSats(list.maxPrizeSats);
     } catch (error) {
+      if (!mounted.current || seq !== loadSeq.current) return;
       setLoadError(errorMessage(error, 'Bounties could not be loaded.'));
     }
   }, []);
@@ -360,29 +414,33 @@ const BountiesComponent: React.FC = () => {
     void load();
   }, [load]);
 
-  // Only an admin picks winners, so only an admin loads the directory.
-  useEffect(() => {
-    if (!isAdmin) return;
-    let active = true;
-    listDirectoryPeople()
-      .then(view => {
-        if (active) {
-          setPeople(
-            [...view.people].sort((a, b) =>
-              a.displayName.localeCompare(b.displayName),
-            ),
-          );
-        }
-      })
-      .catch(() => {
-        if (active) setPeople([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [isAdmin]);
+  // Only an admin picks winners, so only an admin loads the directory. A
+  // failure is said, with a retry: it is not an empty directory.
+  const loadPeople = useCallback(async () => {
+    setPeople(null);
+    setPeopleError(null);
+    try {
+      const view = await listDirectoryPeople();
+      if (!mounted.current) return;
+      setPeople(
+        [...view.people].sort((a, b) =>
+          a.displayName.localeCompare(b.displayName),
+        ),
+      );
+    } catch (error) {
+      if (!mounted.current) return;
+      setPeopleError(
+        errorMessage(error, 'The people directory could not be loaded.'),
+      );
+    }
+  }, []);
 
-  const replace = (updated: Bounty) =>
+  useEffect(() => {
+    if (isAdmin) void loadPeople();
+  }, [isAdmin, loadPeople]);
+
+  const replace = (updated: Bounty) => {
+    changedDuringLoad.current.set(updated.id, updated);
     setBounties(current =>
       current
         ? current.some(bounty => bounty.id === updated.id)
@@ -390,6 +448,7 @@ const BountiesComponent: React.FC = () => {
           : [updated, ...current]
         : [updated],
     );
+  };
 
   const open = (bounties || []).filter(
     bounty => bounty.status === 'open' || bounty.status === 'awarding',
@@ -456,11 +515,27 @@ const BountiesComponent: React.FC = () => {
                 unit={unit}
                 isAdmin={isAdmin}
                 people={people}
+                peopleFailed={peopleError !== null}
                 onChanged={replace}
+                onReload={() => void load()}
               />
             ))}
           </div>
         )}
+        {isAdmin && peopleError ? (
+          <div>
+            <p className={settingStyles.errorText} role="alert">
+              Winners cannot be picked: {peopleError}
+            </p>
+            <button
+              type="button"
+              className={settingStyles.secondaryButton}
+              onClick={() => void loadPeople()}
+            >
+              Reload people
+            </button>
+          </div>
+        ) : null}
       </section>
 
       <section

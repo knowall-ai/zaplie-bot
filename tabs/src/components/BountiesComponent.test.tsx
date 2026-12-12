@@ -224,39 +224,209 @@ describe('BountiesComponent', () => {
     }
   });
 
-  test('a failed award shows the error and keeps the bounty open', async () => {
+  const pickWinnerAndAward = async () => {
+    await eventually(() => {
+      expect(
+        container.querySelector(`option[value="${POPPIE}"]`),
+      ).not.toBeNull();
+    });
+    const select = container.querySelector('select') as HTMLSelectElement;
+    await act(async () => {
+      select.value = POPPIE;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {
+      button('Award')?.click();
+    });
+  };
+
+  const rejection = (message: string, details?: unknown) =>
+    Object.assign(new Error(message), { details });
+
+  test('a refused (not_paid) award shows the error and keeps the bounty open', async () => {
     mockIsZaplieAdmin.mockReturnValue(true);
     const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true);
     mockAwardBounty.mockRejectedValue(
-      new Error(
-        'The prize was not paid: The wallet budget for this period is used up.. The bounty is still open.',
+      rejection(
+        'The prize was not paid: The wallet budget for this period is used up. The bounty is still open.',
+        {
+          outcome: 'not_paid',
+          bounty: {
+            ...openBounty,
+            note: 'Award to Poppie failed: budget used up',
+          },
+        },
       ),
     );
     try {
       await renderBounties();
-      await eventually(() => {
-        expect(
-          container.querySelector(`option[value="${POPPIE}"]`),
-        ).not.toBeNull();
-      });
-      const select = container.querySelector('select') as HTMLSelectElement;
-      await act(async () => {
-        select.value = POPPIE;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      });
-      await act(async () => {
-        button('Award')?.click();
-      });
+      await pickWinnerAndAward();
       await eventually(() => {
         expect(
           container.querySelector('[role="alert"]')?.textContent,
         ).toContain('The prize was not paid');
       });
       expect(button('Award')).toBeDefined();
-      expect(container.textContent).toContain('Win the KnowAll quiz');
+      expect(container.textContent).toContain('Award to Poppie failed');
+      expect(mockAwardBounty).toHaveBeenCalledTimes(1);
+      // The state came with the error: no reload needed.
+      expect(mockListBounties).toHaveBeenCalledTimes(1);
     } finally {
       confirmSpy.mockRestore();
     }
+  });
+
+  test('an award with an unknown outcome shows the locked state and offers no second award', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    mockAwardBounty.mockRejectedValue(
+      rejection('The prize may have been paid. Do not award it again.', {
+        outcome: 'unknown',
+        bounty: {
+          ...openBounty,
+          status: 'awarding',
+          award: {
+            winnerOid: POPPIE,
+            winnerName: 'Poppie',
+            awardedAt: null,
+            amountSats: 2100,
+          },
+        },
+      }),
+    );
+    try {
+      await renderBounties();
+      await pickWinnerAndAward();
+      await eventually(() => {
+        expect(container.textContent).toContain('Payment pending');
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Do not award it again',
+      );
+      expect(button('Award')).toBeUndefined();
+      expect(button('Cancel bounty')).toBeUndefined();
+      expect(mockAwardBounty).toHaveBeenCalledTimes(1);
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  test('a failed award without a state (a timeout) reloads the list instead of retrying', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    mockAwardBounty.mockRejectedValue(
+      new Error('Request timed out after 90000ms'),
+    );
+    try {
+      await renderBounties();
+      await eventually(() => {
+        expect(mockListBounties).toHaveBeenCalledTimes(1);
+      });
+      // Meanwhile the payment went through on the server.
+      mockListBounties.mockResolvedValue({
+        bounties: [
+          {
+            ...openBounty,
+            status: 'awarded',
+            award: {
+              winnerOid: POPPIE,
+              winnerName: 'Poppie',
+              awardedAt: '2026-12-11T12:30:00.000Z',
+              amountSats: 2100,
+            },
+          },
+        ],
+        maxPrizeSats: 10000,
+      });
+      await pickWinnerAndAward();
+      await eventually(() => {
+        expect(mockListBounties).toHaveBeenCalledTimes(2);
+        expect(container.textContent).toContain('No open bounties right now.');
+      });
+      expect(mockAwardBounty).toHaveBeenCalledTimes(1);
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  test('a bounty created while the first list is loading is not wiped by it', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    let answerList: (value: unknown) => void = () => undefined;
+    mockListBounties.mockReturnValueOnce(
+      new Promise(resolve => {
+        answerList = resolve;
+      }),
+    );
+    const created: Bounty = {
+      ...openBounty,
+      id: 'b-new',
+      title: 'Brand new bounty',
+    };
+    mockCreateBounty.mockResolvedValue({ bounty: created });
+    try {
+      await renderBounties();
+      await act(async () => {
+        button('New bounty')?.click();
+      });
+      const setValue = (id: string, value: string) => {
+        const input = container.querySelector(`#${id}`) as HTMLInputElement;
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )?.set;
+        setter?.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      await act(async () => {
+        setValue('bounty-title', 'Brand new bounty');
+        setValue('bounty-prize', '2100');
+      });
+      await act(async () => {
+        button('Create bounty')?.click();
+      });
+      await eventually(() => {
+        expect(mockCreateBounty).toHaveBeenCalledTimes(1);
+        expect(container.textContent).toContain('Brand new bounty');
+      });
+      // The list answers now, with what the server had before the create.
+      await act(async () => {
+        answerList({ bounties: [openBounty], maxPrizeSats: 10000 });
+      });
+      await settle();
+      expect(container.textContent).toContain('Brand new bounty');
+      expect(container.textContent).toContain('Win the KnowAll quiz');
+    } finally {
+      answerList({ bounties: [], maxPrizeSats: 10000 });
+    }
+  });
+
+  test('a failed directory request says so and can be retried', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    const people = await mockListDirectoryPeople();
+    mockListDirectoryPeople.mockRejectedValueOnce(
+      new Error('the Zaplie directory is unavailable'),
+    );
+    await renderBounties();
+    await eventually(() => {
+      expect(
+        Array.from(container.querySelectorAll('[role="alert"]')).some(alert =>
+          alert.textContent?.includes(
+            'Winners cannot be picked: the Zaplie directory is unavailable',
+          ),
+        ),
+      ).toBe(true);
+    });
+    expect(container.textContent).toContain('People could not be loaded');
+    mockListDirectoryPeople.mockResolvedValue(people);
+    await act(async () => {
+      button('Reload people')?.click();
+    });
+    await eventually(() => {
+      expect(
+        container.querySelector(`option[value="${POPPIE}"]`),
+      ).not.toBeNull();
+    });
+    expect(container.textContent).not.toContain('Winners cannot be picked');
   });
 
   test('a load failure says so and offers a retry', async () => {

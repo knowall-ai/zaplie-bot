@@ -75,16 +75,23 @@ export const apiRequestAt = async <T>(
     }
     if (!response.ok) {
       let message = `Request failed with status ${response.status}`;
+      let details: unknown;
       try {
         const body = (await Promise.race([response.json(), deadline])) as {
           error?: string;
         };
         if (body.error) message = body.error;
+        details = body;
       } catch {
         if (controller.signal.aborted) throw timedOut();
         // Keep the status-only message for a non-JSON response.
       }
-      throw new Error(message);
+      // The parsed error body rides along for callers that need more than
+      // the message (a bounty award returns the bounty's new state).
+      throw Object.assign(new Error(message), {
+        status: response.status,
+        details,
+      });
     }
     try {
       return (await Promise.race([response.json(), deadline])) as T;
