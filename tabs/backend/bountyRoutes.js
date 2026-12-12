@@ -12,9 +12,11 @@
 //      outcome instead of paying again (zapIdempotencyStore.js);
 //   3. a payment that provably did not leave puts the bounty back to open;
 //      one whose outcome is unknown leaves it `awarding` until reconciled;
-//   4. an `awarding` bounty is resumed only while its payment key is still
-//      stored and not about to be pruned (ZAP_IDEMPOTENCY_TTL_DAYS); without
-//      it the retry is refused as needing reconciliation, never paid again.
+//   4. resuming an `awarding` bounty is replay-only: payReward answers from
+//      the stored key or refuses, decided under the key store's lock, so a
+//      key that is gone (pruned after ZAP_IDEMPOTENCY_TTL_DAYS, or lost) is
+//      refused as needing reconciliation, never paid again. A pre-check with
+//      a day's margin gives the same answer early.
 const express = require('express');
 const { requireAdmin } = require('./adminAuth');
 const { requireSignedInOrBot } = require('./readAuth');
@@ -294,7 +296,7 @@ const createBountyRouter = ({
 
     // Intent first. Refuses an awarded or cancelled bounty, or one being
     // awarded to someone else; resumes the same award.
-    const { bounty } = store().beginAward(current.id, {
+    const { bounty, resumed } = store().beginAward(current.id, {
       winnerOid,
       winnerName,
       by: await callerOid(req),
@@ -309,8 +311,20 @@ const createBountyRouter = ({
         memo: awardMemo(bounty),
         reward: { source: 'bounty', eventType: 'bounty' },
         idempotencyKey: awardKey(bounty.id),
+        // A resumed award may already be paid: it only ever replays the key's
+        // stored outcome. The payer decides that under the key store's lock,
+        // so a key pruned or lost after the check above refuses, never pays.
+        replayOnly: resuming || resumed,
       });
     } catch (error) {
+      if (error.code === 'REPLAY_UNAVAILABLE') {
+        console.error('Bounty award needs reconciliation:', bounty.id, 'no stored outcome to replay');
+        const locked = store().noteAward(bounty.id, RECONCILE_MESSAGE);
+        return {
+          status: 409,
+          body: { error: RECONCILE_MESSAGE, code: 'NEEDS_RECONCILIATION', outcome: 'unknown', bounty: toPublicBounty(locked) },
+        };
+      }
       if (error.paymentOutcome === 'not_paid') {
         const message = error.expose || (error.status && error.status < 500) ? error.message : 'the Treasury payment failed';
         const reopened = store().abortAward(bounty.id, `Award to ${bounty.award.winnerName} failed: ${message}`);

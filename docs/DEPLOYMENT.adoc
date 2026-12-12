@@ -365,31 +365,6 @@ unit too:
   only shortens the feed, the leaderboards and the reports: the payments
   themselves are in the wallets. Then start the bot.
 
-=== Reconciling a bounty award
-
-An award writes the bounty as `awarding` (the winner, `award.startedAt`)
-before it pays the prize from the Treasury, under the payment key
-`bounty-<id>` in `lnbits-zap-idempotency.json` (`tabs/backend/bountyRoutes.js`).
-A retry of the same award replays that key's first answer and never pays
-again. The portal resumes an `awarding` bounty only while that key is on
-file and more than a day away from being pruned (`ZAP_IDEMPOTENCY_TTL_DAYS`
-after the payment settled, default 30). Otherwise, and after a payment
-whose outcome is unknown, it answers `NEEDS_RECONCILIATION` or "may have
-been paid", keeps the bounty `awarding` and locked to that winner (no other
-winner, no cancel) and never pays it on its own. An operator settles it:
-
-. Look in the Treasury wallet for a payment of the bounty's `prizeSats`
-  with the memo `Bounty: <title>`, from one hour before `award.startedAt`
-  onward. `zap-records.json` holds the payment hash of each paid one.
-. Stop the portal and edit `bounties.json` (keep a copy first). Paid: set
-  `status` to `awarded`, `award.awardedAt` to the payment time (ISO 8601)
-  and `award.paymentHash` to its hash; for a bounty found `open` after a
-  restore, also set `award` to the winner (`winnerOid`, `winnerName`; the
-  recipient of the payment). Not paid: set `status` to `open`, `award` to
-  `null` and `note` to `null`. Never set a bounty to `open` while its
-  payment cannot be ruled out.
-. Start the portal.
-
 A ledger's `.lock` is only ever held across local file I/O (a read, a JSON
 serialise and one synced rename), so a healthy hold lasts milliseconds. A lock
 survives only when the process dies holding it, typically an App Service
@@ -434,6 +409,57 @@ Each ledger sweeps its own `.tmp` files older than an hour once, when the bot
 starts, so a crash between writing a temporary and renaming it cannot
 accumulate ledger snapshots on the share; nothing younger is touched, because
 it may belong to a write in flight.
+
+==== Reconciling a bounty award
+
+An award writes the bounty as `awarding` (the winner, `award.startedAt`)
+before it pays the prize from the Treasury, under the payment key
+`bounty-<id>` in the portal's `lnbits-zap-idempotency.json`
+(`tabs/backend/bountyRoutes.js`). Resuming an `awarding` bounty is
+replay-only: the portal answers from that key's stored outcome, or refuses,
+and decides which under the key file's lock, so it never pays a resumed
+award again. It answers `NEEDS_RECONCILIATION` when the key is not on file
+(pruned `ZAP_IDEMPOTENCY_TTL_DAYS` after the payment settled, default 30,
+lost in a restore, or never written), or is within a day of being pruned,
+and "may have been paid" after a payment whose outcome is unknown. Either
+way the bounty stays `awarding` and locked to that winner (no other winner,
+no cancel). An operator settles it:
+
+. Look in the Treasury wallet for a payment of the bounty's `prizeSats`
+  with the memo `Bounty: <title>`, from one hour before `award.startedAt`
+  onward. `zap-records.json` holds the payment hash of each paid one.
+. Stop the portal and keep a copy of `bounties.json` and
+  `lnbits-zap-idempotency.json`.
+. *Paid:* in `bounties.json` set `status` to `awarded`, `award.awardedAt` to
+  the payment time (ISO 8601) and `award.paymentHash` to its hash; for a
+  bounty found `open` after a restore, also set `award` to the winner
+  (`winnerOid`, `winnerName`; the recipient of the payment). Leave the
+  bounty's entry in `lnbits-zap-idempotency.json` as it is.
+. *Not paid* (the wallet shows no payment, and none can still be in
+  flight): in `bounties.json` set `status` to `open`, `award` to `null` and
+  `note` to `null`, *and* remove the bounty's entry from
+  `lnbits-zap-idempotency.json`. That entry is still `pending`, `failed` or
+  `outcome_unknown`, and while it is there a fresh award of the bounty is
+  refused before any payment (payment in progress, or "may have been
+  paid") and the bounty goes straight back to `awarding`. The entry is
+  filed under the Treasury scope digest of `bounty-<id>` (the payer
+  `treasury` is `TREASURY_SCOPE` in `tabs/backend/walletGateway.js`). In
+  the portal's deployed folder (`tabs/backend`), print it with the repo's
+  own helper and remove it with `jq`:
++
+[source,bash]
+----
+digest=$(node -e "console.log(require('./zapIdempotencyStore').scopeDigest({ aadObjectId: 'treasury', idempotencyKey: 'bounty-' + process.argv[1] }))" <bounty id>)
+keys="$ZAPLIE_DATA_DIR/lnbits-zap-idempotency.json"
+jq --arg k "$digest" '.records[$k].state' "$keys"   # must not be "succeeded"
+jq --arg k "$digest" 'del(.records[$k])' "$keys" > "$keys.new" && mv "$keys.new" "$keys"
+----
++
+A `succeeded` entry means the prize was paid: go back to the *Paid* step
+and leave the entry. `null` means there is no entry to remove.
+. *Still uncertain:* change nothing. Leave the bounty `awarding` and its
+  entry in place until the wallet answers either way.
+. Start the portal.
 
 ==== Rolling the bot back
 

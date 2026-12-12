@@ -48,7 +48,7 @@ require.cache[validatorPath] = {
 const { createBountyRouter, validateBounty, awardKey } = require('./bountyRoutes');
 const { createBountyStore } = require('./bountyStore');
 const { createPayReward } = require('./walletGateway');
-const { createZapIdempotencyStore } = require('./zapIdempotencyStore');
+const { createZapIdempotencyStore, scopeDigest } = require('./zapIdempotencyStore');
 const { NwcPaymentRefused, NwcPaymentUnknown } = require('./nwcWallet');
 
 const NOW = Date.parse('2026-12-11T12:00:00Z');
@@ -61,6 +61,7 @@ let payments; // invoices the Treasury was asked to pay
 let recorded;
 let payBehavior; // (paymentRequest) => result, or throws
 let idempotencyNowMs; // the payment-key store's clock
+let afterKeyCheck; // runs between the route's key pre-check and the payment
 let run = 0;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const idempotencyPath = () => path.join(dir, `idempotency-${run}.json`);
@@ -68,6 +69,7 @@ const idempotencyPath = () => path.join(dir, `idempotency-${run}.json`);
 const createStack = () => {
   run += 1;
   idempotencyNowMs = NOW;
+  afterKeyCheck = async () => {};
   store = createBountyStore({ filePath: path.join(dir, `bounties-${run}.json`), now: () => NOW });
   payments = [];
   recorded = [];
@@ -97,7 +99,11 @@ app.use(
     store: () => store,
     findPerson: async (oid) => PEOPLE.get(oid) || null,
     payReward: (input) => payReward(input),
-    rewardKeyState: (key) => payReward.keyState(key),
+    rewardKeyState: async (key) => {
+      const state = await payReward.keyState(key);
+      await afterKeyCheck();
+      return state;
+    },
     cap: () => 10000,
     now: () => NOW,
   }),
@@ -461,6 +467,79 @@ test('a retry after the payment-key file was lost is refused', async () => {
   const bounty = await paidThenCrashed({ paidAgoMs: 0 });
   fs.rmSync(idempotencyPath());
   await assertNeedsReconciliation(bounty);
+});
+
+// The pre-check passes, then the key goes before the payer reads it: only
+// the payer's replay-only begin, under the key store's lock, stops a payment.
+test('a key deleted after the route checked it is refused by the payer, not paid', async () => {
+  const bounty = await paidThenCrashed({ paidAgoMs: 0 });
+  afterKeyCheck = async () => {
+    fs.rmSync(idempotencyPath());
+  };
+  await assertNeedsReconciliation(bounty);
+});
+
+test('a key pruned by another payment after the route checked it is refused by the payer, not paid', async () => {
+  const bounty = await paidThenCrashed({ paidAgoMs: 28 * DAY_MS });
+  afterKeyCheck = async () => {
+    afterKeyCheck = async () => {};
+    // Three days on, another Treasury payment starts and prunes the key.
+    idempotencyNowMs = NOW + 3 * DAY_MS;
+    await payReward({ recipientOid: RUNNER_UP.oid, amountSats: 5, memo: 'GitHub: PR merged', idempotencyKey: 'reward-delivery-0002' });
+    assert.equal(await payReward.keyState(awardKey(bounty.id)), null, 'the key really is gone');
+    payments.length = 1; // count only the bounty's own payment
+  };
+  await assertNeedsReconciliation(bounty);
+});
+
+test('a reward caller without replayOnly still pays new work (the default is off)', async () => {
+  const paid = await payReward({ recipientOid: WINNER.oid, amountSats: 5, memo: 'GitHub: PR merged', idempotencyKey: 'reward-delivery-0003' });
+  assert.equal(paid.payment_hash, 'ee'.repeat(32));
+  assert.equal(payments.length, 1);
+  await assert.rejects(
+    payReward({ recipientOid: WINNER.oid, amountSats: 5, memo: 'x', idempotencyKey: 'reward-delivery-0004', replayOnly: true }),
+    (error) => error.code === 'REPLAY_UNAVAILABLE' && error.paymentOutcome === 'unknown',
+  );
+  assert.equal(payments.length, 1);
+});
+
+// docs/DEPLOYMENT.adoc, Reconciling a bounty award: reopening an unpaid award
+// in bounties.json is not enough while its key is on file; removing the key
+// filed under the documented digest lets a fresh award pay, once.
+test('a reconciled unpaid award needs its key removed too, under the documented digest', async () => {
+  const bounty = await createBounty();
+  payBehavior = () => {
+    throw new NwcPaymentUnknown('no answer from the wallet');
+  };
+  assert.equal((await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid })).status, 503);
+  assert.equal(payments.length, 1);
+  payBehavior = () => ({ paymentHash: 'ee'.repeat(32) });
+
+  const digest = scopeDigest({ aadObjectId: 'treasury', idempotencyKey: `bounty-${bounty.id}` });
+  const keys = JSON.parse(fs.readFileSync(idempotencyPath(), 'utf8'));
+  assert.equal(keys.records[digest].state, 'failed', 'the documented digest finds the entry');
+
+  // The operator confirmed it was not paid and reopened only the bounty.
+  const bountiesPath = path.join(dir, `bounties-${run}.json`);
+  const reopen = () => {
+    const file = JSON.parse(fs.readFileSync(bountiesPath, 'utf8'));
+    Object.assign(file.bounties.find((entry) => entry.id === bounty.id), { status: 'open', award: null, note: null });
+    fs.writeFileSync(bountiesPath, JSON.stringify(file));
+  };
+  reopen();
+  const blocked = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(blocked.status, 503, 'the leftover key refuses before any payment');
+  assert.equal(blocked.body.bounty.status, 'awarding', 'and the bounty goes back to awarding');
+  assert.equal(payments.length, 1);
+
+  // With the key removed as documented, a fresh award pays once.
+  reopen();
+  delete keys.records[digest];
+  fs.writeFileSync(idempotencyPath(), JSON.stringify(keys));
+  const paid = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(paid.status, 200, JSON.stringify(paid.body));
+  assert.equal(paid.body.bounty.status, 'awarded');
+  assert.equal(payments.length, 2);
 });
 
 test('an admin cancels an open bounty without paying; a cancelled one cannot be awarded', async () => {

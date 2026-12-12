@@ -343,7 +343,10 @@ const createZapIdempotencyStore = ({
     }
   };
 
-  const begin = async ({ scope, requestHash }) =>
+  // replayOnly: a missing key is refused (REPLAY_UNAVAILABLE) instead of
+  // started, and nothing is pruned or written. Checked here, under the lock
+  // and on the same read as the replay, so no prune can slip in between.
+  const begin = async ({ scope, requestHash, replayOnly = false }) =>
     withStoreLock(async () => {
       if (!HASH_PATTERN.test(scope) || !HASH_PATTERN.test(requestHash)) {
         throw new ZapIdempotencyError(
@@ -376,6 +379,13 @@ const createZapIdempotencyStore = ({
         throw new ZapIdempotencyError(
           'Zap idempotency data is invalid',
           503,
+        );
+      }
+
+      if (replayOnly) {
+        throw Object.assign(
+          new ZapIdempotencyError('No stored outcome to replay for this key'),
+          { code: 'REPLAY_UNAVAILABLE' },
         );
       }
 
