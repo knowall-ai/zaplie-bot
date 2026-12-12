@@ -271,6 +271,14 @@ unit too:
   is correct beside older copies of the other stores: every key paid since
   the backup still replays its first answer, and every reward queued since
   is still queued.
+. Put the current `bounties.json` back over the restored one the same way,
+  if it still reads (valid JSON with a `bounties` list at the top). Never
+  move it backward by choice: a bounty only ever moves forward (`open` to
+  `awarding` to `awarded`, or to `cancelled`), so the current file is
+  correct, and an older one shows a bounty awarded since the backup as
+  `open` again, which an admin could award, and pay, a second time. The
+  bot's ledgers do not record bounty payments: none of the bot-ledger
+  checks in this list covers them.
 . If the current `pending-rewards.json` was lost or does not read, the
   rewards queued since the backup are gone from the portal, and the bot
   does not queue them again: it holds each as `pending` in
@@ -338,6 +346,17 @@ unit too:
   that is there is a queued reward: do not send it again.
   A lost `bot-reward-budget.json` starts empty, so reserve the whole cap for
   the current period before the bot starts (<<The reward budget ledger>>).
+. If the current `bounties.json` or the current
+  `lnbits-zap-idempotency.json` was lost or does not read, reconcile the
+  bounties before the portal starts, so no award is made before the check.
+  For each bounty the file now in place shows as `open` or `awarding`, look
+  in the Treasury wallet for a payment of its `prizeSats` with the memo
+  `Bounty: <title>`, from one hour before the backup was taken onward (for
+  an `awarding` one, from one hour before its `award.startedAt`). Mark each
+  one that was paid as awarded, and each `awarding` one that was not as
+  open, as <<Reconciling a bounty award>> describes. Without its payment
+  key the portal refuses to resume an `awarding` bounty (below), but it
+  cannot tell that an `open` one was paid after the backup.
 . Start the portal. Redo at once what the older files undid, removals
   first: a person removed since the backup is back in `people.json` with
   their wallet link (remove them again in Settings), and a webhook key
@@ -345,6 +364,31 @@ unit too:
   added since are gone and are added again. An older `zap-records.json`
   only shortens the feed, the leaderboards and the reports: the payments
   themselves are in the wallets. Then start the bot.
+
+=== Reconciling a bounty award
+
+An award writes the bounty as `awarding` (the winner, `award.startedAt`)
+before it pays the prize from the Treasury, under the payment key
+`bounty-<id>` in `lnbits-zap-idempotency.json` (`tabs/backend/bountyRoutes.js`).
+A retry of the same award replays that key's first answer and never pays
+again. The portal resumes an `awarding` bounty only while that key is on
+file and more than a day away from being pruned (`ZAP_IDEMPOTENCY_TTL_DAYS`
+after the payment settled, default 30). Otherwise, and after a payment
+whose outcome is unknown, it answers `NEEDS_RECONCILIATION` or "may have
+been paid", keeps the bounty `awarding` and locked to that winner (no other
+winner, no cancel) and never pays it on its own. An operator settles it:
+
+. Look in the Treasury wallet for a payment of the bounty's `prizeSats`
+  with the memo `Bounty: <title>`, from one hour before `award.startedAt`
+  onward. `zap-records.json` holds the payment hash of each paid one.
+. Stop the portal and edit `bounties.json` (keep a copy first). Paid: set
+  `status` to `awarded`, `award.awardedAt` to the payment time (ISO 8601)
+  and `award.paymentHash` to its hash; for a bounty found `open` after a
+  restore, also set `award` to the winner (`winnerOid`, `winnerName`; the
+  recipient of the payment). Not paid: set `status` to `open`, `award` to
+  `null` and `note` to `null`. Never set a bounty to `open` while its
+  payment cannot be ruled out.
+. Start the portal.
 
 A ledger's `.lock` is only ever held across local file I/O (a read, a JSON
 serialise and one synced rename), so a healthy hold lasts milliseconds. A lock

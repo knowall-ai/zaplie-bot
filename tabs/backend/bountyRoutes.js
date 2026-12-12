@@ -11,7 +11,10 @@
 //      retry, a second click or a second admin replays the first payment's
 //      outcome instead of paying again (zapIdempotencyStore.js);
 //   3. a payment that provably did not leave puts the bounty back to open;
-//      one whose outcome is unknown leaves it `awarding` until reconciled.
+//      one whose outcome is unknown leaves it `awarding` until reconciled;
+//   4. an `awarding` bounty is resumed only while its payment key is still
+//      stored and not about to be pruned (ZAP_IDEMPOTENCY_TTL_DAYS); without
+//      it the retry is refused as needing reconciliation, never paid again.
 const express = require('express');
 const { requireAdmin } = require('./adminAuth');
 const { requireSignedInOrBot } = require('./readAuth');
@@ -146,6 +149,16 @@ const UNKNOWN_MESSAGE =
   'The prize may have been paid but this could not be confirmed. Do not award it again: ' +
   'the bounty stays locked to this winner until the Treasury payment is reconciled.';
 
+const RECONCILE_MESSAGE =
+  'This award was started earlier and its payment record is no longer available to replay, so it ' +
+  'cannot be retried safely. It needs reconciliation against the Treasury: an operator checks whether ' +
+  'the prize was paid (docs/DEPLOYMENT.adoc) before anything else is done with this bounty.';
+
+// A resumed award only replays a payment key that will still be there when
+// payReward reads it: a success is pruned ZAP_IDEMPOTENCY_TTL_DAYS after it
+// settled, so one within a day of that is treated as already gone.
+const KEY_EXPIRY_MARGIN_MS = 24 * 60 * 60 * 1000;
+
 const defaultCallerOid = async (req) => {
   try {
     const claims = await verifyMsalClaims(extractBearerToken(req));
@@ -162,10 +175,14 @@ const createBountyRouter = ({
   callerOid = defaultCallerOid,
   findPerson = (oid) => require('./walletDirectory').walletDirectory().store().get(oid),
   payReward = (input) => require('./walletGateway').payReward(input),
+  rewardKeyState = (key) => require('./walletGateway').payReward.keyState(key),
   cap = maxRewardSats,
   now = () => Date.now(),
 } = {}) => {
   const router = express.Router();
+  // Awards being paid by this process, by bounty id: a second click while the
+  // first is still paying waits for the same answer.
+  const inFlight = new Map();
 
   const route = (handler) => async (req, res, next) => {
     try {
@@ -208,70 +225,113 @@ const createBountyRouter = ({
         res.status(404).json({ error: 'bounty not found' });
         return;
       }
-      const resuming = current.status === 'awarding' && current.award?.winnerOid === winnerOid;
-      let winnerName = current.award?.winnerName;
-      if (!resuming && current.status === 'open') {
-        const caller = await callerOid(req);
-        if (caller && caller === winnerOid) {
-          res.status(409).json({ error: 'an admin cannot award a bounty to themselves' });
+      // A second click while this process is still paying the same bounty
+      // gets the first click's answer; nothing is started twice.
+      const active = inFlight.get(current.id);
+      if (active) {
+        if (active.winnerOid !== winnerOid) {
+          res.status(409).json({ error: 'this bounty is already being awarded to someone else', code: 'AWARD_IN_PROGRESS' });
           return;
         }
-        const person = await findPerson(winnerOid);
-        if (!person) {
-          res.status(404).json({ error: 'that person is not in the Zaplie directory' });
-          return;
-        }
-        winnerName = person.displayName || person.oid;
-        // Refused before any intent is written: nothing to pay into.
-        if (!person.receive?.lightningAddress) {
-          res.status(409).json({
+        const outcome = await active.promise;
+        res.status(outcome.status).json(outcome.body);
+        return;
+      }
+      const operation = awardOnce(req, current, winnerOid);
+      inFlight.set(current.id, { winnerOid, promise: operation });
+      try {
+        const outcome = await operation;
+        res.status(outcome.status).json(outcome.body);
+      } finally {
+        if (inFlight.get(current.id)?.promise === operation) inFlight.delete(current.id);
+      }
+    }),
+  );
+
+  // One award attempt: { status, body } for the response. Throws only for a
+  // refusal from the store (awarded, cancelled, another winner) or an outage.
+  const awardOnce = async (req, current, winnerOid) => {
+    const resuming = current.status === 'awarding' && current.award?.winnerOid === winnerOid;
+    let winnerName = current.award?.winnerName;
+    if (!resuming && current.status === 'open') {
+      const caller = await callerOid(req);
+      if (caller && caller === winnerOid) {
+        return { status: 409, body: { error: 'an admin cannot award a bounty to themselves' } };
+      }
+      const person = await findPerson(winnerOid);
+      if (!person) {
+        return { status: 404, body: { error: 'that person is not in the Zaplie directory' } };
+      }
+      winnerName = person.displayName || person.oid;
+      // Refused before any intent is written: nothing to pay into.
+      if (!person.receive?.lightningAddress) {
+        return {
+          status: 409,
+          body: {
             error: `${winnerName} has not set up where they receive zaps yet (Wallet page); the bounty stays open`,
             code: 'NO_RECEIVE_TARGET',
-          });
-          return;
-        }
+          },
+        };
       }
+    }
 
-      // Intent first. Refuses an awarded or cancelled bounty, or one being
-      // awarded to someone else; resumes the same award.
-      const { bounty } = store().beginAward(current.id, {
-        winnerOid,
-        winnerName,
-        by: await callerOid(req),
+    if (resuming) {
+      // An award left `awarding` by an earlier attempt may already be paid.
+      // Only its payment key proves otherwise, so it is resumed only while
+      // that key is there to replay: a missing key (pruned after its TTL,
+      // lost in a restore, or never written) or one about to be pruned is
+      // never treated as new work.
+      const key = await rewardKeyState(awardKey(current.id));
+      if (!key || (key.prunableAtMs !== null && key.prunableAtMs - now() < KEY_EXPIRY_MARGIN_MS)) {
+        console.error('Bounty award needs reconciliation:', current.id, key ? 'key near expiry' : 'key missing');
+        const locked = store().noteAward(current.id, RECONCILE_MESSAGE);
+        return {
+          status: 409,
+          body: { error: RECONCILE_MESSAGE, code: 'NEEDS_RECONCILIATION', outcome: 'unknown', bounty: toPublicBounty(locked) },
+        };
+      }
+    }
+
+    // Intent first. Refuses an awarded or cancelled bounty, or one being
+    // awarded to someone else; resumes the same award.
+    const { bounty } = store().beginAward(current.id, {
+      winnerOid,
+      winnerName,
+      by: await callerOid(req),
+    });
+
+    let paid;
+    try {
+      paid = await payReward({
+        recipientOid: winnerOid,
+        recipientLabel: bounty.award.winnerName,
+        amountSats: bounty.prizeSats,
+        memo: awardMemo(bounty),
+        reward: { source: 'bounty', eventType: 'bounty' },
+        idempotencyKey: awardKey(bounty.id),
       });
-
-      let paid;
-      try {
-        paid = await payReward({
-          recipientOid: winnerOid,
-          recipientLabel: bounty.award.winnerName,
-          amountSats: bounty.prizeSats,
-          memo: awardMemo(bounty),
-          reward: { source: 'bounty', eventType: 'bounty' },
-          idempotencyKey: awardKey(bounty.id),
-        });
-      } catch (error) {
-        if (error.paymentOutcome === 'not_paid') {
-          const message = error.expose || (error.status && error.status < 500) ? error.message : 'the Treasury payment failed';
-          const reopened = store().abortAward(bounty.id, `Award to ${bounty.award.winnerName} failed: ${message}`);
-          console.error('Bounty award not paid:', bounty.id, error.message);
-          res.status(Number.isInteger(error.status) && error.status >= 400 ? error.status : 502).json({
+    } catch (error) {
+      if (error.paymentOutcome === 'not_paid') {
+        const message = error.expose || (error.status && error.status < 500) ? error.message : 'the Treasury payment failed';
+        const reopened = store().abortAward(bounty.id, `Award to ${bounty.award.winnerName} failed: ${message}`);
+        console.error('Bounty award not paid:', bounty.id, error.message);
+        return {
+          status: Number.isInteger(error.status) && error.status >= 400 ? error.status : 502,
+          body: {
             error: `The prize was not paid: ${message}. The bounty is still open.`,
             outcome: 'not_paid',
             bounty: toPublicBounty(reopened),
-          });
-          return;
-        }
-        console.error('Bounty award outcome unknown:', bounty.id, error.message);
-        const locked = store().noteAward(bounty.id, UNKNOWN_MESSAGE);
-        res.status(503).json({ error: UNKNOWN_MESSAGE, outcome: 'unknown', bounty: toPublicBounty(locked) });
-        return;
+          },
+        };
       }
+      console.error('Bounty award outcome unknown:', bounty.id, error.message);
+      const locked = store().noteAward(bounty.id, UNKNOWN_MESSAGE);
+      return { status: 503, body: { error: UNKNOWN_MESSAGE, outcome: 'unknown', bounty: toPublicBounty(locked) } };
+    }
 
-      const awarded = store().completeAward(bounty.id, { paymentHash: paid?.payment_hash });
-      res.json({ bounty: toPublicBounty(awarded), outcome: 'paid' });
-    }),
-  );
+    const awarded = store().completeAward(bounty.id, { paymentHash: paid?.payment_hash });
+    return { status: 200, body: { bounty: toPublicBounty(awarded), outcome: 'paid' } };
+  };
 
   router.post(
     '/:id/cancel',

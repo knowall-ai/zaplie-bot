@@ -508,11 +508,28 @@ const createZapIdempotencyStore = ({
       }
     });
 
+  // Read-only: the state of one key, and when a success becomes prunable
+  // (null for every other state, which is never pruned). For callers that
+  // must not treat a forgotten key as new work (bounty awards).
+  const inspect = async ({ scope }) =>
+    withStoreLock(async () => {
+      const existing = readStore(storePath).records[scope];
+      if (!existing) return null;
+      validateRecord(existing);
+      const settledAt = Date.parse(existing.updatedAt ?? '');
+      return {
+        state: existing.state,
+        prunableAtMs:
+          existing.state === 'succeeded' && Number.isFinite(settledAt) ? settledAt + ttlMs() : null,
+      };
+    });
+
   return {
     attachPayment,
     begin,
     complete,
     fail,
+    inspect,
     markOutcomeUnknown,
     release,
     requestDigest,

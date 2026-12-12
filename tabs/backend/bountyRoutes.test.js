@@ -60,10 +60,14 @@ let payReward;
 let payments; // invoices the Treasury was asked to pay
 let recorded;
 let payBehavior; // (paymentRequest) => result, or throws
+let idempotencyNowMs; // the payment-key store's clock
 let run = 0;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const idempotencyPath = () => path.join(dir, `idempotency-${run}.json`);
 
 const createStack = () => {
   run += 1;
+  idempotencyNowMs = NOW;
   store = createBountyStore({ filePath: path.join(dir, `bounties-${run}.json`), now: () => NOW });
   payments = [];
   recorded = [];
@@ -78,7 +82,10 @@ const createStack = () => {
     }),
     createInvoiceForReward: async (recipient) => ({ paymentRequest: `lnbc1${recipient.oid.slice(-4)}` }),
     recordReward: (entry) => recorded.push(entry),
-    idempotencyStore: createZapIdempotencyStore({ storePath: path.join(dir, `idempotency-${run}.json`) }),
+    idempotencyStore: createZapIdempotencyStore({
+      storePath: idempotencyPath(),
+      now: () => new Date(idempotencyNowMs).toISOString(),
+    }),
   });
 };
 
@@ -90,10 +97,23 @@ app.use(
     store: () => store,
     findPerson: async (oid) => PEOPLE.get(oid) || null,
     payReward: (input) => payReward(input),
+    rewardKeyState: (key) => payReward.keyState(key),
     cap: () => 10000,
     now: () => NOW,
   }),
 );
+
+const REQUEST_TIMEOUT_MS = 10_000;
+const SHUTDOWN_TIMEOUT_MS = 5_000;
+
+// Fails with `message` unless `condition()` holds within `timeoutMs`.
+const waitFor = async (condition, message, timeoutMs = 5_000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs}ms: ${message}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+};
 
 let server;
 let base;
@@ -106,7 +126,15 @@ before(async () => {
   });
 });
 after(async () => {
-  await new Promise((resolve) => server.close(resolve));
+  // A request left hanging by a failed test must not keep the suite alive.
+  server.closeAllConnections?.();
+  let timer;
+  await Promise.race([
+    new Promise((resolve) => server.close(resolve)),
+    new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('test server did not close')), SHUTDOWN_TIMEOUT_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
 });
 beforeEach(createStack);
 
@@ -131,6 +159,9 @@ const call = (method, route, token, body) =>
       },
     );
     req.on('error', reject);
+    req.setTimeout(REQUEST_TIMEOUT_MS, () => {
+      req.destroy(new Error(`${method} ${route} got no answer within ${REQUEST_TIMEOUT_MS}ms`));
+    });
     if (payload) req.write(payload);
     req.end();
   });
@@ -242,17 +273,32 @@ test('a double click pays once', async () => {
     await gate;
     return { paymentHash: 'ee'.repeat(32) };
   };
-  const first = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
-  // The first click has recorded its intent and is waiting on the wallet.
-  while (payments.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
-  const second = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
-  const third = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: RUNNER_UP.oid });
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  releasePayment();
-  const results = await Promise.all([first, second, third]);
-  assert.equal(results[0].status, 200);
-  assert.ok([200, 409].includes(results[1].status), `second click: ${results[1].status}`);
-  assert.equal(results[2].status, 409, 'a different winner mid-award is refused');
+  let results;
+  try {
+    // Two clicks in the same instant, before either reaches the wallet.
+    const first = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+    const second = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+    // The award has recorded its intent and is waiting on the wallet.
+    await waitFor(() => payments.length > 0, 'the award never reached the Treasury wallet');
+    const third = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+    const other = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: RUNNER_UP.oid });
+    await waitFor(() => store.get(bounty.id).status === 'awarding', 'the intent was not recorded');
+    releasePayment();
+    results = await Promise.all([first, second, third, other]);
+  } finally {
+    releasePayment();
+  }
+  assert.deepEqual(
+    results.slice(0, 2).map((result) => result.status),
+    [200, 200],
+    'both clicks get the one payment',
+  );
+  // A late click either shares the payment or finds the bounty awarded.
+  assert.ok(
+    results[2].status === 200 || results[2].body.code === 'ALREADY_AWARDED',
+    `late click: ${results[2].status}`,
+  );
+  assert.equal(results[3].status, 409, 'another winner mid-award is refused');
   assert.equal(payments.length, 1);
   assert.equal(store.get(bounty.id).status, 'awarded');
   assert.equal(store.get(bounty.id).award.winnerOid, WINNER.oid);
@@ -347,6 +393,74 @@ test('a crash after paying but before closing the bounty is finished by a retry,
   assert.equal(retry.status, 200, JSON.stringify(retry.body));
   assert.equal(retry.body.bounty.status, 'awarded');
   assert.equal(payments.length, 1);
+});
+
+// The crash case above, with the payment key out of reach: a succeeded key
+// is pruned ZAP_IDEMPOTENCY_TTL_DAYS (default 30) after it settled, the next
+// time any payment starts, or the key file can be lost in a restore.
+const paidThenCrashed = async ({ paidAgoMs }) => {
+  const bounty = await createBounty();
+  store.beginAward(bounty.id, { winnerOid: WINNER.oid, winnerName: 'Poppie' });
+  idempotencyNowMs = NOW - paidAgoMs;
+  await payReward({
+    recipientOid: WINNER.oid,
+    recipientLabel: 'Poppie',
+    amountSats: 2100,
+    memo: 'Bounty: Win the KnowAll quiz',
+    reward: { source: 'bounty', eventType: 'bounty' },
+    idempotencyKey: awardKey(bounty.id),
+  });
+  idempotencyNowMs = NOW;
+  assert.equal(payments.length, 1);
+  return bounty;
+};
+
+const assertNeedsReconciliation = async (bounty) => {
+  const retry = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(retry.status, 409, JSON.stringify(retry.body));
+  assert.equal(retry.body.code, 'NEEDS_RECONCILIATION');
+  assert.equal(retry.body.outcome, 'unknown');
+  assert.match(retry.body.error, /reconciliation against the Treasury/);
+  assert.equal(retry.body.bounty.status, 'awarding');
+  assert.equal(payments.length, 1, 'the prize is never paid a second time');
+  assert.equal(store.get(bounty.id).status, 'awarding');
+  // Still locked: neither another winner nor a cancel gets through.
+  assert.equal((await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: RUNNER_UP.oid })).status, 409);
+  assert.equal((await call('POST', `/${bounty.id}/cancel`, ADMIN_TOKEN)).status, 409);
+  assert.equal(payments.length, 1);
+};
+
+test('a retry after the payment key was pruned by a later payment never pays again', async () => {
+  const bounty = await paidThenCrashed({ paidAgoMs: 31 * DAY_MS });
+  // Any other Treasury payment starting now prunes the 31-day-old key.
+  await payReward({
+    recipientOid: RUNNER_UP.oid,
+    amountSats: 5,
+    memo: 'GitHub: PR merged',
+    idempotencyKey: 'reward-delivery-0001',
+  });
+  assert.equal(await payReward.keyState(awardKey(bounty.id)), null, 'the key really is gone');
+  assert.equal(payments.length, 2);
+  payments.length = 1; // count only the bounty's own payment from here on
+  await assertNeedsReconciliation(bounty);
+});
+
+test('a retry with an expired key still on file is refused rather than replayed', async () => {
+  // Past its TTL but not yet pruned: payReward would prune it on begin and pay.
+  const bounty = await paidThenCrashed({ paidAgoMs: 31 * DAY_MS });
+  assert.notEqual(await payReward.keyState(awardKey(bounty.id)), null);
+  await assertNeedsReconciliation(bounty);
+});
+
+test('a retry with a key within a day of expiry is refused', async () => {
+  const bounty = await paidThenCrashed({ paidAgoMs: 29.5 * DAY_MS });
+  await assertNeedsReconciliation(bounty);
+});
+
+test('a retry after the payment-key file was lost is refused', async () => {
+  const bounty = await paidThenCrashed({ paidAgoMs: 0 });
+  fs.rmSync(idempotencyPath());
+  await assertNeedsReconciliation(bounty);
 });
 
 test('an admin cancels an open bounty without paying; a cancelled one cannot be awarded', async () => {

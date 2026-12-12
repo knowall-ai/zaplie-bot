@@ -609,7 +609,7 @@ const createPayReward = ({
 } = {}) => {
   const pay = createIdempotentPayer(idempotencyStore);
 
-  return async ({ recipientOid: oidInput, recipientLabel, amountSats, memo, reward = {}, idempotencyKey }) => {
+  const payRewardOnce = async ({ recipientOid: oidInput, recipientLabel, amountSats, memo, reward = {}, idempotencyKey }) => {
     const recipientOid = normalizeOid(oidInput);
     if (
       !recipientOid ||
@@ -663,6 +663,12 @@ const createPayReward = ({
       },
     });
   };
+  // What the store knows about one reward key, without starting work:
+  // { state, prunableAtMs } or null when the key is absent (never used,
+  // released, or a success pruned after ZAP_IDEMPOTENCY_TTL_DAYS).
+  payRewardOnce.keyState = (idempotencyKey) =>
+    idempotencyStore.inspect({ scope: idempotencyStore.scopeDigest({ aadObjectId: TREASURY_SCOPE, idempotencyKey }) });
+  return payRewardOnce;
 };
 
 const payReward = createPayReward();
