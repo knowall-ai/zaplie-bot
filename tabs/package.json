@@ -29,7 +29,7 @@
     "react-activity-calendar": "^3.0.1",
     "react-dom": "^19.3.0",
     "react-qr-code": "^2.0.15",
-    "react-router-dom": "^7.18.4",
+    "react-router-dom": "^7.18.7",
     "react-scripts": "5.0.1",
     "react-toastify": "^11.0.5",
     "webrtc-adapter": "^9.0.1"
