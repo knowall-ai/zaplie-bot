@@ -238,18 +238,10 @@ collection in `Postman/` supports manual API testing of `getUsers`,
 
 === End-to-End Tests
 
-Not yet implemented. The intended approach is Playwright scripts driven by the
-scenarios in `docs/requirements.yaml`, which catalogues the features
-(feed statistics, leaderboard, SSO auth, rewards carousel, allowance,
-transaction history, send/receive payment, Zap notifications, user list) as
-Given/When/Then acceptance scenarios.
-
-== Requirements Traceability
-
-`docs/requirements.yaml` is the requirements catalogue for the Copilot MVP:
-each feature lists deliverables, user stories, and Given/When/Then scenarios.
-New E2E tests should reference the feature `id` (e.g. `total-zaps`,
-`leaderboard`, `sso-auth`) so coverage can be traced back to requirements.
+Not yet implemented. The intended approach is Playwright scripts for the main
+flows: feed statistics, leaderboard, sign-in, rewards, allowance, transaction
+history, sending and receiving a payment, zap notifications and the user list.
+Requirements live in the GitHub issues; there is no separate catalogue.
 
 == Manual Testing
 
@@ -344,5 +336,5 @@ the feed and in LNbits first, then roll back (`docs/DEPLOYMENT.adoc`).
 
 == Gaps and Next Steps
 
-. Add Playwright E2E coverage for the scenarios in `docs/requirements.yaml`.
+. Add Playwright E2E coverage for the flows above.
 . Add tests for the three Azure Functions.
