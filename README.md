@@ -146,7 +146,8 @@ Pull requests also get:
 - **PR Lint** (`pr-lint.yml`) - Title, linked issue and test plan
 - **Secret Scan** (`gitleaks.yml`) - gitleaks over the pull request's commits
 - **CodeQL** - Static security analysis
-- **Copilot review** - Automatic; CodeRabbit reviews when asked with `@coderabbitai review`
+
+Copilot reviews when a reviewer requests it (not on every pull request). CodeRabbit reviews when asked with `@coderabbitai review`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the pull request rules.
 

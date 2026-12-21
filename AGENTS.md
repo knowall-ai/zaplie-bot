@@ -30,8 +30,8 @@ Read these before changing anything.
 6. **Node 24 only**, with npm. `nvm install 24 && nvm use 24`.
 7. **Pull requests** follow [CONTRIBUTING.md](./CONTRIBUTING.md): a title
    prefix, a `Fixes #nnn` line and a `## Test plan` section, all checked by CI.
-8. **Owners:** `@ecortez91` for deployment, `@BenGWeeks` for pull request and
-   security review ([CODEOWNERS](./.github/CODEOWNERS)). Report a
+8. **Owners:** `@BenGWeeks` reviews ([CODEOWNERS](./.github/CODEOWNERS));
+   `@ecortez91` deploys. Report a
    vulnerability as [SECURITY.md](./SECURITY.md) says, never in an issue.
 
 ## What This Project Is
@@ -266,9 +266,12 @@ Never commit secrets. Every variable is in one table, `docs/DEPLOYMENT.adoc`
   The period budget is enforced by `src/services/rewardBudget.ts`
   (`bot-reward-budget.json`). The Logic App template under `docs/automation/`
   is legacy.
-- The GitHub Actions workflows (`.github/workflows/`) build only `tabs/` and
-  deploy to the `zappie-dev` App Service (slot per PR / `testing`); the bot is
-  deployed via `teamsapp deploy`, not CI.
+- Production is the only deployment. The deploy workflow for it
+  (`Azure_App_Service_zaplie-prod.yml`) covers only `tabs/`, on the App Service
+  `zaplie-prod-webapp`, and is disabled for now; the bot is deployed via
+  `teamsapp deploy`, not CI. The test workflow
+  (`Azure_App_Service_zaplie-test.yml`) is dead: its environment is gone
+  (https://github.com/knowall-ai/zaplie-bot/issues/434).
 - People are Zaplie's, not LNbits': `people.json` under `ZAPLIE_DATA_DIR`
   on the portal backend. Losing it loses the Allowance NWC connections, not
   the sats: the wallets still exist where they were made (provisioned ones

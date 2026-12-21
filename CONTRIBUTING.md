@@ -65,6 +65,6 @@ fork, against `main`.
 **Coverage ratchet:** `npm run coverage:ratchet` fails when the bot's coverage
 drops below `.coverage-baseline.json`. Add tests; do not lower the baseline.
 
-**Reviews:** GitHub Copilot reviews each push by itself. CodeRabbit does not:
-post `@coderabbitai review` as a comment to ask for its review. The code owner
-reviews before merge. Answer every review comment, with a fix or a reason.
+**Reviews:** Copilot reviews when a reviewer requests it (not on every pull
+request). For a CodeRabbit review, post `@coderabbitai review` as a comment.
+The code owner reviews before merge. Answer every review comment, with a fix or a reason.
