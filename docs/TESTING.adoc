@@ -220,7 +220,8 @@ npm test                               # watch mode
 ** `bountyRoutes.test.js`: who may create, award and cancel a bounty, the
    input rules, and that an award pays at most once: double clicks, refused
    and unknown payments, a crash after paying, payment keys that are gone,
-   an admin who cannot be identified, and the operator's lock and recovery
+   a payment that could not be started, an admin who cannot be identified,
+   who reads the payment note, and the operator's lock and recovery
    steps in `docs/DEPLOYMENT.adoc`.
 - `server.js` only calls `listen()` when run directly, so each test file can
   `require('./server')` and bind an ephemeral port

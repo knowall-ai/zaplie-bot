@@ -365,6 +365,49 @@ describe('BountiesComponent', () => {
     }
   });
 
+  test('a failed cancel reloads the list, so a cancel that did go through shows', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    mockCancelBounty.mockRejectedValue(
+      new Error('Request timed out after 30000ms'),
+    );
+    try {
+      await renderBounties();
+      await eventually(() => {
+        expect(button('Cancel bounty')).toBeTruthy();
+      });
+      mockListBounties.mockResolvedValue({
+        bounties: [
+          {
+            ...openBounty,
+            status: 'cancelled',
+            cancelledAt: '2026-12-11T12:30:00.000Z',
+          },
+        ],
+        maxPrizeSats: 10000,
+      });
+      await act(async () => {
+        button('Cancel bounty')?.click();
+      });
+      await eventually(() => {
+        expect(mockListBounties).toHaveBeenCalledTimes(2);
+        expect(container.textContent).toContain('No open bounties right now.');
+      });
+      expect(mockCancelBounty).toHaveBeenCalledTimes(1);
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  test('the deadline icon is hidden from assistive technology', async () => {
+    await renderBounties();
+    await eventually(() => {
+      const icon = card('b1').querySelector('li [aria-hidden="true"]');
+      expect(icon?.textContent).toBe('◷');
+      expect(icon?.parentElement?.textContent).toContain('No time restriction');
+    });
+  });
+
   test('a bounty created while the first list is loading is not wiped by it', async () => {
     mockIsZaplieAdmin.mockReturnValue(true);
     let answerList: (value: unknown) => void = () => undefined;

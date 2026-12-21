@@ -273,9 +273,10 @@ unit too:
   is still queued.
 . Put the current `bounties.json` back over the restored one the same way,
   if it still reads (valid JSON with a `bounties` list at the top). Never
-  move it backward by choice: a bounty only ever moves forward (`open` to
-  `awarding` to `awarded`, or to `cancelled`), so the current file is
-  correct, and an older one shows a bounty awarded since the backup as
+  move it backward by choice: the current file holds each bounty's latest
+  state (`open`, `awarding`, `awarded` or `cancelled`), including an award
+  that was not paid and went back from `awarding` to `open`. An older one
+  shows a bounty awarded since the backup as
   `open` again, which an admin could award, and pay, a second time. The
   bot's ledgers do not record bounty payments: none of the bot-ledger
   checks in this list covers them.
@@ -317,9 +318,13 @@ unit too:
   `at` itself: an `uncertain` reward, and an `unknown` zap written before
   this release, carry the time the failure was recorded, which is after
   the payment was sent. After this restore, a key missing from the
-  portal's file proves nothing. A payment that is in the wallet is paid:
-  leave the bot's record in place, and do not redeliver its webhook or
-  resend its request.
+  portal's file proves nothing. For a zap, a payment that is in the wallet
+  is paid: leave the bot's record in place, and do not resend its request.
+  For a reward, a payment of that recipient, amount and time can also be a
+  bounty prize or another reward: settle which with
+  <<Which payment settled a reward>>, and only then leave the record as
+  paid, or clear it as not paid. Until then keep the record and do not
+  redeliver its webhook or resend its request.
 * For a reward, check the portal's `pending-rewards.json` too, the file
   now in place. A reward for a recipient who has not linked GitHub is
   queued there, and no wallet shows it. Take the recipient's GitHub id and
@@ -340,7 +345,8 @@ unit too:
   than 24 hours ago pays nobody new; a card built before this release
   carries no build time and is not covered). Redeliver a GitHub delivery
   or resend a reward request from that period only after both checks: the
-  Treasury wallet shows no payment for it, and `pending-rewards.json`
+  Treasury wallet shows no payment for it
+  (<<Which payment settled a reward>>), and `pending-rewards.json`
   holds no entry for it (the same `providerId`, `amountSats` and `reason`,
   with a `createdAt` at or after the time it was first sent). An entry
   that is there is a queued reward: do not send it again.
@@ -547,10 +553,9 @@ and `pending` entries hold the response a repeat replays and are pruned after
 * `uncertain`: the portal did not confirm the reward payment either way,
   so the reward may have been paid. Every redelivery gets a `409`. Search the
   treasury wallet's outgoing payments in LNbits around the entry's `at` time
-  (milliseconds since the epoch) for the recipient and amount. Leave out
-  bounty prizes, which the same wallet pays: a payment whose hash is an
-  `award.paymentHash` in `bounties.json`, or whose `zap-records.json` entry
-  has `reward.source` `bounty`, is not this reward. If it settled,
+  (milliseconds since the epoch) for the recipient and amount. A match is
+  not proof: bounty prizes and other rewards leave the same wallet. Decide
+  with <<Which payment settled a reward>>. If this reward settled,
   the entry can stay as it is, since the reward is paid. If it did not, note
   first that the portal holds its own key for this reward in
   `lnbits-zap-idempotency.json` (under the portal's `ZAPLIE_DATA_DIR`): one
@@ -590,6 +595,33 @@ and start the portal again. Then stop
 Edit the file only with every bot process stopped, keep the JSON valid, and
 keep a copy of the file you started from. The bot refuses to start on a store
 it cannot validate rather than guessing.
+
+==== Which payment settled a reward
+
+The Treasury wallet pays the bot's rewards and the bounty prizes. A payment
+with the right recipient, amount and time is only a candidate. A reward is
+*paid* when one of these ties a payment to that reward:
+
+* the portal's key for this reward (the `K` command in
+  <<Reconciling the reward ledger>>) has `state` `succeeded`, or its
+  `payment.paymentRequest` is an invoice the wallet shows as paid;
+* the payment's hash is in `zap-records.json` with `kind` `reward`,
+  `reward.source` `github`, this recipient and amount, and this reward's
+  reason as the `memo` (for a merged pull request it names the PR number).
+
+A candidate is *not* this reward when its hash is a bounty's
+`award.paymentHash` in `bounties.json`, or its `zap-records.json` entry has
+`reward.source` `bounty` or is for another reward's reason.
+
+A candidate with neither kind of evidence settles nothing. Look for a bounty
+with that prize whose award is not closed, or was lost in a restore, and
+settle it first (<<Reconciling a bounty award>>): once the payment is that
+bounty's, it is no longer a candidate here. While a candidate stays
+unexplained the reward is _uncertain_, not paid: keep the bot's hold, do not
+send the reward again, and write down that it is still owed an answer. Ask
+the recipient which payments reached them and with what message. The reward
+is *not paid* only when every candidate is tied to something else, or there
+is none, and no payment can still be in flight.
 
 ==== The reward budget ledger
 

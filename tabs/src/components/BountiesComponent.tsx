@@ -272,6 +272,13 @@ const BountyCard: React.FC<BountyCardProps> = ({
       onChanged(updated);
     } catch (cancelError) {
       setError(errorMessage(cancelError, 'The bounty could not be cancelled.'));
+      // The cancel may have gone through and only its answer been lost.
+      const latest = bountyFromError(cancelError);
+      if (latest) {
+        onChanged(latest);
+      } else {
+        onReload();
+      }
     } finally {
       setBusy(false);
     }
@@ -290,7 +297,10 @@ const BountyCard: React.FC<BountyCardProps> = ({
         <p className={styles.cardDescription}>{bounty.description}</p>
       ) : null}
       <ul className={styles.facts}>
-        <li>◷ {deadlineLabel(bounty.deadline, Date.now())}</li>
+        <li>
+          <span aria-hidden="true">◷</span>{' '}
+          {deadlineLabel(bounty.deadline, Date.now())}
+        </li>
         {bounty.status === 'awarding' ? (
           <li>
             <span

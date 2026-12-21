@@ -423,6 +423,101 @@ test('a payment with an unknown outcome locks the bounty to its winner and never
   assert.equal(store.get(bounty.id).status, 'awarding');
 });
 
+// begin() reads the TTL before it writes a key, so a broken value makes the
+// payment fail to start with no key left behind.
+const withBrokenKeyStore = async (operation) => {
+  const before = process.env.ZAP_IDEMPOTENCY_TTL_DAYS;
+  process.env.ZAP_IDEMPOTENCY_TTL_DAYS = '0';
+  try {
+    return await operation();
+  } finally {
+    if (before === undefined) delete process.env.ZAP_IDEMPOTENCY_TTL_DAYS;
+    else process.env.ZAP_IDEMPOTENCY_TTL_DAYS = before;
+  }
+};
+
+test('a first award that fails before its payment key is written leaves the bounty open', async () => {
+  const bounty = await createBounty();
+  const failed = await withBrokenKeyStore(() =>
+    call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid }),
+  );
+  assert.equal(failed.status, 503);
+  assert.equal(failed.body.outcome, 'not_paid', JSON.stringify(failed.body));
+  assert.match(failed.body.error, /could not be started/);
+  assert.equal(failed.body.bounty.status, 'open');
+  assert.equal(payments.length, 0);
+
+  const retried = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  assert.equal(payments.length, 1);
+});
+
+test('a first award stays locked when the payment keys cannot be read, before or after it fails', async () => {
+  const bounty = await createBounty();
+  fs.writeFileSync(idempotencyPath(), '{ broken');
+  const failed = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(failed.status, 503);
+  assert.equal(failed.body.outcome, 'unknown');
+  assert.equal(store.get(bounty.id).status, 'awarding');
+  assert.equal(payments.length, 0);
+});
+
+test('a first award that fails to start stays locked when a key for it is on file', async () => {
+  const bounty = await createBounty();
+  const realPayReward = payReward;
+  payReward = async (input) => {
+    await realPayReward(input);
+    throw new Error('lock cleanup failed');
+  };
+  payReward.keyState = realPayReward.keyState;
+  const failed = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(failed.status, 503);
+  assert.equal(failed.body.outcome, 'unknown');
+  assert.equal(store.get(bounty.id).status, 'awarding');
+});
+
+test('a resumed award whose payment fails to start is never reopened', async () => {
+  const bounty = await paidThenCrashed({ paidAgoMs: DAY_MS });
+  const realPayReward = payReward;
+  payReward = async () => {
+    throw new Error('Zap idempotency lock timed out');
+  };
+  payReward.keyState = realPayReward.keyState;
+  // The key is there for the pre-check and gone by the time it fails.
+  afterKeyCheck = async () => fs.rmSync(idempotencyPath(), { force: true });
+  const failed = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(failed.status, 503);
+  assert.equal(failed.body.outcome, 'unknown');
+  assert.equal(store.get(bounty.id).status, 'awarding');
+});
+
+test('only an admin reads the payment note of a bounty', async () => {
+  const bounty = await createBounty();
+  payBehavior = () => {
+    throw new NwcPaymentRefused('poppie@wallet.example accepts 1 to 100 sats.', 'OTHER');
+  };
+  const failed = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.match(failed.body.bounty.note, /poppie@wallet\.example/);
+  const asAdmin = await call('GET', '/', ADMIN_TOKEN);
+  assert.match(asAdmin.body.bounties[0].note, /poppie@wallet\.example/);
+  // Signed-in people and the bot (the shared token) get no note.
+  const asUser = await call('GET', '/', USER_TOKEN);
+  assert.equal(asUser.status, 200);
+  assert.equal(asUser.body.bounties[0].note, null);
+  assert.doesNotMatch(JSON.stringify(asUser.body), /wallet\.example/);
+  const asBot = await new Promise((resolve, reject) => {
+    http
+      .get(`${base}/api/bounties/`, { headers: { Authorization: 'test-internal-token' } }, (res) => {
+        let text = '';
+        res.on('data', (chunk) => (text += chunk));
+        res.on('end', () => resolve({ status: res.statusCode, text }));
+      })
+      .on('error', reject);
+  });
+  assert.equal(asBot.status, 200);
+  assert.doesNotMatch(asBot.text, /wallet\.example/);
+});
+
 test('a crash after paying but before closing the bounty is finished by a retry, not paid again', async () => {
   const bounty = await createBounty();
   // The intent was written and the payment went through; the process died

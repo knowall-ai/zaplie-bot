@@ -15,10 +15,12 @@
 //   4. resuming an `awarding` bounty is replay-only: payReward answers from
 //      the stored key or refuses, decided under the key store's lock, so a
 //      key that is gone (pruned after ZAP_IDEMPOTENCY_TTL_DAYS, or lost) is
-//      refused as needing reconciliation, never paid again. A pre-check with
-//      a day's margin gives the same answer early.
+//      refused as needing reconciliation, never paid again. A pre-check
+//      also refuses a key within a day of its TTL, or past it, that begin
+//      could still replay. That is deliberate: nothing is paid twice, and
+//      the award waits for reconciliation.
 const express = require('express');
-const { requireAdmin } = require('./adminAuth');
+const { requireAdmin, ADMIN_ROLE } = require('./adminAuth');
 const { requireSignedInOrBot } = require('./readAuth');
 const { extractBearerToken, verifyMsalClaims } = require('./msalValidator');
 const { maxRewardSats } = require('./rewardAmounts');
@@ -122,7 +124,11 @@ const validateBounty = (body, { nowMs = Date.now(), cap = maxRewardSats } = {}) 
   return { title, description, prizeSats: body.prizeSats, deadline: parseDeadline(body.deadline, nowMs) };
 };
 
-/** What every signed-in person may see. No payment hash, no admin ids. */
+/**
+ * What every signed-in person may see: no payment hash, no admin ids. The
+ * note can quote the payment error (the winner's Lightning address and its
+ * provider's limits), so the shared list sends it to admins only.
+ */
 const toPublicBounty = (bounty) => ({
   id: bounty.id,
   title: bounty.title,
@@ -158,7 +164,8 @@ const RECONCILE_MESSAGE =
 
 // A resumed award only replays a payment key that will still be there when
 // payReward reads it: a success is pruned ZAP_IDEMPOTENCY_TTL_DAYS after it
-// settled, so one within a day of that is treated as already gone.
+// settled, so one within a day of that is refused for reconciliation, even
+// though it may still be on file to replay.
 const KEY_EXPIRY_MARGIN_MS = 24 * 60 * 60 * 1000;
 
 const defaultCallerOid = async (req) => {
@@ -170,11 +177,22 @@ const defaultCallerOid = async (req) => {
   }
 };
 
+const defaultCallerIsAdmin = async (req) => {
+  try {
+    const { roles } = await verifyMsalClaims(extractBearerToken(req));
+    return Array.isArray(roles) && roles.includes(ADMIN_ROLE);
+  } catch (_error) {
+    // The bot's shared token, or a token that cannot be read again.
+    return false;
+  }
+};
+
 const createBountyRouter = ({
   store = defaultBountyStore,
   adminAuth = requireAdmin,
   readAuth = requireSignedInOrBot,
   callerOid = defaultCallerOid,
+  callerIsAdmin = defaultCallerIsAdmin,
   findPerson = (oid) => require('./walletDirectory').walletDirectory().store().get(oid),
   payReward = (input) => require('./walletGateway').payReward(input),
   rewardKeyState = (key) => require('./walletGateway').payReward.keyState(key),
@@ -197,8 +215,13 @@ const createBountyRouter = ({
   router.get(
     '/',
     readAuth,
-    route(async (_req, res) => {
-      res.json({ bounties: store().list().map(toPublicBounty), maxPrizeSats: safeCap(cap) });
+    route(async (req, res) => {
+      const admin = await callerIsAdmin(req);
+      const bounties = store()
+        .list()
+        .map(toPublicBounty)
+        .map((bounty) => (admin ? bounty : { ...bounty, note: null }));
+      res.json({ bounties, maxPrizeSats: safeCap(cap) });
     }),
   );
 
@@ -249,6 +272,15 @@ const createBountyRouter = ({
       }
     }),
   );
+
+  // True only when the key store reads and has no entry for this key.
+  const keyIsAbsent = async (key) => {
+    try {
+      return (await rewardKeyState(key)) === null;
+    } catch (_error) {
+      return false;
+    }
+  };
 
   // One award attempt: { status, body } for the response. Throws only for a
   // refusal from the store (awarded, cancelled, another winner) or an outage.
@@ -335,6 +367,24 @@ const createBountyRouter = ({
         return {
           status: 409,
           body: { error: RECONCILE_MESSAGE, code: 'NEEDS_RECONCILIATION', outcome: 'unknown', bounty: toPublicBounty(locked) },
+        };
+      }
+      // No outcome means the payment key could not be opened (a lock timeout,
+      // an unreadable file), so this attempt sent nothing. For a first award
+      // that settles it only when the store then reads and holds no key.
+      const neverStarted =
+        error.paymentOutcome === undefined && !resuming && !resumed && (await keyIsAbsent(awardKey(bounty.id)));
+      if (neverStarted) {
+        console.error('Bounty award could not be started:', bounty.id, error.message);
+        const message = 'the payment could not be started';
+        const reopened = store().abortAward(bounty.id, `Award to ${bounty.award.winnerName} failed: ${message}`);
+        return {
+          status: 503,
+          body: {
+            error: `The prize was not paid: ${message}. The bounty is still open.`,
+            outcome: 'not_paid',
+            bounty: toPublicBounty(reopened),
+          },
         };
       }
       if (error.paymentOutcome === 'not_paid') {
