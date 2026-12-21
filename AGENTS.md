@@ -2,6 +2,38 @@
 
 Guidance for AI coding agents (and new developers) working in this repository.
 
+## Operating rules
+
+Read these before changing anything.
+
+1. **The repository is public.** No secrets, no customer names, no real names
+   or email addresses, in code, sample data, screenshots, commits, issues or
+   pull requests. Use made-up values (`alice@example.com`).
+2. **Real sats move through Zaplie.** Production pays from a live LNbits
+   instance over Nostr Wallet Connect (NWC). Never point a local run at a
+   production wallet, key or connection string.
+3. **Everything named `REACT_APP_*` is public.** Create React App copies the
+   value into the JavaScript every visitor downloads. Wallet, Entra and GitHub
+   secrets live only in App Service settings (Key Vault references where
+   possible) or, locally, in `tabs/backend/.env` and `env/.env.dev`, both
+   gitignored. CI fails on a credential-shaped `REACT_APP_*` name in
+   `tabs/src` and on an LNbits credential name in the built bundle
+   (`ci-quality-checks.yml`, Build Verification); the deploy workflows carry
+   the same guard.
+4. **There is no shared test environment.** Production is the only shared
+   deployment. Develop and test locally (`docs/TESTING.adoc`).
+5. **New money features** (allowances, sweeps, rewards) are LNbits extensions
+   where possible, not a second ledger in Zaplie. Zaplie spends only through
+   NWC connections that carry a budget; it never logs in to LNbits and never
+   uses an LNbits admin account (the legacy `functions/` package predates
+   this).
+6. **Node 24 only**, with npm. `nvm install 24 && nvm use 24`.
+7. **Pull requests** follow [CONTRIBUTING.md](./CONTRIBUTING.md): a title
+   prefix, a `Fixes #nnn` line and a `## Test plan` section, all checked by CI.
+8. **Owners:** `@BenGWeeks` reviews ([CODEOWNERS](./.github/CODEOWNERS));
+   `@ecortez91` deploys. Report a
+   vulnerability as [SECURITY.md](./SECURITY.md) says, never in an issue.
+
 ## What This Project Is
 
 Zaplie (formerly Zapp.ie) is a Microsoft Teams application that enables Bitcoin
@@ -11,13 +43,13 @@ deployable components in one repository:
 
 | Component | Location | Stack |
 |-----------|----------|-------|
-| Teams bot | repo root (`src/`) | Node.js, TypeScript, Bot Framework (`botbuilder`), restify |
+| Teams bot | repo root (`src/`) | Node.js, TypeScript, Bot Framework (`botbuilder`), Express 5 |
 | Web app (Teams tabs) | `tabs/` | React 18, Create React App, MSAL, Fluent UI, plus a small Express backend (`tabs/backend/server.js`) |
 | Azure Functions | `functions/` | Azure Functions v3 model, TypeScript |
 
 ## Architecture in Brief
 
-- **Bot** (`src/index.ts`): restify server on port 3978, `POST /api/messages`
+- **Bot** (`src/index.ts`): Express server on port 3978, `POST /api/messages`
   handled by `CloudAdapter`. `src/teamsBot.ts` extends `TeamsActivityHandler`
   and routes text commands via the `SSOCommandMap` registry
   (`src/commands/SSOCommandMap.ts`). Commands: `send zap`, `show my balance`,
@@ -91,22 +123,23 @@ deployable components in one repository:
   resolved server-side from their Entra id to their registered Lightning
   address; never a client-supplied invoice or address, never the sender.
   `functions/services/lnbitsService.ts` is legacy (#438).
-- **Tabs app**: routes `/feed`, `/users`, `/rewards`, `/bounties`, `/wallet`, `/settings`
+- **Tabs app**: routes `/feed`, `/users`, `/rewards`, `/bounties`, `/automations`,
+  `/reports`, `/wallet`, `/settings`
   (MSAL-guarded via `RequireAuth`, which also adds the signed-in person to
   the directory through `POST /api/wallet/users/me` on first use outside
   Teams; the Wallet page registers where they receive, and Settings lets a
   Zaplie.Admin link Allowance wallets), plus `/login`, `/auth-start`, `/auth-end`. A
   second build of the same source serves `https://getzapl.ie/portal/`
   (`PUBLIC_URL=/portal`).
-  `tabs/backend/server.js` is a tiny Express API that persists the renamable
-  reward label ("Sats", validated by `tabs/backend/rewardName.js`) to
-  `tabs/backend/data.json` and serves the production build.
+  `tabs/backend/server.js` is the Express backend described under *Wallets*;
+  it also persists the settings (such as the renamable reward label "Sats",
+  validated by `tabs/backend/rewardName.js`) in `data.json` under
+  `ZAPLIE_DATA_DIR` and serves the production build.
 - **Functions** (`getUsers`, `showUsers`, `sendZap`): anonymous HTTP triggers
   that take LNbits credentials per-request (Basic auth + `siteURL`/`adminkey`
   query params) — used for automation/Copilot scenarios.
 
-Full details: `docs/SOLUTION_DESIGN.adoc`. Requirements catalogue:
-`docs/requirements.yaml`.
+Full details: `docs/SOLUTION_DESIGN.adoc`.
 
 ## Build, Run, Test
 
@@ -146,23 +179,27 @@ npm run build    # tsc → ../dist
 npm start        # func start (requires Azure Functions Core Tools)
 ```
 
-### Teams app (Teams Toolkit / TeamsFx CLI)
+### Teams app (bot in Teams)
 
-```bash
-teamsapp provision --env local   # or --env dev
-teamsapp deploy --env local
-teamsapp preview --env local
-```
-
-Local bot testing needs a dev tunnel:
-`devtunnel host -p 3978 --protocol http --allow-anonymous`, then set
-`BOT_DOMAIN`/`BOT_ENDPOINT` in `env/.env.local`.
+Running the bot in Teams from your machine (dev tunnel, `teamsapp`, F5):
+`docs/DEPLOYMENT.adoc`, *Local development*. What to test and against which
+wallets: `docs/TESTING.adoc`.
 
 ## Linting and Formatting
 
-There is no ESLint/Prettier configuration wired up at present (the tabs app
-inherits CRA's built-in `react-app` ESLint preset during `npm start`/`build`).
-Match the existing style:
+ESLint and Prettier are configured for the bot (`eslint.config.mjs`,
+`.prettierrc`) and for `tabs/` (`eslintConfig` in `tabs/package.json`,
+`tabs/.prettierrc`), and CI enforces them together with the type check. Run
+these in the package you changed before you push:
+
+```bash
+npm run lint
+npm run format:check   # npm run format fixes it
+npm run typecheck
+```
+
+`functions/` and `tabs/backend/` have no lint or format check yet; match the
+code around you. Style:
 
 - 2-space indentation, single quotes, trailing commas
 - Components: PascalCase (`WalletInfoCard`), functions/variables: camelCase,
@@ -173,24 +210,17 @@ Match the existing style:
 
 ## Environment Configuration
 
-Never commit secrets. Key variables (see `docs/DEPLOYMENT.adoc` for the full
-table):
+Never commit secrets. Every variable is in one table, `docs/DEPLOYMENT.adoc`
+(*Environment Variables*); add new ones there and nowhere else. The essentials:
 
-- **Bot**: `BOT_ID`, `BOT_PASSWORD`, `BOT_DOMAIN`, `AAD_APP_CLIENT_ID`,
-  `AAD_APP_TENANT_ID`, `TAB_BACKEND_TOKEN` + `WEBSITE_API_URL` (the people
-  directory, which also pays; https in production). The bot has no wallet
-  setting at all (the portal backend holds `ZAPLIE_TREASURY_NWC`,
-  `ALLOWANCE_FUND_ADMINKEY`, `ZAPLIE_STORE_KEY` and `LNBITS_URL`). Also on
-  the bot: `LEADERBOARD_WINDOW_DAYS` (1 to 365; also the assistant's default window),
-  `LEADERBOARD_TOP_N` (1 to 100; values outside either range fail closed),
-  `ZAP_MAX_RECIPIENTS` (1 or more, default 3; a malformed value stops the
-  bot at startup),
-  plus
-  `APPLICATIONINSIGHTS_CONNECTION_STRING` and `AGENT_ID` for the Agents Portal
-  telemetry (`src/services/pulse.ts`; titles and subjects are fixed strings,
-  never names or zap messages)
-- **Tabs**: `REACT_APP_LNBITS_NODE_URL`, `REACT_APP_AAD_CLIENT_ID`,
-  `REACT_APP_TENANT_ID`, and related `REACT_APP_LNBITS_*` keys
+- **Bot**: `BOT_ID`, `BOT_PASSWORD`, `AAD_APP_TENANT_ID`, and `WEBSITE_API_URL`
+  + `TAB_BACKEND_TOKEN` to reach the portal's people directory, which also
+  pays (https in production). The bot has no wallet setting at all
+- **Portal backend**: `LNBITS_URL`, `ZAPLIE_STORE_KEY`, `ZAPLIE_TREASURY_NWC`,
+  `ALLOWANCE_FUND_ADMINKEY`, `TAB_BACKEND_TOKEN` and the `AAD_*` pair
+- **Tabs**: `REACT_APP_*` is public; LNbits credentials live only in
+  `tabs/backend/.env` (see `tabs/backend/.env.example`). The browser build
+  needs `REACT_APP_AAD_CLIENT_ID` and `REACT_APP_TENANT_ID`, neither a secret
   (`tabs/.env.development`). For the browser portal on getzapl.ie the build
   also takes `PUBLIC_URL=/portal` and `REACT_APP_API_BASE_URL` (see
   `tabs/src/services/appLocation.ts` and `docs/DEPLOYMENT.adoc`)
@@ -236,9 +266,12 @@ table):
   The period budget is enforced by `src/services/rewardBudget.ts`
   (`bot-reward-budget.json`). The Logic App template under `docs/automation/`
   is legacy.
-- The GitHub Actions workflows (`.github/workflows/`) build only `tabs/` and
-  deploy to the `zappie-dev` App Service (slot per PR / `testing`); the bot is
-  deployed via `teamsapp deploy`, not CI.
+- Production is the only deployment. The deploy workflow for it
+  (`Azure_App_Service_zaplie-prod.yml`) covers only `tabs/`, on the App Service
+  `zaplie-prod-webapp`, and is disabled for now; the bot is deployed via
+  `teamsapp deploy`, not CI. The test workflow
+  (`Azure_App_Service_zaplie-test.yml`) is dead: its environment is gone
+  (https://github.com/knowall-ai/zaplie-bot/issues/434).
 - People are Zaplie's, not LNbits': `people.json` under `ZAPLIE_DATA_DIR`
   on the portal backend. Losing it loses the Allowance NWC connections, not
   the sats: the wallets still exist where they were made (provisioned ones
@@ -258,6 +291,7 @@ table):
   gitignored.
 - Update the relevant `.adoc` when you change architecture, deployment, or
   testing behaviour.
+- Pull request rules: `CONTRIBUTING.md`.
 - Methodology/backlog structure follows
   [T-Minus-15](https://github.com/BenGWeeks/T-Minus-15).
 
