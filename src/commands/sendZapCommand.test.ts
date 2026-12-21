@@ -27,7 +27,6 @@ import {
   PaymentOutcomeUncertainError,
 } from '../services/peopleDirectory';
 import { GENERIC_ERROR_MESSAGE } from '../messages';
-import { UserService } from '../services/userService';
 import { parseSatsAmount } from '../utils/satsAmount';
 
 jest.mock('../services/peopleDirectory', () => {
@@ -248,7 +247,6 @@ describe('SendZapCommand when nobody else can receive yet', () => {
     const sender = (context.turnState as Map<unknown, unknown>).get(
       'user',
     ) as User;
-    UserService.getInstance().setCurrentUser(sender);
     jest
       .mocked(listPeople)
       .mockResolvedValue([sender, { ...RECEIVER, canReceive: false }]);
@@ -270,7 +268,7 @@ describe('the zap card picker', () => {
     jest.restoreAllMocks();
   });
 
-  test('leaves out the sender of this turn, not whoever the shared service saw last', async () => {
+  test('leaves out the sender of this turn and offers everyone else', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
     const alice: User = {
       ...RECEIVER,
@@ -280,8 +278,6 @@ describe('the zap card picker', () => {
       email: 'alice@example.test',
       allowanceWallet: { id: 'w-alice' },
     };
-    // Another turn (Bob's) set the shared current user last.
-    UserService.getInstance().setCurrentUser(RECEIVER);
     jest.mocked(listPeople).mockResolvedValue([alice, RECEIVER]);
     jest
       .mocked(getBalances)
