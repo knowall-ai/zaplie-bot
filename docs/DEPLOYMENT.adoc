@@ -548,6 +548,51 @@ npm start          # local Functions runtime (func start)
 Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 (no dedicated CI workflow yet).
 
+=== Post-deploy checks (portal)
+
+The portal backend has two anonymous endpoints. Neither returns any stored
+data:
+
+[cols="1,1,3"]
+|===
+| Endpoint | Answer | Meaning
+
+| `GET /healthz`
+| `200`
+| The process is up. It opens no store
+
+| `GET /readyz`
+| `200` / `503`
+| `200`: the people directory (`people.json`, with every sealed NWC
+  connection in it) and `zap-records.json` open with the configured
+  `ZAPLIE_STORE_KEY`. `503`: the key is missing, malformed or not the one the
+  directory was sealed with, or a store does not read. The body only says
+  `not ready`; the portal's log names the store and the reason
+|===
+
+After every portal deploy, and after changing an app setting or restoring the
+data directory:
+
+[source,bash]
+----
+curl -s -o /dev/null -w '%{http_code}\n' https://<portal App Service host>/healthz
+curl -s -o /dev/null -w '%{http_code}\n' https://<portal App Service host>/readyz
+----
+
+Both must print `200`. On a `503` from `/readyz`, put the right
+`ZAPLIE_STORE_KEY` back before anyone links a wallet (<<Persistent application
+state>>). `/readyz` does not call LNbits, so finish with a sign-in and a look
+at the Wallet page.
+
+Point the App Service health check at it once, so a broken key also shows
+under *Health check* in Azure:
+
+[source,bash]
+----
+az webapp config set -g <resource group> -n <portal App Service> \
+  --generic-configurations '{"healthCheckPath": "/readyz"}'
+----
+
 == Environment Variables
 
 [cols="2,3,1"]

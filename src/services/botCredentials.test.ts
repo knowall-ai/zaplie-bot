@@ -1,9 +1,9 @@
 import { BotCredentialsError, resolveBotCredentials } from './botCredentials';
 
 const valid = {
-  BOT_ID: 'fa233b8e-51c1-44dd-9913-95304352e193',
+  BOT_ID: '11111111-2222-4333-8444-555555555555',
   BOT_PASSWORD: 'not-a-real-secret',
-  AAD_APP_TENANT_ID: 'f36f6414-cb7d-4545-9cf2-7574f7b5c584',
+  AAD_APP_TENANT_ID: '66666666-7777-4888-8999-aaaaaaaaaaaa',
 };
 
 describe('resolveBotCredentials', () => {
