@@ -38,28 +38,18 @@ change reward routing.
 
 ## Required configuration
 
-Configure these values in the tab backend's approved server-side secret store.
-[`tabs/backend/.env.example`](../tabs/backend/.env.example) lists names only.
+Every variable is described in [`docs/DEPLOYMENT.adoc`](DEPLOYMENT.adoc),
+*Environment Variables*; the values belong in each process's server-side secret
+store.
 
-| Variable | Purpose |
-| --- | --- |
-| `AAD_TENANT_ID` | Entra tenant accepted by the backend JWT verifier. |
-| `AAD_CLIENT_ID` | Audience expected on the portal's MSAL ID token. |
-| `GITHUB_OAUTH_CLIENT_ID` | Optional. The Zaplie GitHub App's own client ID, never a separate OAuth App's. When unset, the client of the App created from Automations is used. |
-| `GITHUB_OAUTH_CLIENT_SECRET` | Optional. That App's client secret, set together with the client ID (both or neither). Server only. |
-| `GITHUB_OAUTH_REDIRECT_URI` | Optional, and used only with the env client above. Defaults to `<PORTAL_URL origin>/api/identities/github/callback`, the callback the App manifest registers. Set it only when that App registers the identity callback at a different URL. The stored App client always uses the manifest callback. |
-| `IDENTITY_STATE_SECRET` | Random secret used to sign the expiring OAuth state. |
-| `PORTAL_URL` | Portal URL that receives the `?github=connected`, `conflict`, or `error` result. Its origin is also where the GitHub callbacks are registered. |
-| `TAB_BACKEND_TOKEN` | Shared server-to-server token expected from the bot. Generate independently with `openssl rand -hex 32`. |
-| `ZAPLIE_STORE_KEY` | Key that seals the NWC connections in the people directory (`people.json`). `GET /api/identities/resolve` reads the linked person from that directory, so in a deployed backend it must be set, to the value the directory was sealed with (`docs/DEPLOYMENT.adoc`). |
-
-Configure these values on the bot process:
-
-| Variable | Purpose |
-| --- | --- |
-| `WEBSITE_API_URL` | Tab backend API base URL, including `/api`. Required in production. |
-| `TAB_BACKEND_TOKEN` | The same server-to-server value configured on the tab backend. |
-| (none for wallets) | The bot holds no wallet credential: the portal pays the reward from the Treasury (`ZAPLIE_TREASURY_NWC` on the portal backend) to the recipient's registered Lightning address. |
+- **Tab backend:** `AAD_TENANT_ID`, `AAD_CLIENT_ID`, `PORTAL_URL`,
+  `IDENTITY_STATE_SECRET`, `TAB_BACKEND_TOKEN` and `ZAPLIE_STORE_KEY`
+  (`GET /api/identities/resolve` reads the linked person from the people
+  directory, which that key opens). Optional: `GITHUB_OAUTH_CLIENT_ID` with
+  `GITHUB_OAUTH_CLIENT_SECRET`, and `GITHUB_OAUTH_REDIRECT_URI` (see *GitHub
+  OAuth setup* below).
+- **Bot:** `WEBSITE_API_URL` and the same `TAB_BACKEND_TOKEN`. The bot holds no
+  wallet credential: the portal pays the reward.
 
 Do not reuse `REWARDS_API_KEY` as `TAB_BACKEND_TOKEN`; the external automation
 boundary and the internal bot-to-backend boundary have different exposure and

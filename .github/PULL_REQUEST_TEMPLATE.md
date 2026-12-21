@@ -1,33 +1,21 @@
-## Description
+<!--
+Title: "<type>: <subject>", with no scope and no "!".
+  feat, fix, perf, refactor                need a "Fixes #nnn" line
+  chore, ci, docs, deps, test, build, style  do not, but link the issue anyway
+CONTRIBUTING.md has the rules; the "PR Lint" check enforces them.
+This repository is public: no secrets, customer names or personal data here.
+-->
 
-A brief description of the changes in this PR.
+Fixes #
 
-## Type of Change
+## What
 
-- [ ] Bug fix
-- [ ] New feature
-- [ ] Enhancement
-- [ ] Breaking change
-- [ ] Documentation update
+<!-- What changed, and why. -->
 
-## Related Issues
+## Test plan
 
-Fixes #(issue number)
+<!-- Steps a reviewer can follow, or "N/A: <reason>" for docs, CI and dependencies. -->
 
-## Changes Made
+## Screenshots
 
--
--
--
-
-## Screenshots (if applicable)
-
-Add screenshots to help explain your changes.
-
-## Checklist
-
-- [ ] My code follows the project's style guidelines
-- [ ] I have performed a self-review of my code
-- [ ] I have tested my changes locally
-- [ ] My changes generate no new warnings
-- [ ] I have added/updated documentation as needed
+<!-- Before and after for anything people see, with made-up data; otherwise "N/A". -->

@@ -343,7 +343,10 @@ const createZapIdempotencyStore = ({
     }
   };
 
-  const begin = async ({ scope, requestHash }) =>
+  // replayOnly: a missing key is refused (REPLAY_UNAVAILABLE) instead of
+  // started, and nothing is pruned or written. Checked here, under the lock
+  // and on the same read as the replay, so no prune can slip in between.
+  const begin = async ({ scope, requestHash, replayOnly = false }) =>
     withStoreLock(async () => {
       if (!HASH_PATTERN.test(scope) || !HASH_PATTERN.test(requestHash)) {
         throw new ZapIdempotencyError(
@@ -376,6 +379,13 @@ const createZapIdempotencyStore = ({
         throw new ZapIdempotencyError(
           'Zap idempotency data is invalid',
           503,
+        );
+      }
+
+      if (replayOnly) {
+        throw Object.assign(
+          new ZapIdempotencyError('No stored outcome to replay for this key'),
+          { code: 'REPLAY_UNAVAILABLE' },
         );
       }
 
@@ -508,11 +518,28 @@ const createZapIdempotencyStore = ({
       }
     });
 
+  // Read-only: the state of one key, and when a success becomes prunable
+  // (null for every other state, which is never pruned). For callers that
+  // must not treat a forgotten key as new work (bounty awards).
+  const inspect = async ({ scope }) =>
+    withStoreLock(async () => {
+      const existing = readStore(storePath).records[scope];
+      if (!existing) return null;
+      validateRecord(existing);
+      const settledAt = Date.parse(existing.updatedAt ?? '');
+      return {
+        state: existing.state,
+        prunableAtMs:
+          existing.state === 'succeeded' && Number.isFinite(settledAt) ? settledAt + ttlMs() : null,
+      };
+    });
+
   return {
     attachPayment,
     begin,
     complete,
     fail,
+    inspect,
     markOutcomeUnknown,
     release,
     requestDigest,

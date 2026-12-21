@@ -31,6 +31,7 @@ const NAV_LINKS: NavLink[] = [
   { path: '/feed', label: 'Feed' },
   { path: '/users', label: 'Users' },
   { path: '/rewards', label: 'Rewards' },
+  { path: '/bounties', label: 'Bounties' },
   { path: '/automations', label: 'Automations' },
   { path: '/wallet', label: 'Wallet' },
   { path: '/reports', label: 'Reports' },

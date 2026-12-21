@@ -55,54 +55,28 @@ Zaplie integrates directly with Microsoft Teams to enhance collaboration and rec
 ## Prerequisite to starting development
 
 - [Node.js](https://nodejs.org/), supported versions: 24
-- A Microsoft 365 tenant in which you have permission to upload Teams apps (where other developers have not been deploying the same bot with a matching ID). You may be able to get a free Microsoft 365 developer tenant by joining the [Microsoft 365 developer program](https://developer.microsoft.com/en-us/microsoft-365/dev-program). However, it seems recently Microsoft have removed this offering other than to users who have a Visual Studio Enterprise subscription, (see [Creating a Free Microsoft 365 Dev Tenant is Not Possible](https://o365reports.com/2024/03/14/creating-a-free-microsoft-365-e5-developer-tenant-is-no-longer-possible/)) and now advise creating a "single-license development tenant" (see steps in `Wiki` > `Setup` > `Microsoft development tenant`).
+- A Microsoft 365 tenant in which you have permission to upload Teams apps (where other developers have not been deploying the same bot with a matching ID). You may be able to get a free Microsoft 365 developer tenant by joining the [Microsoft 365 developer program](https://developer.microsoft.com/en-us/microsoft-365/dev-program). However, it seems recently Microsoft have removed this offering other than to users who have a Visual Studio Enterprise subscription, (see [Creating a Free Microsoft 365 Dev Tenant is Not Possible](https://o365reports.com/2024/03/14/creating-a-free-microsoft-365-e5-developer-tenant-is-no-longer-possible/)) and now advise creating a "single-license development tenant" (see [Setup, Microsoft development tenant](https://github.com/knowall-ai/zaplie-bot/wiki/Setup#microsoft-development-tenant) in the wiki).
 - [Teams Toolkit Visual Studio Code Extension](https://aka.ms/teams-toolkit) version 5.0.0 and higher or [TeamsFx CLI](https://aka.ms/teams-toolkit-cli). You should be prompted to install this when you open the solution in VS Code.
-- [LNbits](https://www.lnbits.com): Zaplie uses an ordinary LNbits account with the `lnurlp`, `allowance` and `nwcprovider` extensions, tested with 1.7.1; see `docs/LNBITS_MIGRATION.adoc`. NB Credentials are no longer committed. The bot has no LNbits setting: copy `env/.env.dev.example` to `env/.env.dev` and set `WEBSITE_API_URL` and `TAB_BACKEND_TOKEN` so it reaches the portal backend. The LNbits details go into the portal backend (`tabs/backend/.env.example`; ask a maintainer for the shared development instance, or create your own instance, as specified in `Wiki` > `Setup` > `LNbits`).
+- [LNbits](https://www.lnbits.com): Zaplie uses an ordinary LNbits account with the `lnurlp`, `allowance` and `nwcprovider` extensions, tested with 1.7.1; see `docs/LNBITS_MIGRATION.adoc`. NB Credentials are no longer committed. The bot has no LNbits setting: copy `env/.env.dev.example` to `env/.env.dev` and set `WEBSITE_API_URL` and `TAB_BACKEND_TOKEN` so it reaches the portal backend. The LNbits details go into the portal backend (`tabs/backend/.env.example`). There is no shared development instance: use your own LNbits, never the production one (see *Testing with no test environment* in [`docs/TESTING.adoc`](docs/TESTING.adoc)).
 
 ## Running Zaplie bot
 
 ### Run the app locally
 
-- From VS Code:
-  1. hit `F5` to start debugging. Alternatively open the `Run and Debug Activity` Panel and select `Debug in Teams (Edge)` or `Debug in Teams (Chrome)`.
-- Or, from TeamsFx CLI:
-  1.  Install [dev tunnel cli](https://aka.ms/teamsfx-install-dev-tunnel).
-  1.  Login with your M365 Account using the command `devtunnel user login`.
-  1.  Start your local tunnel service by running the command `devtunnel host -p 3978 --protocol http --allow-anonymous`.
-  1.  In the `env/.env.local` file, fill in the values for `BOT_DOMAIN` and `BOT_ENDPOINT` with your dev tunnel URL.
-      ```
-      BOT_DOMAIN=sample-id-3978.devtunnels.ms
-      BOT_ENDPOINT=https://sample-id-3978.devtunnels.ms
-      ```
-  1.  Run command: `teamsapp provision --env local` .
-  1.  Run command: `teamsapp deploy --env local` .
-  1.  Run command: `teamsapp preview --env local` .
+In VS Code, press `F5` and choose `Debug in Teams (Edge)` or `Debug in Teams (Chrome)`. The settings to fill in first, and the same steps from the command line, are in [`docs/DEPLOYMENT.adoc`](docs/DEPLOYMENT.adoc), *Local development*.
 
 ### Deploy the app to Azure
 
-- From VS Code:
-  1. Sign into Azure by clicking the `Sign in to Azure` under the `ACCOUNTS` section from sidebar.
-  2. Click `Provision` from `LIFECYCLE` section or open the command palette and select: `Teams: Provision`.
-  3. Click `Deploy` or open the command palette and select: `Teams: Deploy`.
-- Or, from TeamsFx CLI:
-  1. Run command: `teamsapp auth login azure`.
-  2. Run command: `teamsapp provision --env dev`.
-  3. Run command: `teamsapp deploy --env dev`.
+See [`docs/DEPLOYMENT.adoc`](docs/DEPLOYMENT.adoc), *Deploying*. Merging to `main` does not deploy while both deploy workflows are disabled, and `teamsapp provision` must never run against production (*Day One* in the same file says why).
 
 The bot reports what it does (zaps sent and failed, commands answered, errors) to the [Agents Portal](https://agents.knowall.ai) through [agent-pulse](https://github.com/knowall-ai/agent-pulse). It needs `APPLICATIONINSIGHTS_CONNECTION_STRING` and `AGENT_ID` (`zaplie` in production, `zaplie-test` in test); without the connection string it sends nothing. See the Telemetry section of `docs/DEPLOYMENT.adoc`.
-
-### Preview the app in Teams
-
-- From VS Code:
-  1. Open the `Run and Debug Activity` Panel. Select `Launch Remote (Edge)` or `Launch Remote (Chrome)` from the launch configuration drop-down.
-- Or, from TeamsFx CLI:
-  1. Run command: `teamsapp preview --env dev`.
 
 ## Running Zaplie Web App (The Tabs in the bot)
 
 1. Navigate to tabs folder using `cd tabs`
-2. Install the packages using `npm install`
-3. Run the application using `npm start`
+2. Install the packages using `npm ci`
+3. Copy `backend/.env.example` to `backend/.env` and `.env.development.example` to `.env.development`, and fill them in
+4. Run the application using `npm start`
 
 ## Code Quality
 
@@ -137,7 +111,19 @@ The CI workflow (`.github/workflows/ci-quality-checks.yml`) runs on every push a
 1. **Linting** - ESLint checks for both bot and tabs
 2. **Formatting** - Prettier validation
 3. **Type Checking** - TypeScript compilation checks for both bot and tabs
-4. **Build Verification** - Ensures both projects build successfully
+4. **Unit Tests** - Jest for the bot and the tabs, `node:test` for the tabs backend
+5. **Coverage ratchet** - The bot's coverage must not drop below `.coverage-baseline.json`
+6. **Build Verification** - Builds the bot, the tabs and the Azure Functions, and scans the browser code for credential names
+
+Pull requests also get:
+
+- **PR Lint** (`pr-lint.yml`) - Title, linked issue and test plan
+- **Secret Scan** (`gitleaks.yml`) - gitleaks over the pull request's commits
+- **CodeQL** - Static security analysis
+
+Copilot reviews when a reviewer requests it (not on every pull request). CodeRabbit reviews when asked with `@coderabbitai review`.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the pull request rules.
 
 # Get in touch
 

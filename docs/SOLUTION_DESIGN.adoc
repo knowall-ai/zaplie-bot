@@ -481,8 +481,8 @@ work, not the turn.
 
 === Web Tabs
 
-Routes (`tabs/src/App.tsx`): `/feed`, `/users`, `/rewards`, `/wallet`,
-`/settings` — all wrapped in `RequireAuth` (MSAL `acquireTokenSilent`, redirect
+Routes (`tabs/src/App.tsx`): `/feed`, `/users`, `/rewards`, `/bounties`,
+`/wallet`, `/settings` — all wrapped in `RequireAuth` (MSAL `acquireTokenSilent`, redirect
 to `/login` on failure) — plus `/login`, `/auth-start`, `/auth-end`. Providers:
 `MsalProvider` → `RewardNameProvider` → `PageLayout`.
 
@@ -608,6 +608,10 @@ per-request via HTTP Basic auth plus `siteURL`/`adminkey` query parameters.
 | `zap-records.json` under the portal backend's `ZAPLIE_DATA_DIR`
 | One record per payment Zaplie made (payment hash, both people by Entra id, amount, memo, reward details). The feed, leaderboards, reports and automation stats read it
 
+| Bounties
+| `bounties.json` under the portal backend's `ZAPLIE_DATA_DIR` (`tabs/backend/bountyStore.js`)
+| Title, description, prize, optional deadline, status (`open`, `awarding`, `awarded`, `cancelled`) and the winner by Entra id. A Zaplie.Admin creates, awards and cancels them (`/api/bounties`, `bountyRoutes.js`); everyone signed in reads them on the Bounties page (the payment note, which can quote the winner's Lightning address, goes to admins only). An award writes `awarding` (the intent) before it pays the prize from the Treasury through the automation-reward path (`payReward`, idempotency key `bounty-<id>`), so a retry replays the first payment instead of paying again. Resuming an `awarding` bounty is replay-only: `payReward` replays the key's stored outcome or refuses, decided under the key file's lock, so a key that is gone (pruned after `ZAP_IDEMPOTENCY_TTL_DAYS`, or lost) is refused as `NEEDS_RECONCILIATION` and never paid again. A payment that provably did not leave reopens the bounty; one whose outcome is unknown keeps it `awarding` until an operator reconciles the Treasury payment (`docs/DEPLOYMENT.adoc`, Reconciling a bounty award). The prize is capped by `REWARDS_MAX_AMOUNT_SATS`, and the payment is recorded in `zap-records.json` as a reward (`reward.source: 'bounty'`)
+
 | Transactions / Zaps
 | The zap records above, and each Allowance wallet's history over NWC
 | The feed and the leaderboard page the portal's `/payments` (the zap records)
@@ -726,6 +730,23 @@ the feed and the leaderboard by the same rule as the bot's leaderboard, and
 each says when the history was truncated. The transaction log reads
 `fetchZapActivity` only to name the counterparty on a row; its rows are the
 signed-in user's own Allowance wallet history.
+
+=== Money rules
+
+*Decision:* Set by the Product Owner, for every deployment KnowAll runs:
+
+* The weekly allowance is 25,000 sats, the same for people and for AI agents,
+  paid by the LNbits allowance extension.
+* Unspent allowance does not accumulate: it is swept back each week.
+* New money features are LNbits extensions, not code in Zaplie.
+
+*What enforces them today:* The amount is not a default in the code: an admin
+enters it in *Automations → Weekly allowances*. *Add people* suggests an NWC
+budget of 25,000 sats per week. *The sweep is not implemented*: the extension
+adds the amount each period, and neither it nor Zaplie takes back what is
+left. Until it does, a balance grows when a person does not spend, and the
+weekly NWC budget is what limits how much they can send. By the third rule
+the sweep belongs in the extension.
 
 === Scheduled top-ups are not bot code
 

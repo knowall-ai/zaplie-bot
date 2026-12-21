@@ -51,8 +51,18 @@ app.use(cors());
 app.use(apiRateLimiter);
 app.use(express.json());
 
-// Deployment smoke tests need a dependency-free liveness signal. Readiness of
-// authenticated LNbits operations is exercised separately by the API tests.
+// Readiness: can the encrypted stores be opened with the configured key? A yes
+// or a no; the reason is in the log (readiness.js).
+const isReady = require('./readiness').createReadinessCheck();
+app.get('/readyz', (_req, res) => {
+  const ready = isReady();
+  res
+    .status(ready ? 200 : 503)
+    .set('Cache-Control', 'no-store')
+    .json({ status: ready ? 'ready' : 'not ready' });
+});
+
+// Deployment smoke tests need a dependency-free liveness signal.
 app.get('/healthz', (_req, res) => {
   res.status(200).json({ status: 'ok' });
 });
@@ -81,6 +91,7 @@ app.use('/api/connections', require('./connectionsRoutes'));
 app.use('/api/webhook-keys', require('./webhookKeysRoutes'));
 app.use('/api/automations-stats', require('./automationsStatsRoutes'));
 app.use('/api/reports', require('./reportsRoutes'));
+app.use('/api/bounties', require('./bountyRoutes'));
 
 // Same reason: the manifest/callback routes are the admin's browser round trip
 // to GitHub and apply their own admin check, not the shared backend token.

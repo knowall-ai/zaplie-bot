@@ -31,15 +31,16 @@ on the portal backend: the bot has no wallet setting. Names only here: the
 values live in App Service settings, and the webhook secret also in each
 repository's webhook on GitHub, never in this repository.
 
-| Variable | Purpose |
-| --- | --- |
-| `GITHUB_WEBHOOK_SECRET` | Shared secret GitHub signs each delivery with. Generate with `openssl rand -hex 32` and paste the same value into every repository webhook. Unset: the webhook answers 503 and pays nothing. |
-| `ZAPLIE_TREASURY_NWC` (portal backend) | NWC connection of the treasury wallet that pays rewards (see below). The bot asks the portal to pay and holds no treasury credential. |
-| `WEBSITE_API_URL` | Base URL of the portal backend API, including `/api` (for example `https://<portal-domain>/api`). The bot reads amounts, policy and identities from it. |
-| `TAB_BACKEND_TOKEN` | Shared secret the bot sends to the portal backend. Must be a real value, the same on both apps, or every reward fails before payment. |
-| `REWARDS_MAX_AMOUNT_SATS` | Ceiling for one reward (base plus bonus). Defaults to 10000. Set it on the bot and the portal backend. A malformed value fails closed. |
-| `REWARDS_BUDGET_PERIOD`, `REWARDS_BUDGET_CAP_SATS`, `REWARDS_BUDGET_TIMEZONE` | Optional. Each one that is set overrides the portal's budget field of the same name (`week` or `month`; a positive whole number of sats; an IANA zone such as `Europe/London`). |
-| `REWARDS_API_KEY` | Optional. Only for other callers of `POST /api/v1/rewards` (section 5); GitHub does not use it. |
+- On the bot: `GITHUB_WEBHOOK_SECRET`, `WEBSITE_API_URL`, `TAB_BACKEND_TOKEN`,
+  `REWARDS_MAX_AMOUNT_SATS`, and optionally `REWARDS_BUDGET_PERIOD`,
+  `REWARDS_BUDGET_CAP_SATS` and `REWARDS_BUDGET_TIMEZONE`. `REWARDS_API_KEY` is
+  only for other callers of `POST /api/v1/rewards` (section 5); GitHub does not
+  use it.
+- On the portal backend: `ZAPLIE_TREASURY_NWC`, and the same
+  `TAB_BACKEND_TOKEN` and `REWARDS_MAX_AMOUNT_SATS` as the bot.
+
+What each one does, its default and what happens when it is wrong:
+[`docs/DEPLOYMENT.adoc`](../DEPLOYMENT.adoc), *Environment Variables*.
 
 ### Treasury wallet
 
@@ -266,16 +267,11 @@ In LNbits (super user):
    refused below one period unless `--allow-underfunded` is given, and warns
    below two.
 
-On the portal App Service, set (names only; values live in App Service
-settings):
-
-| Setting | Purpose |
-| --- | --- |
-| `ALLOWANCE_FUND_ADMINKEY` | Admin key of the `Fund` wallet. Comma-separated for more than one Fund wallet (100 schedules each). Unset: preview only, apply refused. |
-| `LNBITS_PUBLIC_HOST` | The public LNbits host the extension pays over HTTPS, for example `bank.knowall.ai`. Defaults to the host of `LNBITS_URL`. |
-| `ALLOWANCE_MAX_AMOUNT_SATS` | Optional ceiling per person per period (default 100000). |
-| `ALLOWANCE_SYNC_INTERVAL_MINUTES` | Optional. How often the automatic sync runs (default 360; `0` turns it off). |
-| `ALLOWANCE_SYNC_DISABLED` | Optional. `true` stops the automatic sync. |
+On the portal App Service, set `ALLOWANCE_FUND_ADMINKEY` (the admin key of the
+`Fund` wallet; without it the sync only previews). Optional:
+`LNBITS_PUBLIC_HOST`, `ALLOWANCE_MAX_AMOUNT_SATS`,
+`ALLOWANCE_SYNC_INTERVAL_MINUTES` and `ALLOWANCE_SYNC_DISABLED`. Defaults and
+details: [`docs/DEPLOYMENT.adoc`](../DEPLOYMENT.adoc), *Environment Variables*.
 
 ## From the portal
 

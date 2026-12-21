@@ -4,31 +4,21 @@ This project was bootstrapped with [Create React App](https://github.com/faceboo
 
 ## Proxy
 
-To resolve the CORS blocking issue, we setup a proxy. This is done by `setupProxy.js` which is dependent on running:
-
-```
-npm install http-proxy-middleware@2.0.6
-```
-
-NB We install version `2.0.6` because that is the version used by `webpack-dev-server` (a dependency of `react-scripts`). You can check you only have one version of `http-proxy-middle@2.0.6` is installed by running:
-
-```
-npm ls http-proxy-middleware
-```
+In development the React dev server (port 3000) forwards `/api` to the Express backend (port 5000), so the browser makes same-origin calls. `src/setupProxy.js` does this with `http-proxy-middleware`, which `npm ci` installs at the version in `package.json`. `webpack-dev-server` brings its own older copy; leave it alone.
 
 ## SSO Authentication
 
-For the SSO authentication function to work, obtain the MS Bot Framework ID saved in the Environment variables.
-1. Update the enviroment variables with the Bot CLient ID and with your Tenant ID
-2. Navigate to https:portal.azure.com and search for App Registration
-3. Search for the Bot App regristation using the client ID used in your environment variables.
-4. Under Manage, select Authentication.
-5. Under Platform configurations , click **Add a platform**
-6. Select Single-page application
-in the URL Redirect add http://localhost:{portnumber} in this instance it was 3000
-7. Under Advance setting on the same page, **Allow public client flows**
-8. Now save the changes
+Sign-in uses the **Zaplie** app registration (`AAD_APP_CLIENT_ID`), not the bot's.
 
+`teamsapp provision` registers the redirect URIs for the Teams tabs (`aad.manifest.json`). To open the portal in a browser at `http://localhost:3000` as well:
+
+1. Set `REACT_APP_AAD_CLIENT_ID` and `REACT_APP_TENANT_ID` in `.env.development` to the Zaplie app's client ID and your tenant ID, and the same two values as `AAD_CLIENT_ID` and `AAD_TENANT_ID` in `backend/.env`.
+2. In the [Azure portal](https://portal.azure.com), open App registrations and find the Zaplie app by that client ID.
+3. Under Manage, select Authentication.
+4. Under Platform configurations, open **Single-page application** (or add it with **Add a platform**).
+5. Add the redirect URIs `http://localhost:3000`, `http://localhost:3000/auth-end` and `http://localhost:3000/login`, and save. Use `https` instead if `.env.development.local` sets `HTTPS=true` (`teamsapp deploy --env local` writes it).
+
+Use a development registration for this, never the production one.
 
 ## Available Scripts
 

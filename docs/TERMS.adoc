@@ -60,7 +60,7 @@ Acronyms, terms, and definitions used in this project.
 | An LNbits wallet. Each person's Allowance wallet belongs to Zaplie's `zaplie.service` account; their Private wallet is their own
 
 | Allowance
-| A person's spending budget for zaps, in an Allowance wallet owned by `zaplie.service` and paid on a schedule from the Fund wallet by the LNbits allowance extension
+| A person's spending budget for zaps, in an Allowance wallet owned by `zaplie.service` and paid on a schedule from the Fund wallet by the LNbits allowance extension. KnowAll's rule is 25,000 sats a week, with unspent sats swept back (the sweep is not implemented yet; see _Money rules_ in the Solution Design)
 
 | Adaptive Card
 | A Microsoft card format used by the bot to render interactive UI (e.g. the Send Zap form) inside Teams
