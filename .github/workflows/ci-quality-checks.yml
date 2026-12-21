@@ -12,6 +12,10 @@ on:
       - main
   workflow_dispatch:
 
+# Read-only by default; a job that needs more asks for it itself.
+permissions:
+  contents: read
+
 jobs:
   lint-and-format-bot:
     name: Lint & Format (Bot/Backend)
