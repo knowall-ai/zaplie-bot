@@ -132,7 +132,10 @@ const NewBountyForm: React.FC<NewBountyFormProps> = ({
         className={settingStyles.textBox}
         value={title}
         maxLength={MAX_BOUNTY_TITLE_LENGTH}
-        onChange={event => setTitle(event.target.value)}
+        onChange={event => {
+          setTitle(event.target.value);
+          setError(null);
+        }}
         disabled={saving}
       />
       <label className={settingStyles.fieldLabel} htmlFor="bounty-description">
@@ -144,7 +147,10 @@ const NewBountyForm: React.FC<NewBountyFormProps> = ({
         rows={3}
         value={description}
         maxLength={MAX_BOUNTY_DESCRIPTION_LENGTH}
-        onChange={event => setDescription(event.target.value)}
+        onChange={event => {
+          setDescription(event.target.value);
+          setError(null);
+        }}
         disabled={saving}
       />
       <div className={styles.formRow}>
@@ -157,7 +163,10 @@ const NewBountyForm: React.FC<NewBountyFormProps> = ({
             className={settingStyles.textBox}
             inputMode="numeric"
             value={prize}
-            onChange={event => setPrize(event.target.value)}
+            onChange={event => {
+              setPrize(event.target.value);
+              setError(null);
+            }}
             disabled={saving}
           />
         </div>
@@ -171,7 +180,10 @@ const NewBountyForm: React.FC<NewBountyFormProps> = ({
             className={settingStyles.textBox}
             min={today()}
             value={deadline}
-            onChange={event => setDeadline(event.target.value)}
+            onChange={event => {
+              setDeadline(event.target.value);
+              setError(null);
+            }}
             disabled={saving}
           />
         </div>

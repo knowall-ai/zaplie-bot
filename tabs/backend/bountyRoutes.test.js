@@ -118,6 +118,7 @@ app.use(
 );
 
 const REQUEST_TIMEOUT_MS = 10_000;
+const STARTUP_TIMEOUT_MS = 5_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 
 // Fails with `message` unless `condition()` holds within `timeoutMs`.
@@ -132,12 +133,15 @@ const waitFor = async (condition, message, timeoutMs = 5_000) => {
 let server;
 let base;
 before(async () => {
-  await new Promise((resolve) => {
+  let timer;
+  await new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('test server did not start')), STARTUP_TIMEOUT_MS);
     server = app.listen(0, '127.0.0.1', () => {
       base = `http://127.0.0.1:${server.address().port}`;
       resolve();
     });
-  });
+    server.once('error', reject);
+  }).finally(() => clearTimeout(timer));
 });
 after(async () => {
   // A request left hanging by a failed test must not keep the suite alive.
@@ -152,7 +156,8 @@ after(async () => {
 });
 beforeEach(createStack);
 
-const call = (method, route, token, body) =>
+// `authorization` replaces the bearer token: the bot sends its shared token bare.
+const call = (method, route, token, body, authorization = token ? `Bearer ${token}` : null) =>
   new Promise((resolve, reject) => {
     const payload = body === undefined ? null : JSON.stringify(body);
     const req = http.request(
@@ -160,7 +165,7 @@ const call = (method, route, token, body) =>
       {
         method,
         headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(authorization ? { Authorization: authorization } : {}),
           ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
         },
       },
@@ -505,17 +510,9 @@ test('only an admin reads the payment note of a bounty', async () => {
   assert.equal(asUser.status, 200);
   assert.equal(asUser.body.bounties[0].note, null);
   assert.doesNotMatch(JSON.stringify(asUser.body), /wallet\.example/);
-  const asBot = await new Promise((resolve, reject) => {
-    http
-      .get(`${base}/api/bounties/`, { headers: { Authorization: 'test-internal-token' } }, (res) => {
-        let text = '';
-        res.on('data', (chunk) => (text += chunk));
-        res.on('end', () => resolve({ status: res.statusCode, text }));
-      })
-      .on('error', reject);
-  });
+  const asBot = await call('GET', '/', null, undefined, 'test-internal-token');
   assert.equal(asBot.status, 200);
-  assert.doesNotMatch(asBot.text, /wallet\.example/);
+  assert.equal(asBot.body.bounties[0].note, null);
 });
 
 test('a crash after paying but before closing the bounty is finished by a retry, not paid again', async () => {
@@ -591,7 +588,8 @@ test('a retry after the payment key was pruned by a later payment never pays aga
 });
 
 test('a retry with an expired key still on file is refused rather than replayed', async () => {
-  // Past its TTL but not yet pruned: payReward would prune it on begin and pay.
+  // Past its TTL but not yet pruned: begin would still replay it, never pay
+  // again. The route is stricter and refuses it before payReward runs.
   const bounty = await paidThenCrashed({ paidAgoMs: 31 * DAY_MS });
   assert.notEqual(await payReward.keyState(awardKey(bounty.id)), null);
   await assertNeedsReconciliation(bounty);

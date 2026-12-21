@@ -70,10 +70,15 @@ const optionalString = (value, max) =>
 const validReward = (reward) =>
   reward === undefined ||
   (hasOnlyKeys(reward, REWARD_FIELDS) &&
-    String(reward.source).trim().toLowerCase() !== 'bounty' &&
     Object.values(reward).every(
       (value) => (typeof value === 'string' && value.length <= 200) || (Number.isSafeInteger(value) && value >= 0),
-    ));
+    ) &&
+    (typeof reward.source !== 'string' || reward.source.trim().toLowerCase() !== 'bounty'));
+
+// Bounty awards pay under `bounty-<id>` in the same Treasury scope
+// (bountyRoutes.js awardKey). The bot's own keys are digests, so a reward
+// under that prefix could only take or read a bounty's payment record.
+const isBountyKey = (key) => typeof key === 'string' && key.startsWith('bounty-');
 
 // `since` (Unix seconds): absent lists everything; anything else must be a
 // whole positive number, so a typo never silently widens the list.
@@ -374,7 +379,8 @@ const createDirectoryRouter = ({
       if (
         !hasOnlyKeys(body, REWARD_BODY_KEYS) ||
         !optionalString(body.recipientLabel, 256) ||
-        !validReward(body.reward)
+        !validReward(body.reward) ||
+        isBountyKey(body.idempotencyKey)
       ) {
         res.status(400).json({ error: 'invalid reward payment', outcome: 'not_paid' });
         return null;

@@ -600,20 +600,23 @@ it cannot validate rather than guessing.
 
 The Treasury wallet pays the bot's rewards and the bounty prizes. A payment
 with the right recipient, amount and time is only a candidate. A reward is
-*paid* when one of these ties a payment to that reward:
+*paid* only when the portal's own key for it says so (the `K` command in
+<<Reconciling the reward ledger>>): its `state` is `succeeded`, or its
+`payment.paymentRequest` is an invoice the wallet shows as paid.
 
-* the portal's key for this reward (the `K` command in
-  <<Reconciling the reward ledger>>) has `state` `succeeded`, or its
-  `payment.paymentRequest` is an invoice the wallet shows as paid;
-* the payment's hash is in `zap-records.json` with `kind` `reward`,
-  `reward.source` `github`, this recipient and amount, and this reward's
-  reason as the `memo` (for a merged pull request it names the PR number).
+A `zap-records.json` entry with the payment's hash does not prove which
+request made the payment. It is a likely match, and no more, when it has
+`kind` `reward`, `reward.source` `github`, this recipient and amount, this
+reward's `reward.repo` and `reward.eventType`, and its reason as the `memo`.
+The memo alone says less: for a merged pull request it names the PR number,
+not the repository.
 
 A candidate is *not* this reward when its hash is a bounty's
-`award.paymentHash` in `bounties.json`, or its `zap-records.json` entry has
-`reward.source` `bounty` or is for another reward's reason.
+`award.paymentHash` in `bounties.json` or the `paymentHash` of another entry
+in `bot-reward-ledger.json`, or when its `zap-records.json` entry has
+`reward.source` `bounty` or another repository, event or reason.
 
-A candidate with neither kind of evidence settles nothing. Look for a bounty
+Any other candidate, a likely match included, settles nothing. Look for a bounty
 with that prize whose award is not closed, or was lost in a restore, and
 settle it first (<<Reconciling a bounty award>>): once the payment is that
 bounty's, it is no longer a candidate here. While a candidate stays

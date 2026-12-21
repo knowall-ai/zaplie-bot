@@ -101,9 +101,13 @@ const card = (id: string): HTMLElement => {
 };
 
 const setInput = (id: string, value: string) => {
-  const input = container.querySelector(`#${id}`) as HTMLInputElement;
+  const input = container.querySelector(`#${id}`) as
+    HTMLInputElement | HTMLTextAreaElement;
+  // React tracks the value on the element: write past it, as typing does.
   Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
+    input instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype,
     'value',
   )?.set?.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -206,15 +210,15 @@ describe('BountiesComponent', () => {
     try {
       await renderBounties();
       await eventually(() => {
-        expect(container.querySelector('select option[value]')).not.toBeNull();
+        expect(card('b1').querySelector('select option[value]')).not.toBeNull();
         expect(
-          container.querySelector(`option[value="${POPPIE}"]`),
+          card('b1').querySelector(`option[value="${POPPIE}"]`),
         ).not.toBeNull();
       });
       // Someone with no receive address cannot be picked.
       expect(
         (
-          container.querySelector(
+          card('b1').querySelector(
             `option[value="${PENNIE}"]`,
           ) as HTMLOptionElement
         ).disabled,
@@ -243,7 +247,7 @@ describe('BountiesComponent', () => {
   const pickWinnerAndAward = async () => {
     await eventually(() => {
       expect(
-        container.querySelector(`option[value="${POPPIE}"]`),
+        card('b1').querySelector(`option[value="${POPPIE}"]`),
       ).not.toBeNull();
     });
     const select = card('b1').querySelector('select') as HTMLSelectElement;
@@ -279,7 +283,7 @@ describe('BountiesComponent', () => {
       await pickWinnerAndAward();
       await eventually(() => {
         expect(
-          container.querySelector('[role="alert"]')?.textContent,
+          card('b1').querySelector('[role="alert"]')?.textContent,
         ).toContain('The prize was not paid');
       });
       expect(button('Award', card('b1'))).toBeDefined();
@@ -374,7 +378,7 @@ describe('BountiesComponent', () => {
     try {
       await renderBounties();
       await eventually(() => {
-        expect(button('Cancel bounty')).toBeTruthy();
+        expect(button('Cancel bounty', card('b1'))).toBeTruthy();
       });
       mockListBounties.mockResolvedValue({
         bounties: [
@@ -387,7 +391,7 @@ describe('BountiesComponent', () => {
         maxPrizeSats: 10000,
       });
       await act(async () => {
-        button('Cancel bounty')?.click();
+        button('Cancel bounty', card('b1'))?.click();
       });
       await eventually(() => {
         expect(mockListBounties).toHaveBeenCalledTimes(2);
@@ -486,6 +490,33 @@ describe('BountiesComponent', () => {
     expect(button('Close')?.disabled).toBe(false);
   });
 
+  test.each([
+    ['bounty-title', 'A title'],
+    ['bounty-description', 'Some words'],
+    ['bounty-prize', '22'],
+    ['bounty-deadline', '2099-01-01'],
+  ])('editing %s clears the form error', async (field, value) => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    await renderBounties();
+    await act(async () => {
+      button('New bounty')?.click();
+    });
+    await act(async () => {
+      button('Create bounty')?.click();
+    });
+    const form = container.querySelector(
+      'form[aria-label="New bounty"]',
+    ) as HTMLFormElement;
+    expect(form.querySelector('[role="alert"]')?.textContent).toBe(
+      'Give the bounty a title.',
+    );
+    await act(async () => {
+      setInput(field, value);
+    });
+    expect(form.querySelector('[role="alert"]')).toBeNull();
+    expect(mockCreateBounty).not.toHaveBeenCalled();
+  });
+
   test('a failed directory request says so and can be retried', async () => {
     mockIsZaplieAdmin.mockReturnValue(true);
     const people = await mockListDirectoryPeople();
@@ -509,7 +540,7 @@ describe('BountiesComponent', () => {
     });
     await eventually(() => {
       expect(
-        container.querySelector(`option[value="${POPPIE}"]`),
+        card('b1').querySelector(`option[value="${POPPIE}"]`),
       ).not.toBeNull();
     });
     expect(container.textContent).not.toContain('Winners cannot be picked');
