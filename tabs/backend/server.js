@@ -51,11 +51,6 @@ app.use(cors());
 app.use(apiRateLimiter);
 app.use(express.json());
 
-// Deployment smoke tests need a dependency-free liveness signal.
-app.get('/healthz', (_req, res) => {
-  res.status(200).json({ status: 'ok' });
-});
-
 // Readiness: can the encrypted stores be opened with the configured key? A yes
 // or a no; the reason is in the log (readiness.js).
 const isReady = require('./readiness').createReadinessCheck();
@@ -65,6 +60,11 @@ app.get('/readyz', (_req, res) => {
     .status(ready ? 200 : 503)
     .set('Cache-Control', 'no-store')
     .json({ status: ready ? 'ready' : 'not ready' });
+});
+
+// Deployment smoke tests need a dependency-free liveness signal.
+app.get('/healthz', (_req, res) => {
+  res.status(200).json({ status: 'ok' });
 });
 
 // All browser access to wallets goes through this authenticated same-origin
