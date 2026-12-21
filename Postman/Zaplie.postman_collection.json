@@ -3,14 +3,14 @@
     "_postman_id": "192d64fc-fa89-4566-b73a-203617f50fb0",
     "name": "Zaplie",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "_exporter_id": "15181809"
+    "_exporter_id": "0"
   },
   "item": [
     {
       "name": "usermanager",
       "item": [
         {
-          "name": "Get Payments (Mario)",
+          "name": "Get Payments (Alice)",
           "request": {
             "method": "GET",
             "header": []
@@ -23,9 +23,9 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "https://lnbits-test.knowall.ai/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
+              "raw": "https://your-lnbits-instance.example/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
               "protocol": "https",
-              "host": ["finickyoil0", "lnbits", "com"],
+              "host": ["your-lnbits-instance", "example"],
               "path": ["usermanager", "api", "v1", "users"],
               "query": [
                 {
@@ -53,7 +53,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\"user_name\":\"Joe Blogs\",\"email\":\"someone@somewhere.com\", \"wallet_name\": \"Allowance\",\"password\":\"password1\",\"extra\":{\"aadObjectId\":\"c079ba81-0814-4100-86a5-8395affe98d9\",\"profileImg\":\"https://hiberniaevros.sharepoint.com/_layouts/15/userphoto.aspx?AccountName=undefined\",\"privateWalletId\":\"tbc\",\"allowanceWalletId\":\"tbc\",\"userType\":\"teammate\"}}",
+              "raw": "{\"user_name\":\"Alice Example\",\"email\":\"alice@example.com\", \"wallet_name\": \"Allowance\",\"password\":\"password1\",\"extra\":{\"aadObjectId\":\"00000000-0000-4000-8000-000000000001\",\"profileImg\":\"https://contoso.example/photos/alice.png\",\"privateWalletId\":\"tbc\",\"allowanceWalletId\":\"tbc\",\"userType\":\"teammate\"}}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -61,9 +61,9 @@
               }
             },
             "url": {
-              "raw": "https://lnbits-test.knowall.ai/usermanager/api/v1/users",
+              "raw": "https://your-lnbits-instance.example/usermanager/api/v1/users",
               "protocol": "https",
-              "host": ["finickyoil0", "lnbits", "com"],
+              "host": ["your-lnbits-instance", "example"],
               "path": ["usermanager", "api", "v1", "users"]
             }
           },
@@ -75,9 +75,9 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "https://lnbits-test.knowall.ai/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
+              "raw": "https://your-lnbits-instance.example/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
               "protocol": "https",
-              "host": ["finickyoil0", "lnbits", "com"],
+              "host": ["your-lnbits-instance", "example"],
               "path": ["usermanager", "api", "v1", "users"],
               "query": [
                 {
@@ -90,14 +90,14 @@
           "response": []
         },
         {
-          "name": "Get User (Mario)",
+          "name": "Get User (Alice)",
           "request": {
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "https://lnbits-test.knowall.ai/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
+              "raw": "https://your-lnbits-instance.example/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
               "protocol": "https",
-              "host": ["finickyoil0", "lnbits", "com"],
+              "host": ["your-lnbits-instance", "example"],
               "path": ["usermanager", "api", "v1", "users"],
               "query": [
                 {
@@ -110,7 +110,7 @@
           "response": []
         },
         {
-          "name": "Update User (Mario)",
+          "name": "Update User (Alice)",
           "request": {
             "auth": {
               "type": "noauth"
@@ -119,18 +119,18 @@
             "header": [],
             "body": {
               "mode": "raw",
-              "raw": "{\r\n  \"user_name\": \"mario.desousa@eirevo.ie1\",\r\n  \"extra\": {\r\n    \"aadObjectId\": \"ff7d54cb-e3ca-4a62-9011-887bbf15f7df\",\r\n    \"profileImg\": \"https://hiberniaevros.sharepoint.com/_layouts/15/userphoto.aspx?AccountName=mario.desousa@eirevo.ie\",\r\n    \"sendingWalletId\": \"b397a4ef19f641458f7895db9024fc14\",\r\n    \"receivingWalletId\": \"9c59e2e1effc4f4dbb0b571a5b680885\",\r\n    \"userType\": \"teammate\"\r\n  }\r\n}"
+              "raw": "{\r\n  \"user_name\": \"alice@example.com\",\r\n  \"extra\": {\r\n    \"aadObjectId\": \"00000000-0000-4000-8000-000000000002\",\r\n    \"profileImg\": \"https://contoso.example/photos/alice.png\",\r\n    \"sendingWalletId\": \"00000000000000000000000000000001\",\r\n    \"receivingWalletId\": \"00000000000000000000000000000002\",\r\n    \"userType\": \"teammate\"\r\n  }\r\n}"
             },
             "url": {
-              "raw": "https://lnbits-test.knowall.ai/usermanager/api/v1/users/2984e3ac627e4fea9fd6dde9c4df83b5",
+              "raw": "https://your-lnbits-instance.example/usermanager/api/v1/users/00000000000000000000000000000003",
               "protocol": "https",
-              "host": ["finickyoil0", "lnbits", "com"],
+              "host": ["your-lnbits-instance", "example"],
               "path": [
                 "usermanager",
                 "api",
                 "v1",
                 "users",
-                "2984e3ac627e4fea9fd6dde9c4df83b5"
+                "00000000000000000000000000000003"
               ],
               "query": [
                 {
@@ -144,7 +144,7 @@
           "response": []
         },
         {
-          "name": "Update User (Ben)",
+          "name": "Update User (Bob)",
           "request": {
             "auth": {
               "type": "noauth"
@@ -159,7 +159,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\r\n  \"user_name\": \"benweeks\",\r\n  \"extra\": {\r\n    \"profileImg\": \"https://hiberniaevros.sharepoint.com/_layouts/15/userphoto.aspx?AccountName=ben.weeks@eirevo.ie\",\r\n    \"userType\": \"teammate\"\r\n  }\r\n}",
+              "raw": "{\r\n  \"user_name\": \"bob\",\r\n  \"extra\": {\r\n    \"profileImg\": \"https://contoso.example/photos/bob.png\",\r\n    \"userType\": \"teammate\"\r\n  }\r\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -167,15 +167,15 @@
               }
             },
             "url": {
-              "raw": "https://lnbits-test.knowall.ai/usermanager/api/v1/users/56b310d0539841c29f2c190fc4a341d0",
+              "raw": "https://your-lnbits-instance.example/usermanager/api/v1/users/00000000000000000000000000000004",
               "protocol": "https",
-              "host": ["finickyoil0", "lnbits", "com"],
+              "host": ["your-lnbits-instance", "example"],
               "path": [
                 "usermanager",
                 "api",
                 "v1",
                 "users",
-                "56b310d0539841c29f2c190fc4a341d0"
+                "00000000000000000000000000000004"
               ],
               "query": [
                 {
@@ -194,9 +194,9 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "https://lnbits-test.knowall.ai/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
+              "raw": "https://your-lnbits-instance.example/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
               "protocol": "https",
-              "host": ["finickyoil0", "lnbits", "com"],
+              "host": ["your-lnbits-instance", "example"],
               "path": ["usermanager", "api", "v1", "users"],
               "query": [
                 {
@@ -214,9 +214,9 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "https://lnbits-test.knowall.ai/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
+              "raw": "https://your-lnbits-instance.example/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
               "protocol": "https",
-              "host": ["finickyoil0", "lnbits", "com"],
+              "host": ["your-lnbits-instance", "example"],
               "path": ["usermanager", "api", "v1", "users"],
               "query": [
                 {
@@ -229,7 +229,7 @@
           "response": []
         },
         {
-          "name": "Get Transactions (Ben - Private)",
+          "name": "Get Transactions (Bob - Private)",
           "request": {
             "method": "GET",
             "header": []
@@ -237,7 +237,7 @@
           "response": []
         },
         {
-          "name": "Get Transactions (Ben - Allowance)",
+          "name": "Get Transactions (Bob - Allowance)",
           "request": {
             "method": "GET",
             "header": []
@@ -256,7 +256,7 @@
             "header": [],
             "body": {
               "mode": "raw",
-              "raw": "{\r\n  \"username\": \"MarioDS\",\r\n  \"password\": \"REPLACE_WITH_LNBITS_PASSWORD\"\r\n}",
+              "raw": "{\r\n  \"username\": \"alice\",\r\n  \"password\": \"REPLACE_WITH_LNBITS_PASSWORD\"\r\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -278,7 +278,7 @@
       "name": "payments",
       "item": [
         {
-          "name": "Get Payments (Ben - Allowance)",
+          "name": "Get Payments (Bob - Allowance)",
           "request": {
             "method": "GET",
             "header": []
@@ -344,9 +344,9 @@
               }
             ],
             "url": {
-              "raw": "https://lnbits-test.knowall.ai/api/v1/wallets",
+              "raw": "https://your-lnbits-instance.example/api/v1/wallets",
               "protocol": "https",
-              "host": ["finickyoil0", "lnbits", "com"],
+              "host": ["your-lnbits-instance", "example"],
               "path": ["api", "v1", "wallets"]
             }
           },
@@ -358,14 +358,14 @@
       "name": "user",
       "item": [
         {
-          "name": "Get User Wallets (Mario)",
+          "name": "Get User Wallets (Alice)",
           "request": {
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "https://lnbits-test.knowall.ai/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
+              "raw": "https://your-lnbits-instance.example/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
               "protocol": "https",
-              "host": ["finickyoil0", "lnbits", "com"],
+              "host": ["your-lnbits-instance", "example"],
               "path": ["usermanager", "api", "v1", "users"],
               "query": [
                 {
@@ -378,14 +378,14 @@
           "response": []
         },
         {
-          "name": "Get User Wallets (Ben)",
+          "name": "Get User Wallets (Bob)",
           "request": {
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "https://lnbits-test.knowall.ai/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
+              "raw": "https://your-lnbits-instance.example/usermanager/api/v1/users?X-Api-Key=REPLACE_WITH_LNBITS_ADMIN_KEY",
               "protocol": "https",
-              "host": ["finickyoil0", "lnbits", "com"],
+              "host": ["your-lnbits-instance", "example"],
               "path": ["usermanager", "api", "v1", "users"],
               "query": [
                 {
