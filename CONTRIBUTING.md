@@ -10,9 +10,11 @@ Zaplie runs on Node 24 only, with npm:
 
 ```bash
 nvm install 24 && nvm use 24
-npm ci
+npm ci --allow-git=root
 cd tabs && npm ci
 ```
+
+npm 12 refuses the pinned `agent-pulse` git dependency without that flag.
 
 [AGENTS.md](./AGENTS.md#build-run-test) lists the commands for each package.
 [docs/TESTING.adoc](./docs/TESTING.adoc) explains how to test.

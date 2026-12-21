@@ -731,6 +731,23 @@ each says when the history was truncated. The transaction log reads
 `fetchZapActivity` only to name the counterparty on a row; its rows are the
 signed-in user's own Allowance wallet history.
 
+=== Money rules
+
+*Decision:* Set by the Product Owner, for every deployment KnowAll runs:
+
+* The weekly allowance is 25,000 sats, the same for people and for AI agents,
+  paid by the LNbits allowance extension.
+* Unspent allowance does not accumulate: it is swept back each week.
+* New money features are LNbits extensions, not code in Zaplie.
+
+*What enforces them today:* The amount is not a default in the code: an admin
+enters it in *Automations → Weekly allowances*. *Add people* suggests an NWC
+budget of 25,000 sats per week. *The sweep is not implemented*: the extension
+adds the amount each period, and neither it nor Zaplie takes back what is
+left. Until it does, a balance grows when a person does not spend, and the
+weekly NWC budget is what limits how much they can send. By the third rule
+the sweep belongs in the extension.
+
 === Scheduled top-ups are not bot code
 
 *Context:* The bot carried a `scheduledTopup()` function that swept every
