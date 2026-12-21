@@ -13,7 +13,7 @@ const config: Config = {
   // bail: 0,
 
   // The directory where Jest should store its cached dependency information
-  // cacheDirectory: "C:\\Users\\desousam\\AppData\\Local\\Temp\\jest",
+  // cacheDirectory: "/tmp/jest",
 
   // Automatically clear mock calls, instances, contexts and results before every test
   clearMocks: true,
