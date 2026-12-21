@@ -19,8 +19,9 @@ describe('createBounty', () => {
   });
 
   test('sends a valid bounty as it is', async () => {
-    await createBounty(valid);
-    expect(mockApiRequestAt).toHaveBeenCalledTimes(1);
+    await createBounty(valid, 21);
+    await createBounty(valid, null);
+    expect(mockApiRequestAt).toHaveBeenCalledTimes(2);
     const [, path, init] = mockApiRequestAt.mock.calls[0];
     expect(path).toBe('/');
     expect(JSON.parse(init.body)).toEqual(valid);
@@ -31,8 +32,9 @@ describe('createBounty', () => {
     ['a negative prize', { ...valid, prizeSats: -1 }],
     ['a zero prize', { ...valid, prizeSats: 0 }],
     ['a fractional prize', { ...valid, prizeSats: 1.5 }],
+    ['a prize above the cap', { ...valid, prizeSats: 101 }],
   ])('refuses %s without a request', async (_name, bounty) => {
-    await expect(createBounty(bounty as NewBounty)).rejects.toThrow();
+    await expect(createBounty(bounty as NewBounty, 100)).rejects.toThrow();
     expect(mockApiRequestAt).not.toHaveBeenCalled();
   });
 });

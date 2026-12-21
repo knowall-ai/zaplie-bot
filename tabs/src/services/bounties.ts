@@ -52,8 +52,10 @@ export const listBounties = (): Promise<BountyList> =>
 const NEW_BOUNTY_KEYS = ['title', 'description', 'prizeSats', 'deadline'];
 
 // Catches a caller's mistake before it is sent; the backend still decides.
+// `maxPrizeSats` is the ceiling listBounties returned (null when it is unknown).
 export const createBounty = async (
   bounty: NewBounty,
+  maxPrizeSats: number | null,
 ): Promise<{ bounty: Bounty }> => {
   const unknown = Object.keys(bounty).filter(
     key => !NEW_BOUNTY_KEYS.includes(key),
@@ -63,6 +65,9 @@ export const createBounty = async (
   }
   if (!Number.isSafeInteger(bounty.prizeSats) || bounty.prizeSats <= 0) {
     throw new Error('The prize must be a whole number above 0.');
+  }
+  if (maxPrizeSats !== null && bounty.prizeSats > maxPrizeSats) {
+    throw new Error(`The prize cannot be more than ${maxPrizeSats}.`);
   }
   return apiRequestAt(BOUNTIES_BASE, '/', {
     method: 'POST',

@@ -337,6 +337,21 @@ test('since must be a whole positive number; absent lists everything', async () 
   assert.equal(all.body.zaps.some((zap) => zap.paymentHash === '12'.repeat(32)), true);
 });
 
+test('a bot reward cannot be recorded as a bounty prize', async () => {
+  const before = rewards.length;
+  for (const source of ['bounty', ' Bounty ']) {
+    const response = await call('POST', '/internal/rewards', 'internal-test-token', {
+      recipientOid: PEER,
+      amountSats: 5,
+      memo: 'Bounty: x',
+      reward: { source, eventType: 'bounty' },
+      idempotencyKey: 'reward-key-00000011',
+    });
+    assert.deepEqual([response.status, response.body.outcome], [400, 'not_paid']);
+  }
+  assert.equal(rewards.length, before);
+});
+
 test('reward numbers must be whole and not negative', async () => {
   const before = rewards.length;
   for (const reward of [{ baseSats: -1 }, { bonusSats: 1.5 }, { level: -3 }]) {

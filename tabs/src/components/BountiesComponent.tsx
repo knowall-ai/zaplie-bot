@@ -97,12 +97,15 @@ const NewBountyForm: React.FC<NewBountyFormProps> = ({
     onSavingChange(true);
     setError(null);
     try {
-      const { bounty } = await createBounty({
-        title: title.trim(),
-        description: description.trim(),
-        prizeSats,
-        deadline: deadline || null,
-      });
+      const { bounty } = await createBounty(
+        {
+          title: title.trim(),
+          description: description.trim(),
+          prizeSats,
+          deadline: deadline || null,
+        },
+        maxPrizeSats,
+      );
       setTitle('');
       setDescription('');
       setPrize('');

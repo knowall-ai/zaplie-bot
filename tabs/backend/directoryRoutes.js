@@ -65,9 +65,12 @@ const optionalString = (value, max) =>
   value === undefined || value === null || (typeof value === 'string' && value.length <= max);
 
 // Reward details are labels and sats: a number is a whole number of 0 or more.
+// `bounty` marks a prize an admin awarded (bountyRoutes.js). Operators tell the
+// two apart by it when they reconcile the Treasury, so the bot cannot claim it.
 const validReward = (reward) =>
   reward === undefined ||
   (hasOnlyKeys(reward, REWARD_FIELDS) &&
+    String(reward.source).trim().toLowerCase() !== 'bounty' &&
     Object.values(reward).every(
       (value) => (typeof value === 'string' && value.length <= 200) || (Number.isSafeInteger(value) && value >= 0),
     ));

@@ -437,7 +437,8 @@ no cancel). An operator settles it:
    `payment.paymentRequest`, when there is one, is the invoice to look for
    in the wallet;
 ** an entry in `zap-records.json` with `reward.source` `bounty`, the memo
-   `Bounty: <title>` and this amount: it holds the payment hash;
+   `Bounty: <title>` and this amount: it holds the payment hash (only an
+   award writes that source; the bot's reward requests cannot);
 ** the Treasury wallet's outgoing payments of `prizeSats`. The memo is only a
    hint there: the recipient's Lightning provider may drop or shorten it, so
    a payment of that amount without the memo can still be this one.
@@ -448,10 +449,21 @@ one bounty (the same title and prize) or to something else, and nothing ties
 it to this one, this bounty is _still uncertain_, and so is each of the others
 it could belong to.
 . *Paid:* in `bounties.json` set `status` to `awarded`, `award.awardedAt` to
-  the payment time (ISO 8601) and `award.paymentHash` to its hash; for a
-  bounty found `open` after a restore, also set `award` to the winner
-  (`winnerOid`, `winnerName`; the recipient of the payment). Leave the
-  bounty's entry in `lnbits-zap-idempotency.json` as it is.
+  the payment time (ISO 8601) and `award.paymentHash` to its hash. For a
+  bounty found `open` after a restore, or locked with the winner
+  `to be confirmed` (_Still uncertain_ below), also set `award.winnerOid` and
+  `award.winnerName` to the recipient of the payment; leave a winner that is
+  already named. Leave the bounty's entry in `lnbits-zap-idempotency.json`
+  as it is. The payment may be missing from the feed and the reports (its
+  record could not be written, or an older `zap-records.json` was restored):
+  add it with the command below, in `tabs/backend` with `ZAPLIE_DATA_DIR`
+  set. It changes nothing when the payment hash is already recorded.
++
+[source,bash]
+----
+node -e "const [paymentHash, time, sats, memo, oid, name] = process.argv.slice(1); require('./zapRecordStore').zapRecords().record({ paymentHash, kind: 'reward', source: 'bot', timeMs: Date.parse(time), amountSats: Number(sats), memo, from: { displayName: 'Automation' }, to: { oid, displayName: name }, reward: { source: 'bounty', eventType: 'bounty' } })" \
+  <payment hash> <payment time, ISO 8601> <prizeSats> "Bounty: <title>" <winnerOid> "<winnerName>"
+----
 . *Not paid* (the wallet shows no payment of that amount in that time that
   is not accounted for elsewhere, with or without the memo, and none can
   still be in flight): in `bounties.json` set `status` to `open`, `award` to `null` and
@@ -773,8 +785,8 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 | Portal backend
 
 | `REWARDS_MAX_AMOUNT_SATS`
-| Upper bound in sats for a single automated reward, base plus level bonus
-  (default 10000). A malformed value fails closed — reward rules are rejected
+| Upper bound in sats for a single automated reward, base plus level bonus,
+  and for a bounty prize (default 10000). A malformed value fails closed — reward rules are rejected
   rather than accepted under an unintended ceiling
 | Bot, Portal backend
 
@@ -788,7 +800,7 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 | `ZAP_MAX_AMOUNT_SATS`
 | Upper bound in sats for a single person-to-person zap or self-issued invoice
   through the portal's LNbits gateway. Distinct from `REWARDS_MAX_AMOUNT_SATS`,
-  which caps automated rewards only, but it inherits it: left unset the zap
+  which caps automated rewards and bounty prizes, but it inherits it: left unset the zap
   ceiling is whatever `REWARDS_MAX_AMOUNT_SATS` is set to, falling back to
   1000000 only when neither is set. Set it to give zaps a ceiling of their own.
   A malformed value fails closed: the gateway rejects the request with a 503
@@ -798,7 +810,8 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 | `ZAP_IDEMPOTENCY_TTL_DAYS`
 | How long the portal remembers a paid zap's idempotency key, in days
   (default 30, minimum 2). A replayed key answers the stored payment; a
-  forgotten key is new work. The bot asks again about an unconfirmed zap for
+  forgotten key is new work, except a bounty's: resuming that award is refused
+  as `NEEDS_RECONCILIATION` (<<Reconciling a bounty award>>). The bot asks again about an unconfirmed zap for
   24 hours, so a value below 2 is refused with a 503
 | Portal backend
 

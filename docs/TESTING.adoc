@@ -146,6 +146,8 @@ npm run coverage:ratchet
   cleared after use) and the receive card (`ReceiveTargetCard.test.tsx`),
   `tabs/src/setupTests.test.tsx` (environment smoke test) and the component
   suites under `tabs/src/components/`. Among them,
+  `BountiesComponent.test.tsx` covers the bounties page (with
+  `tabs/src/services/bounties.test.ts` for what is refused before sending),
   `AutomationsComponent.test.tsx` covers the GitHub App setup block (create
   with or without an organisation, the created and env states, gating
   "Connect repositories", the `?setup=` toasts), and
