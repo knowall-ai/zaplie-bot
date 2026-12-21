@@ -298,9 +298,9 @@ you may upload Teams apps, against an LNbits that is yours.
 * *It must answer on an https address with a domain name.* Zaplie pays a
   Lightning address over https only, never at `localhost` or an IP address,
   and accepts only `wss://` relays. A small hosted instance or a second tunnel
-  works. Behind a tunnel or proxy, LNbits must trust the forwarded headers
-  (`FORWARDED_ALLOW_IPS`), or its pay links name another host and Zaplie
-  refuses them.
+  works. Its pay links must name that same https address, or Zaplie refuses
+  them: LNbits must trust the forwarded headers (`FORWARDED_ALLOW_IPS`), and a
+  dev tunnel must keep the host name (`--host-header unchanged`).
 * Enable `lnurlp`, `nwcprovider`, `nostrclient` and, for the weekly
   allowances, `allowance`. Create the wallets as in Phase A of
   `docs/LNBITS_MIGRATION.adoc`, on your instance.
