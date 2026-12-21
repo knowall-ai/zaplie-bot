@@ -287,8 +287,9 @@ unit too:
 
 . Stop the portal backend before copying.
 . Copy `people.json` (the people directory), `zap-records.json` (Zaplie's
-  record of every zap and reward) and `lnbits-zap-idempotency.json` (the
-  portal's payment keys) together with the other JSON stores in that
+  record of every zap and reward), `bounties.json` (bounties and their
+  awards) and `lnbits-zap-idempotency.json` (the portal's payment keys,
+  including each bounty award's) together with the other JSON stores in that
   directory; never copy `.lock` or `.tmp` artifacts.
 . Keep `ZAPLIE_STORE_KEY` with the backup, but not in it. The NWC
   connections in `people.json` are sealed with that key, and in a deployed
@@ -310,6 +311,15 @@ unit too:
   is correct beside older copies of the other stores: every key paid since
   the backup still replays its first answer, and every reward queued since
   is still queued.
+. Put the current `bounties.json` back over the restored one the same way,
+  if it still reads (valid JSON with a `bounties` list at the top). Never
+  move it backward by choice: the current file holds each bounty's latest
+  state (`open`, `awarding`, `awarded` or `cancelled`), including an award
+  that was not paid and went back from `awarding` to `open`. An older one
+  shows a bounty awarded since the backup as
+  `open` again, which an admin could award, and pay, a second time. The
+  bot's ledgers do not record bounty payments: none of the bot-ledger
+  checks in this list covers them.
 . If the current `pending-rewards.json` was lost or does not read, the
   rewards queued since the backup are gone from the portal, and the bot
   does not queue them again: it holds each as `pending` in
@@ -348,9 +358,13 @@ unit too:
   `at` itself: an `uncertain` reward, and an `unknown` zap written before
   this release, carry the time the failure was recorded, which is after
   the payment was sent. After this restore, a key missing from the
-  portal's file proves nothing. A payment that is in the wallet is paid:
-  leave the bot's record in place, and do not redeliver its webhook or
-  resend its request.
+  portal's file proves nothing. For a zap, a payment that is in the wallet
+  is paid: leave the bot's record in place, and do not resend its request.
+  For a reward, a payment of that recipient, amount and time can also be a
+  bounty prize or another reward: settle which with
+  <<Which payment settled a reward>>, and only then leave the record as
+  paid, or clear it as not paid. Until then keep the record and do not
+  redeliver its webhook or resend its request.
 * For a reward, check the portal's `pending-rewards.json` too, the file
   now in place. A reward for a recipient who has not linked GitHub is
   queued there, and no wallet shows it. Take the recipient's GitHub id and
@@ -371,12 +385,27 @@ unit too:
   than 24 hours ago pays nobody new; a card built before this release
   carries no build time and is not covered). Redeliver a GitHub delivery
   or resend a reward request from that period only after both checks: the
-  Treasury wallet shows no payment for it, and `pending-rewards.json`
+  Treasury wallet shows no payment for it
+  (<<Which payment settled a reward>>), and `pending-rewards.json`
   holds no entry for it (the same `providerId`, `amountSats` and `reason`,
   with a `createdAt` at or after the time it was first sent). An entry
   that is there is a queued reward: do not send it again.
   A lost `bot-reward-budget.json` starts empty, so reserve the whole cap for
   the current period before the bot starts (<<The reward budget ledger>>).
+. If the current `bounties.json` or the current
+  `lnbits-zap-idempotency.json` was lost or does not read, reconcile the
+  bounties before the portal starts, so no award is made before the check.
+  For each bounty the file now in place shows as `open` or `awarding`, find
+  out whether its prize was paid, as <<Reconciling a bounty award>>
+  describes, looking from one hour before the backup was taken onward (for
+  an `awarding` one, from one hour before its `award.startedAt`). Each paid
+  bounty needs a payment of its own: two bounties can have the same title
+  and prize, and one payment never settles both. Mark each one that was
+  paid as awarded, and each `awarding` one that was not as open. Without its
+  payment key the portal refuses to resume an `awarding` bounty (below), but
+  it cannot tell that an `open` one was paid after the backup: lock every
+  `open` one you are not sure about (_Still uncertain_ there) before the
+  portal starts.
 . Start the portal. Redo at once what the older files undid, removals
   first: a person removed since the backup is back in `people.json` with
   their wallet link (remove them again in Settings), and a webhook key
@@ -430,6 +459,92 @@ starts, so a crash between writing a temporary and renaming it cannot
 accumulate ledger snapshots on the share; nothing younger is touched, because
 it may belong to a write in flight.
 
+==== Reconciling a bounty award
+
+An award writes the bounty as `awarding` (the winner, `award.startedAt`)
+before it pays the prize from the Treasury, under the payment key
+`bounty-<id>` in the portal's `lnbits-zap-idempotency.json`
+(`tabs/backend/bountyRoutes.js`). Resuming an `awarding` bounty is
+replay-only: the portal answers from that key's stored outcome, or refuses,
+and decides which under the key file's lock, so it never pays a resumed
+award again. It answers `NEEDS_RECONCILIATION` when the key is not on file
+(pruned `ZAP_IDEMPOTENCY_TTL_DAYS` after the payment settled, default 30,
+lost in a restore, or never written), is within a day of being pruned, or
+is on file for other terms, and "may have been paid" after a payment
+whose outcome is unknown. Either way the bounty stays `awarding` and locked to that winner (no other winner,
+no cancel). An operator settles it:
+
+. Stop the portal and keep a copy of `bounties.json` and
+  `lnbits-zap-idempotency.json`.
+. Find the payment that belongs to *this* bounty, from one hour before
+  `award.startedAt` onward. In this order:
+** its entry in `lnbits-zap-idempotency.json`, filed under the bounty's id
+   (the command below prints it): `succeeded` means paid, and
+   `payment.paymentRequest`, when there is one, is the invoice to look for
+   in the wallet. The key may belong to an earlier award of this bounty, with
+   another winner, prize or title: a payment under it is still this bounty's
+   prize, and its recipient is the winner, whoever `award` names now;
+** an entry in `zap-records.json` with `reward.source` `bounty`, the memo
+   `Bounty: <title>` and this amount: it holds the payment hash (only an
+   award writes that source; the bot's reward requests cannot);
+** the Treasury wallet's outgoing payments of `prizeSats`. The memo is only a
+   hint there: the recipient's Lightning provider may drop or shorten it, so
+   a payment of that amount without the memo can still be this one.
++
+One payment settles one bounty. Leave out any payment whose hash is already
+another bounty's `award.paymentHash`. When a payment could belong to more than
+one bounty (the same title and prize) or to something else, and nothing ties
+it to this one, this bounty is _still uncertain_, and so is each of the others
+it could belong to.
+. *Paid:* in `bounties.json` set `status` to `awarded`, `award.awardedAt` to
+  the payment time (ISO 8601) and `award.paymentHash` to its hash. For a
+  bounty found `open` after a restore, or locked with the winner
+  `to be confirmed` (_Still uncertain_ below), also set `award.winnerOid` and
+  `award.winnerName` to the recipient of the payment; leave a winner that is
+  already named, unless the key belongs to an earlier award (above). Leave
+  the bounty's entry in `lnbits-zap-idempotency.json` as it is. The payment may be missing from the feed and the reports (its
+  record could not be written, or an older `zap-records.json` was restored):
+  add it with the command below, in `tabs/backend` with `ZAPLIE_DATA_DIR`
+  set. It changes nothing when the payment hash is already recorded.
++
+[source,bash]
+----
+node -e "const [paymentHash, time, sats, memo, oid, name] = process.argv.slice(1); require('./zapRecordStore').zapRecords().record({ paymentHash, kind: 'reward', source: 'bot', timeMs: Date.parse(time), amountSats: Number(sats), memo, from: { displayName: 'Automation' }, to: { oid, displayName: name }, reward: { source: 'bounty', eventType: 'bounty' } })" \
+  <payment hash> <payment time, ISO 8601> <prizeSats> "Bounty: <title>" <winnerOid> "<winnerName>"
+----
+. *Not paid* (the wallet shows no payment of that amount in that time that
+  is not accounted for elsewhere, with or without the memo, and none can
+  still be in flight): in `bounties.json` set `status` to `open`, `award` to `null` and
+  `note` to `null`, *and* remove the bounty's entry from
+  `lnbits-zap-idempotency.json`. That entry is still `pending`, `failed` or
+  `outcome_unknown`, and while it is there a fresh award of the bounty is
+  refused before any payment (payment in progress, or "may have been
+  paid") and the bounty goes straight back to `awarding`. The entry is
+  filed under the Treasury scope digest of `bounty-<id>` (the payer
+  `treasury` is `TREASURY_SCOPE` in `tabs/backend/walletGateway.js`). In
+  the portal's deployed folder (`tabs/backend`), print it with the repo's
+  own helper and remove it with `jq`:
++
+[source,bash]
+----
+digest=$(node -e "console.log(require('./zapIdempotencyStore').scopeDigest({ aadObjectId: 'treasury', idempotencyKey: 'bounty-' + process.argv[1] }))" <bounty id>)
+keys="$ZAPLIE_DATA_DIR/lnbits-zap-idempotency.json"
+jq --arg k "$digest" '.records[$k].state' "$keys"   # must not be "succeeded"
+jq --arg k "$digest" 'del(.records[$k])' "$keys" > "$keys.new" && mv "$keys.new" "$keys"
+----
++
+A `succeeded` entry means the prize was paid: go back to the *Paid* step
+and leave the entry. `null` means there is no entry to remove.
+. *Still uncertain:* leave an `awarding` bounty and its entry as they are
+  until the wallet answers either way. An `open` one (after a restore) is not
+  safe to leave: the portal would pay a new award. Lock it in
+  `bounties.json` before the portal starts: set `status` to `awarding` and
+  `award` to `{"winnerOid": null, "winnerName": "to be confirmed", "by": null,
+  "startedAt": "<when the backup was taken, ISO 8601>", "awardedAt": null,
+  "paymentHash": null}`. The portal then refuses to award it to anyone or to
+  cancel it, until this procedure settles it as paid or not paid.
+. Start the portal.
+
 ==== Rolling the bot back
 
 From this release an `unknown` zap record also keeps what it asked the portal
@@ -480,7 +595,9 @@ and `pending` entries hold the response a repeat replays and are pruned after
 * `uncertain`: the portal did not confirm the reward payment either way,
   so the reward may have been paid. Every redelivery gets a `409`. Search the
   treasury wallet's outgoing payments in LNbits around the entry's `at` time
-  (milliseconds since the epoch) for the recipient and amount. If it settled,
+  (milliseconds since the epoch) for the recipient and amount. A match is
+  not proof: bounty prizes and other rewards leave the same wallet. Decide
+  with <<Which payment settled a reward>>. If this reward settled,
   the entry can stay as it is, since the reward is paid. If it did not, note
   first that the portal holds its own key for this reward in
   `lnbits-zap-idempotency.json` (under the portal's `ZAPLIE_DATA_DIR`): one
@@ -520,6 +637,36 @@ and start the portal again. Then stop
 Edit the file only with every bot process stopped, keep the JSON valid, and
 keep a copy of the file you started from. The bot refuses to start on a store
 it cannot validate rather than guessing.
+
+==== Which payment settled a reward
+
+The Treasury wallet pays the bot's rewards and the bounty prizes. A payment
+with the right recipient, amount and time is only a candidate. A reward is
+*paid* only when the portal's own key for it says so (the `K` command in
+<<Reconciling the reward ledger>>): its `state` is `succeeded`, or its
+`payment.paymentRequest` is an invoice the wallet shows as paid.
+
+A `zap-records.json` entry with the payment's hash does not prove which
+request made the payment. It is a likely match, and no more, when it has
+`kind` `reward`, `reward.source` `github`, this recipient and amount, this
+reward's `reward.repo` and `reward.eventType`, and its reason as the `memo`.
+The memo alone says less: for a merged pull request it names the PR number,
+not the repository.
+
+A candidate is *not* this reward when its hash is a bounty's
+`award.paymentHash` in `bounties.json` or the `paymentHash` of another entry
+in `bot-reward-ledger.json`, or when its `zap-records.json` entry has
+`reward.source` `bounty` or another repository, event or reason.
+
+Any other candidate, a likely match included, settles nothing. Look for a bounty
+with that prize whose award is not closed, or was lost in a restore, and
+settle it first (<<Reconciling a bounty award>>): once the payment is that
+bounty's, it is no longer a candidate here. While a candidate stays
+unexplained the reward is _uncertain_, not paid: keep the bot's hold, do not
+send the reward again, and write down that it is still owed an answer. Ask
+the recipient which payments reached them and with what message. The reward
+is *not paid* only when every candidate is tied to something else, or there
+is none, and no payment can still be in flight.
 
 ==== The reward budget ledger
 
@@ -759,8 +906,8 @@ az webapp config set -g <resource group> -n <portal App Service> \
 | Portal backend
 
 | `REWARDS_MAX_AMOUNT_SATS`
-| Upper bound in sats for a single automated reward, base plus level bonus
-  (default 10000). A malformed value fails closed — reward rules are rejected
+| Upper bound in sats for a single automated reward, base plus level bonus,
+  and for a bounty prize (default 10000). A malformed value fails closed — reward rules are rejected
   rather than accepted under an unintended ceiling
 | Bot, Portal backend
 
@@ -774,7 +921,7 @@ az webapp config set -g <resource group> -n <portal App Service> \
 | `ZAP_MAX_AMOUNT_SATS`
 | Upper bound in sats for a single person-to-person zap or self-issued invoice
   through the portal's LNbits gateway. Distinct from `REWARDS_MAX_AMOUNT_SATS`,
-  which caps automated rewards only, but it inherits it: left unset the zap
+  which caps automated rewards and bounty prizes, but it inherits it: left unset the zap
   ceiling is whatever `REWARDS_MAX_AMOUNT_SATS` is set to, falling back to
   1000000 only when neither is set. Set it to give zaps a ceiling of their own.
   A malformed value fails closed: the gateway rejects the request with a 503
@@ -784,7 +931,8 @@ az webapp config set -g <resource group> -n <portal App Service> \
 | `ZAP_IDEMPOTENCY_TTL_DAYS`
 | How long the portal remembers a paid zap's idempotency key, in days
   (default 30, minimum 2). A replayed key answers the stored payment; a
-  forgotten key is new work. The bot asks again about an unconfirmed zap for
+  forgotten key is new work, except a bounty's: resuming that award is refused
+  as `NEEDS_RECONCILIATION` (<<Reconciling a bounty award>>). The bot asks again about an unconfirmed zap for
   24 hours, so a value below 2 is refused with a 503
 | Portal backend
 

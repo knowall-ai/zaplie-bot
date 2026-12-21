@@ -123,7 +123,7 @@ deployable components in one repository:
   resolved server-side from their Entra id to their registered Lightning
   address; never a client-supplied invoice or address, never the sender.
   `functions/services/lnbitsService.ts` is legacy (#438).
-- **Tabs app**: routes `/feed`, `/users`, `/rewards`, `/automations`,
+- **Tabs app**: routes `/feed`, `/users`, `/rewards`, `/bounties`, `/automations`,
   `/reports`, `/wallet`, `/settings`
   (MSAL-guarded via `RequireAuth`, which also adds the signed-in person to
   the directory through `POST /api/wallet/users/me` on first use outside

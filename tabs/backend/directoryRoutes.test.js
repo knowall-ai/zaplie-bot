@@ -337,6 +337,49 @@ test('since must be a whole positive number; absent lists everything', async () 
   assert.equal(all.body.zaps.some((zap) => zap.paymentHash === '12'.repeat(32)), true);
 });
 
+test('a bot reward cannot be recorded as a bounty prize', async () => {
+  const before = rewards.length;
+  for (const source of ['bounty', ' Bounty ']) {
+    const response = await call('POST', '/internal/rewards', 'internal-test-token', {
+      recipientOid: PEER,
+      amountSats: 5,
+      memo: 'Bounty: x',
+      reward: { source, eventType: 'bounty' },
+      idempotencyKey: 'reward-key-00000011',
+    });
+    assert.deepEqual([response.status, response.body.outcome], [400, 'not_paid']);
+  }
+  assert.equal(rewards.length, before);
+});
+
+test('a reward source that is not text is refused before any payment', async () => {
+  const before = rewards.length;
+  for (const source of [{ toString: null }, ['bounty'], null, true]) {
+    const response = await call('POST', '/internal/rewards', 'internal-test-token', {
+      recipientOid: PEER,
+      amountSats: 5,
+      memo: 'x',
+      reward: { source },
+      idempotencyKey: 'reward-key-00000012',
+    });
+    assert.deepEqual([response.status, response.body.outcome], [400, 'not_paid'], JSON.stringify(source));
+  }
+  assert.equal(rewards.length, before);
+});
+
+test("a bot reward cannot use a bounty's payment key", async () => {
+  const before = rewards.length;
+  const response = await call('POST', '/internal/rewards', 'internal-test-token', {
+    recipientOid: PEER,
+    amountSats: 5,
+    memo: 'Bounty: x',
+    reward: { source: 'github' },
+    idempotencyKey: 'bounty-00000000-0000-4000-8000-000000000001',
+  });
+  assert.deepEqual([response.status, response.body.outcome], [400, 'not_paid']);
+  assert.equal(rewards.length, before);
+});
+
 test('reward numbers must be whole and not negative', async () => {
   const before = rewards.length;
   for (const reward of [{ baseSats: -1 }, { bonusSats: 1.5 }, { level: -3 }]) {

@@ -146,6 +146,8 @@ npm run coverage:ratchet
   cleared after use) and the receive card (`ReceiveTargetCard.test.tsx`),
   `tabs/src/setupTests.test.tsx` (environment smoke test) and the component
   suites under `tabs/src/components/`. Among them,
+  `BountiesComponent.test.tsx` covers the bounties page (with
+  `tabs/src/services/bounties.test.ts` for what is refused before sending),
   `AutomationsComponent.test.tsx` covers the GitHub App setup block (create
   with or without an organisation, the created and env states, gating
   "Connect repositories", the `?setup=` toasts), and
@@ -215,6 +217,12 @@ npm test                               # watch mode
    unknown key, is a 400 that leaves the store unchanged; a padded name is saved trimmed and read back; a
    32-code-point name with an emoji is accepted; a pre-existing invalid stored
    value reads as `sats`.
+** `bountyRoutes.test.js`: who may create, award and cancel a bounty, the
+   input rules, and that an award pays at most once: double clicks, refused
+   and unknown payments, a crash after paying, payment keys that are gone,
+   a payment that could not be started, an admin who cannot be identified,
+   who reads the payment note, and the operator's lock and recovery
+   steps in `docs/DEPLOYMENT.adoc`.
 ** `readiness.test.js`: `GET /readyz` is 200 with the right store key and
    503 with another key, a malformed or missing one, or an unreadable
    `zap-records.json`; neither the body nor the log contains store data.
