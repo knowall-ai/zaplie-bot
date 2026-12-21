@@ -49,7 +49,8 @@
 . `arm/deploy` — `infra/azure.bicep` with `infra/azure.parameters.json`:
   App Service plan (B1), Windows web app (httpsOnly, alwaysOn,
   `WEBSITE_RUN_FROM_PACKAGE=1`, Node `~24`), app settings (BOT_*, AAD_APP_*,
-  `NODE_ENV=production`, `ZAPLIE_DATA_DIR=%HOME%\data\zaplie`),
+  `NODE_ENV=production`, `ZAPLIE_DATA_DIR=%HOME%\data\zaplie`,
+  `WEBSITE_API_URL`, `TAB_BACKEND_TOKEN`, `ZAP_MAX_RECIPIENTS`),
   and `infra/botRegistration/azurebot.bicep` — Azure Bot Service (F0) with the
   MS Teams channel
 . `aadApp/update`, manifest validation, `zipAppPackage`, `teamsApp/update`
@@ -66,11 +67,16 @@ teamsapp deploy --env dev      # npm install + build, then zipDeploy to the App 
 teamsapp preview --env dev
 ----
 
-After `teamsapp provision`, set `WEBSITE_API_URL` and `TAB_BACKEND_TOKEN` on
-the bot's App Service (`az webapp config appsettings set`).
-`infra/azure.bicep` does not declare them and its `appsettings` resource
-replaces the whole collection, so set them again after every provision;
-without them every turn fails.
+Before `teamsapp provision`, set `WEBSITE_API_URL` (the deployed portal, https),
+`TAB_BACKEND_TOKEN` (the same value as on the portal App Service) and
+`ZAP_MAX_RECIPIENTS` in `env/.env.<env>`. `infra/azure.bicep` puts them on the
+bot's App Service, the token through a secure parameter, and the provision
+stops before it changes the App Service when one of them is missing or blank.
+
+The template's `appsettings` resource replaces the whole collection. Any bot
+setting it does not declare (for example `GITHUB_WEBHOOK_SECRET`,
+`REWARDS_API_KEY`, `PORTAL_URL` or the `FOUNDRY_*` pair) is lost on a provision
+and has to be set again (`az webapp config appsettings set`).
 
 The bot runs under iisnode on Windows App Service; `web.config` rewrites
 static content to `public/` and everything else to `lib/src/index.js`.
@@ -667,10 +673,9 @@ az webapp config set -g <resource group> -n <portal App Service> \
   seconds, and one slow payment can already take longer than that
   (https://github.com/knowall-ai/zaplie-bot/issues/573); every further
   recipient adds to it, so raise it only after measuring a submit in your
-  tenant. Not declared in `infra/azure.bicep`, whose `appsettings` resource
-  replaces the whole collection, so a value set by hand with `az webapp
-  config appsettings set` is lost on the next `teamsapp provision`; set it
-  again afterwards
+  tenant. `teamsapp provision` sets it from `env/.env.<env>`, so change it
+  there too: a value set only with `az webapp config appsettings set` is
+  replaced on the next provision
 | Bot
 
 | `REACT_APP_AAD_CLIENT_ID`, `REACT_APP_TENANT_ID`
