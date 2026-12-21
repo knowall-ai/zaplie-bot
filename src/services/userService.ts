@@ -7,24 +7,11 @@ export class UserService {
   private static instance: UserService;
   private constructor() {}
 
-  // Private variable to hold the current user
-  private currentUser: User;
-
   public static getInstance(): UserService {
     if (!UserService.instance) {
       UserService.instance = new UserService();
     }
     return UserService.instance;
-  }
-
-  // Setter function to update the current user
-  public setCurrentUser(user: User) {
-    this.currentUser = user;
-  }
-
-  // Getter function to access the current user
-  public getCurrentUser(): User {
-    return this.currentUser;
   }
 
   /**
@@ -45,7 +32,6 @@ export class UserService {
       displayName: teamsChannelAccount.name,
       email: teamsChannelAccount.email,
     });
-    this.setCurrentUser(user);
     return user;
   }
 }

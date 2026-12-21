@@ -215,6 +215,9 @@ npm test                               # watch mode
    unknown key, is a 400 that leaves the store unchanged; a padded name is saved trimmed and read back; a
    32-code-point name with an emoji is accepted; a pre-existing invalid stored
    value reads as `sats`.
+** `readiness.test.js`: `GET /readyz` is 200 with the right store key and
+   503 with another key, a malformed or missing one, or an unreadable
+   `zap-records.json`; neither the body nor the log contains store data.
 - `server.js` only calls `listen()` when run directly, so each test file can
   `require('./server')` and bind an ephemeral port
 - Needs no credentials: each file that loads the server sets placeholder
