@@ -179,17 +179,11 @@ npm run build    # tsc → ../dist
 npm start        # func start (requires Azure Functions Core Tools)
 ```
 
-### Teams app (Teams Toolkit / TeamsFx CLI)
+### Teams app (bot in Teams)
 
-```bash
-teamsapp provision --env local   # or --env dev
-teamsapp deploy --env local
-teamsapp preview --env local
-```
-
-Local bot testing needs a dev tunnel:
-`devtunnel host -p 3978 --protocol http --allow-anonymous`, then set
-`BOT_DOMAIN`/`BOT_ENDPOINT` in `env/.env.local`.
+Running the bot in Teams from your machine (dev tunnel, `teamsapp`, F5):
+`docs/DEPLOYMENT.adoc`, *Local development*. What to test and against which
+wallets: `docs/TESTING.adoc`.
 
 ## Linting and Formatting
 
@@ -216,22 +210,14 @@ code around you. Style:
 
 ## Environment Configuration
 
-Never commit secrets. Key variables (see `docs/DEPLOYMENT.adoc` for the full
-table):
+Never commit secrets. Every variable is in one table, `docs/DEPLOYMENT.adoc`
+(*Environment Variables*); add new ones there and nowhere else. The essentials:
 
-- **Bot**: `BOT_ID`, `BOT_PASSWORD`, `BOT_DOMAIN`, `AAD_APP_CLIENT_ID`,
-  `AAD_APP_TENANT_ID`, `TAB_BACKEND_TOKEN` + `WEBSITE_API_URL` (the people
-  directory, which also pays; https in production). The bot has no wallet
-  setting at all (the portal backend holds `ZAPLIE_TREASURY_NWC`,
-  `ALLOWANCE_FUND_ADMINKEY`, `ZAPLIE_STORE_KEY` and `LNBITS_URL`). Also on
-  the bot: `LEADERBOARD_WINDOW_DAYS` (1 to 365; also the assistant's default window),
-  `LEADERBOARD_TOP_N` (1 to 100; values outside either range fail closed),
-  `ZAP_MAX_RECIPIENTS` (1 or more, default 3; a malformed value stops the
-  bot at startup),
-  plus
-  `APPLICATIONINSIGHTS_CONNECTION_STRING` and `AGENT_ID` for the Agents Portal
-  telemetry (`src/services/pulse.ts`; titles and subjects are fixed strings,
-  never names or zap messages)
+- **Bot**: `BOT_ID`, `BOT_PASSWORD`, `AAD_APP_TENANT_ID`, and `WEBSITE_API_URL`
+  + `TAB_BACKEND_TOKEN` to reach the portal's people directory, which also
+  pays (https in production). The bot has no wallet setting at all
+- **Portal backend**: `LNBITS_URL`, `ZAPLIE_STORE_KEY`, `ZAPLIE_TREASURY_NWC`,
+  `ALLOWANCE_FUND_ADMINKEY`, `TAB_BACKEND_TOKEN` and the `AAD_*` pair
 - **Tabs**: `REACT_APP_*` is public; LNbits credentials live only in
   `tabs/backend/.env` (see `tabs/backend/.env.example`). The browser build
   needs `REACT_APP_AAD_CLIENT_ID` and `REACT_APP_TENANT_ID`, neither a secret
