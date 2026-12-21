@@ -275,9 +275,72 @@ New E2E tests should reference the feature `id` (e.g. `total-zaps`,
   redeliver a merged-PR webhook from GitHub's webhook settings and confirm the
   Logic App run gets the replayed result.
 - *Tabs:* `cd tabs && npm start` (Express backend on 5000, CRA dev server on
-  3000) and verify Feed, Users, Rewards, Wallet, and Settings against a dev
-  LNbits instance.
+  3000) and verify Feed, Users, Rewards, Wallet, and Settings against your
+  own LNbits (<<Testing with no test environment>>).
 - *Functions:* `cd functions && npm start` with the Postman collection.
+
+== Testing with no test environment
+
+There is no shared test deployment and no shared development LNbits. Changes
+are checked in three steps.
+
+=== 1. Automated tests
+
+They need no credentials, no LNbits and no Azure: the commands above, or push
+the branch and let CI run them. The backend tests set their own placeholder
+values.
+
+=== 2. Your own copy
+
+Run the bot and the portal on your machine through a dev tunnel
+(`docs/DEPLOYMENT.adoc`, _Local development_), in a Microsoft 365 tenant where
+you may upload Teams apps, against an LNbits that is yours.
+
+* *Never* put a production value in a local file: no wallet key, NWC
+  connection, `ZAPLIE_STORE_KEY` or `TAB_BACKEND_TOKEN`, and no copy of the
+  production data directory.
+* *Use pretend sats.* Start your LNbits with
+  `LNBITS_BACKEND_WALLET_CLASS=FakeWallet`. Payments between two wallets of
+  one instance settle inside it, which is all a zap, a reward or an allowance
+  needs. Its super user can credit the test wallets.
+* *It must answer on an https address with a domain name.* Zaplie pays a
+  Lightning address over https only, never at `localhost` or an IP address,
+  and accepts only `wss://` relays. A small hosted instance or a second tunnel
+  works. Behind a tunnel or proxy, LNbits must trust the forwarded headers
+  (`FORWARDED_ALLOW_IPS`), or its pay links name another host and Zaplie
+  refuses them.
+* Enable `lnurlp`, `nwcprovider`, `nostrclient` and, for the weekly
+  allowances, `allowance`. Create the wallets as in Phase A of
+  `docs/LNBITS_MIGRATION.adoc`, on your instance.
+* In `tabs/backend/.env`, set `LNBITS_URL` to that address and
+  `ZAPLIE_TREASURY_NWC` to your own Treasury's connection.
+
+Then, end to end:
+
+. Give yourself the `Zaplie.Admin` role on your app registration and sign in to
+  the portal with two test users.
+. In _Settings → People and Allowance wallets → Add people_, give the first
+  user an Allowance wallet, and credit it in LNbits.
+. As the second user, register the Lightning address of a Private wallet on the
+  _Wallet_ page.
+. In Teams, as the first user, `send zap` to the second. The balance drops, the
+  second user's Private wallet receives it, and the feed and `show leaderboard`
+  show it.
+
+=== 3. Production smoke test
+
+The maintainer who deployed owns this check and runs it straight after the
+deployment, from their own account and with the smallest amounts. Real sats
+move, so tell the colleague who receives the zap first.
+
+. *Sign-in:* open the portal in a browser and in Teams; both load the feed.
+. *Balance:* `show my balance` in Teams matches the portal's _Wallet_ page.
+. *Zap:* `send zap` of 1 sat to that colleague. The card shows the receipt,
+  the balance drops by 1, and the zap is in the feed once.
+. *Leaderboard:* `show leaderboard` and the portal's agree, and include the zap.
+
+If a step fails, do not send again to see whether it works. Check the zap in
+the feed and in LNbits first, then roll back (`docs/DEPLOYMENT.adoc`).
 
 == Gaps and Next Steps
 

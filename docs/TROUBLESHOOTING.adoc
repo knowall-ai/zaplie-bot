@@ -10,8 +10,8 @@
 | `412` errors logged by the bot
 | Normal during the Teams SSO consent flow — the adapter deliberately swallows these; only investigate if sign-in never completes
 
-| MSAL / `@azure/msal-node` errors on Node 20
-| Add `"overrides": { "@azure/msal-node": "^2.6.0" }` to `package.json` (see README.md), or use Node 18
+| Errors on install or start with another Node version
+| Zaplie runs on Node.js 24 only (`engines` in both `package.json` files). No `@azure/msal-node` override is needed
 
 | Users have no wallets / "Failed Receivers" when sending a Zap
 | The recipient is not in the Zaplie directory yet (they never messaged the bot or signed in to the portal), or has not registered where they receive. The card names them as "has not set up where they receive zaps yet": ask them to add their Lightning address on the portal's Wallet page. A sender told "Your Allowance wallet has not been set up yet" needs an admin to add them (Settings → People and Allowance wallets → Add people); see `docs/LNBITS_MIGRATION.adoc`
