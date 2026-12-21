@@ -15,8 +15,12 @@ jest.mock('@azure/msal-react', () => ({
 }));
 
 jest.mock('../services/adminRole', () => ({
-  acquireIdToken: () => mockAcquireIdToken(),
-  isZaplieAdmin: () => mockIsZaplieAdmin(),
+  // The real choice of account, so the test sees which one is used.
+  signedInAccount: jest.requireActual('../services/adminRole').signedInAccount,
+  accountKey: jest.requireActual('../services/adminRole').accountKey,
+  acquireIdToken: (instance: unknown, account: unknown) =>
+    mockAcquireIdToken(instance, account),
+  isZaplieAdmin: (account: unknown) => mockIsZaplieAdmin(account),
 }));
 
 jest.mock('../apiService', () => ({
@@ -471,5 +475,26 @@ describe('BotPersonaSetting', () => {
     expect(container.textContent).toContain(
       'Sign in to see the assistant persona.',
     );
+  });
+  test('reads and checks the active account, not the first cached one', async () => {
+    const first = { homeAccountId: 'a.t1', tenantId: 't1' };
+    const active = { homeAccountId: 'b.t2', tenantId: 't2' };
+    mockUseMsal.mockReturnValue({
+      instance: { getActiveAccount: () => active },
+      accounts: [first, active],
+    });
+
+    await renderSetting();
+    await eventually(() => {
+      expect(getTextArea().value).toBe('Warm and specific.');
+    });
+
+    expect(mockAcquireIdToken).toHaveBeenCalledWith(expect.anything(), active);
+    expect(mockAcquireIdToken).not.toHaveBeenCalledWith(
+      expect.anything(),
+      first,
+    );
+    expect(mockIsZaplieAdmin).toHaveBeenCalledWith(active);
+    expect(mockIsZaplieAdmin).not.toHaveBeenCalledWith(first);
   });
 });

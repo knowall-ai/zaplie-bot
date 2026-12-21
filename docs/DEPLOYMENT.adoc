@@ -249,7 +249,9 @@ unit too:
 . Copy `people.json` (the people directory), `zap-records.json` (Zaplie's
   record of every zap and reward) and `lnbits-zap-idempotency.json` (the
   portal's payment keys) together with the other JSON stores in that
-  directory; never copy `.lock` or `.tmp` artifacts.
+  directory; never copy `.lock` or `.tmp` artifacts. Copy the `tenants/`
+  directory and `tenant.json` with them when they exist (other
+  organisations' stores, `docs/MULTI_TENANT.adoc`).
 . Keep `ZAPLIE_STORE_KEY` with the backup, but not in it. The NWC
   connections in `people.json` are sealed with that key, and in a deployed
   backend it is an app setting (a Key Vault reference), not a file in the
@@ -752,6 +754,19 @@ Deploy `dist/` with Azure Functions Core Tools or your preferred pipeline
 | Entra tenant and app client id used to validate MSAL idTokens
 | Portal backend
 
+| `ZAPLIE_ALLOWED_TENANTS`
+| Entra tenant ids whose tokens the portal accepts, comma-separated, in
+  addition to `AAD_TENANT_ID`, which is always accepted. Any other tenant is
+  refused even with a valid signature. Admitting an organisation is a manual step:
+  `docs/MULTI_TENANT.adoc`
+| Portal backend
+
+| `ZAPLIE_PLATFORM_TENANT_ID`
+| The only tenant whose `Zaplie.PlatformOperator` role counts (KnowAll's).
+  Default: `AAD_TENANT_ID`. A value that is not a tenant id means no
+  platform operator (it does not fall back)
+| Portal backend
+
 | `PORTAL_URL`
 | Public base URL of the portal, used in identity/OAuth redirect flows. The
   GitHub callbacks (App manifest and identity OAuth) are registered on its
@@ -953,12 +968,23 @@ Complete these once per new environment, right after the first deployment:
   ** *Development and other provisioned environments:* they only materialise
      on the app registration after `teamsapp provision` runs again (the
      `aadApp/update` step applies the manifest), so re-run it once before
-     looking for them.
+     looking for them. The same step applies
+     `groupMembershipClaims: DirectoryRole` and the `Zaplie.PlatformOperator`
+     role; it must have run once on the app registration before the Global
+     Administrator fallback works.
   ** *Production:* create them by hand, as above. Don't provision. The same
      goes for the `acct` optional ID-token claim and the `/portal` SPA
      redirect URIs (https://github.com/knowall-ai/zaplie-bot/pull/488): add
      them in Entra (Token configuration, Authentication), not with
-     `teamsapp provision`.
+     `teamsapp provision`. Also by hand:
+     *Token configuration → Add groups claim → Directory roles* (this is
+     `groupMembershipClaims: DirectoryRole`;
+     it puts `wids` in the ID token) and *App roles →
+     Zaplie.PlatformOperator*. The directory roles are required, not
+     optional: without `wids` a Global Administrator who holds no
+     `Zaplie.Admin` role is not a Zaplie admin, and the IT admin who granted
+     consent cannot open "Set up your organisation"
+     (`tabs/backend/adminRoles.js`). See `docs/MULTI_TENANT.adoc`.
 . *Check the sign-out landing is registered.* Confirm the production
   registration lists `https://<portal host>/login` (and the `/portal/login`
   URIs above) as single-page application redirect URIs; sign-out depends on

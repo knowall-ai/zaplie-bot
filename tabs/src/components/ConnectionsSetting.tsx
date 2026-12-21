@@ -5,7 +5,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useMsal } from '@azure/msal-react';
+import { useSignedInAccount } from '../hooks/useSignedInAccount';
 import connectionStyles from './connections.module.css';
 import GithubIcon from '../images/GitHub.svg';
 import CheckmarkIcon from '../images/CheckmarkCircleGreen.svg';
@@ -54,8 +54,8 @@ const useGithubReturnStatus = () => {
 };
 
 const ConnectionsSetting: FunctionComponent = () => {
-  const { instance, accounts } = useMsal();
-  const account = accounts[0];
+  // The active account, as the API gateway uses (not the first cached one).
+  const { instance, account } = useSignedInAccount();
   const [identities, setIdentities] = useState<LinkedIdentity[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);

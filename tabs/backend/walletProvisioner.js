@@ -25,6 +25,10 @@ const PROVISIONERS = new Map([
 
 const PERIOD_SECONDS = { daily: 86400, weekly: 7 * 86400, monthly: 30 * 86400 };
 
+// The largest budget an Allowance wallet is provisioned with (sats per
+// period): the provisioning route and the saved defaults use the same cap.
+const MAX_BUDGET_SATS = 10_000_000;
+
 /** The provisioners an admin may pick, for the UI. */
 const availableProvisioners = () => [...PROVISIONERS.keys()];
 
@@ -35,4 +39,4 @@ const createProvisioner = (kind, options, registry = PROVISIONERS) => {
   return make(options);
 };
 
-module.exports = { PERIOD_SECONDS, availableProvisioners, createProvisioner };
+module.exports = { MAX_BUDGET_SATS, PERIOD_SECONDS, availableProvisioners, createProvisioner };

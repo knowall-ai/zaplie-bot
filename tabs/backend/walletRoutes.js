@@ -4,7 +4,11 @@ const {
   extractBearerToken: defaultExtractBearerToken,
   verifyMsalPayload: defaultVerifyMsalPayload,
 } = require('./msalValidator');
-const { tokenMemberVerdict } = require('./memberGate');
+const { parseGuestAllowlist, tokenMemberVerdict } = require('./memberGate');
+const { currentTenant } = require('./tenantContext');
+const { readTenantSettings } = require('./tenantSettingsStore');
+const { homeTenant } = require('./tenantConfig');
+const { requireHomeTenant } = require('./tenantMiddleware');
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const INVOICE_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
@@ -125,18 +129,32 @@ const createWalletRouter = ({
       res.status(400).json({ error: 'invalid setup request' });
       return;
     }
-    const verdict = tokenMemberVerdict({
-      oid: req.auth.oid,
-      tid: req.auth.tid,
-      acct: req.auth.acct,
-      preferred_username: req.auth.preferredUsername,
-    });
-    if (!verdict.allowed) {
-      console.warn(`LNbits provisioning refused (${verdict.reason}) for ${req.auth.oid}`);
-      res.status(403).json({ error: 'not a member of this organisation' });
-      return;
-    }
+    // Everything below is inside the try: an organisation settings file that
+    // cannot be read reaches the router's error handler instead of becoming
+    // an unhandled rejection that would stop the process.
     try {
+      // A member of the organisation the request runs for (the token's own,
+      // allowed tenant), or someone on that organisation's guest allow-list
+      // (the one set in setup).
+      const tenantGuests = readTenantSettings().guestAllowlist || [];
+      // The deployment's list is KnowAll's: it lets guests into the home
+      // organisation only. Any other organisation uses its own list (setup).
+      const deploymentGuests = currentTenant() === homeTenant() ? process.env.ZAPLIE_GUEST_ALLOWLIST || '' : '';
+      const verdict = tokenMemberVerdict(
+        {
+          oid: req.auth.oid,
+          tid: req.auth.tid,
+          acct: req.auth.acct,
+          preferred_username: req.auth.preferredUsername,
+        },
+        currentTenant() || undefined,
+        parseGuestAllowlist([deploymentGuests, ...tenantGuests].join(',')),
+      );
+      if (!verdict.allowed) {
+        console.warn(`Directory provisioning refused (${verdict.reason}) for ${req.auth.oid}`);
+        res.status(403).json({ error: 'not a member of this organisation' });
+        return;
+      }
       res.json(
         await service.ensureCaller({
           aadObjectId: req.auth.oid,
@@ -158,7 +176,7 @@ const createWalletRouter = ({
     }
   });
 
-  // Directory, feed, leaderboard, rewards and per-wallet payment history are
+  // Directory, feed, leaderboard and per-wallet payment history are
   // intentionally tenant-visible. Every other wallet route resolves the wallet
   // through the caller's own directory entry, so a wallet id alone grants
   // nothing.
@@ -310,7 +328,10 @@ const createWalletRouter = ({
     );
   }));
 
-  router.get('/rewards/:stallId', asyncRoute(async (req, res) => {
+  // The store is read with the deployment's one key (ZAPLIE_REWARDS_STORE_INKEY),
+  // so it is the home organisation's until each organisation has its own
+  // (docs/MULTI_TENANT.adoc).
+  router.get('/rewards/:stallId', requireHomeTenant, asyncRoute(async (req, res) => {
     if (!validId(req.params.stallId)) {
       res.status(400).json({ error: 'invalid stall id' });
       return;

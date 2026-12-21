@@ -24,6 +24,7 @@ import {
   isSignOutPopupResponse,
   relaySignOutPopupResponse,
 } from './services/signOutPopup';
+import { startAccountGuard } from './services/accountGuard';
 import { CacheProvider } from './utils/CacheContext';
 import { queryClient } from './query/queryClient';
 
@@ -110,6 +111,13 @@ export const initializeApp = async () => {
       msalInstance.setActiveAccount(payload.account);
     }
   });
+
+  // After the redirect handling, so the account a redirect just signed in is
+  // the one pinned. The Teams sign-in pop-up pages set the active account as
+  // their job and make no API writes: no guard there.
+  if (!/\/auth-(start|end)\/?$/.test(window.location.pathname)) {
+    startAccountGuard(msalInstance);
+  }
 
   renderApp(msalInstance);
 };

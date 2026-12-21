@@ -1,6 +1,7 @@
 import { loginRequest } from '../authConfig';
 import { getMsalInstance } from '../msalClient';
 import { apiUrl } from '../appLocation';
+import { assertAccountUnchanged, isWrite } from '../accountGuard';
 
 // No wallet backend is ever reached from the browser: every call below goes to the
 // same-origin Express gateway, which holds the credentials server-side.
@@ -40,7 +41,11 @@ export const apiRequestAt = async <T>(
   init: RequestInit = {},
   timeoutMs: number = REQUEST_TIMEOUT_MS,
 ): Promise<T> => {
+  // Refused after an account change (services/accountGuard.ts), and again
+  // once the token arrives: the account can change while it is acquired.
+  if (isWrite(init.method)) assertAccountUnchanged();
   const token = await getIdToken();
+  if (isWrite(init.method)) assertAccountUnchanged();
   const controller = new AbortController();
   const timedOut = () => new Error(`Request timed out after ${timeoutMs}ms`);
   // The deadline covers the body as well as the headers: a response whose

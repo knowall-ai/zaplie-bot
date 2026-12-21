@@ -15,9 +15,18 @@ const { normalizeOid } = require('./peopleStore');
 const { NwcPaymentRefused, NwcPaymentUnknown, transactionState } = require('./nwcWallet');
 const { ZapIdempotencyError } = require('./zapIdempotencyStore');
 const { toPayment, zapRecords } = require('./zapRecordStore');
+const { currentTenant } = require('./tenantContext');
+const { homeTenant } = require('./tenantConfig');
 
 const BALANCE_CACHE_MS = 30 * 1000;
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._~-]{16,128}$/;
+// The organisation an idempotency key belongs to: null for the home
+// organisation, so its scopes keep their original form
+// (zapIdempotencyStore.js, scopeDigest).
+const scopeTenant = () => {
+  const tid = currentTenant();
+  return tid && tid !== homeTenant() ? tid : null;
+};
 const MAX_CONCURRENT_READS = 8;
 // The name every Allowance wallet is reported under, whatever it is called in
 // LNbits: the feed and the bot recognise wallets by this name.
@@ -542,7 +551,7 @@ const createSendZap = ({
 
     let sender;
     return pay({
-      scope: idempotencyStore.scopeDigest({ aadObjectId, idempotencyKey }),
+      scope: idempotencyStore.scopeDigest({ aadObjectId, idempotencyKey, tenantId: scopeTenant() }),
       requestHash: idempotencyStore.requestDigest({ recipientUserId: recipientOid, amount, memo }),
       // The next balance read asks the wallet, not a cache from before the zap.
       onAttempted: () => {
@@ -622,7 +631,7 @@ const createPayReward = ({
       throw Object.assign(new WalletGatewayError('Invalid reward payment', 400), { paymentOutcome: 'not_paid' });
     }
     return pay({
-      scope: idempotencyStore.scopeDigest({ aadObjectId: TREASURY_SCOPE, idempotencyKey }),
+      scope: idempotencyStore.scopeDigest({ aadObjectId: TREASURY_SCOPE, idempotencyKey, tenantId: scopeTenant() }),
       requestHash: idempotencyStore.requestDigest({ recipientUserId: recipientOid, amount: amountSats, memo }),
       // Errors thrown here, before the payment, release the key: not_paid. The
       // ceiling is read here, after the key, so a reward already paid replays

@@ -7,7 +7,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const { verifyMsalToken, extractBearerToken } = require('./msalValidator');
-const { requireAdmin } = require('./adminAuth');
+const { requireOwnAdmin } = require('./adminAuth');
 const { signState, verifyState } = require('./githubOAuthState');
 const { getCredentials, saveCredentials } = require('./githubAppCredentials');
 const { requestTimeoutSignal } = require('./httpTimeout');
@@ -84,7 +84,10 @@ const GITHUB_LOGIN_PATTERN =
 // account that owns it, so it must be registered under the organisation that
 // owns the repositories. Without ?organization it goes to the admin's
 // personal account.
-router.get('/github/manifest', requireAdmin, async (req, res) => {
+// Its signed state lets the token-less callback below store the deployment's
+// GitHub App credentials, so this GET is a write in effect: the platform
+// operator's read-only access to another organisation does not reach it.
+router.get('/github/manifest', requireOwnAdmin, async (req, res) => {
   const { organization } = req.query;
   if (
     organization !== undefined &&

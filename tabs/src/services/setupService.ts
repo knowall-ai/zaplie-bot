@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { apiUrl } from './appLocation';
+import { assertAccountUnchanged } from './accountGuard';
 
 // Where the GitHub App configuration in use comes from: GITHUB_* env vars on
 // the server (they win), the credentials the manifest flow stored, or neither.
@@ -46,10 +47,15 @@ export const startGithubAppCreation = async (
   idToken: string,
   organization?: string,
 ): Promise<void> => {
+  // A form post bypasses the axios check: refused here after an account
+  // change (services/accountGuard.ts), before the manifest is fetched and
+  // again once it arrives, before the form is built and posted.
+  assertAccountUnchanged();
   const response = await axios.get(apiUrl('/api/setup/github/manifest'), {
     ...auth(idToken),
     params: organization ? { organization } : undefined,
   });
+  assertAccountUnchanged();
   const { action, manifest } = response.data;
   const form = document.createElement('form');
   form.method = 'post';

@@ -1,4 +1,11 @@
-import React, { FunctionComponent, useId, useMemo, useState } from 'react';
+import React, {
+  FunctionComponent,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import styles from './setting.module.css';
 import Modal from './Modal';
 import SecretInput from './SecretInput';
@@ -9,21 +16,28 @@ import {
   ProvisionResult,
   provisionPeople,
 } from '../services/directory';
+import { getTenantMe } from '../services/tenant';
 
 const OID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_BUDGET_SATS = 25000;
-// The backend's cap (MAX_BUDGET_SATS in tabs/backend/directoryRoutes.js).
+const PERIODS: ProvisionPeriod[] = ['daily', 'weekly', 'monthly'];
+// The backend's cap (MAX_BUDGET_SATS in tabs/backend/walletProvisioner.js).
 const MAX_BUDGET_SATS = 10_000_000;
 
 // Whole digits only, within the cap: "1e5" or "1.5" must not become 1.
-const parseBudget = (text: string): number | null => {
+// Also the check for the saved default on "Set up your organisation".
+export const parseBudget = (text: string): number | null => {
   if (!/^[1-9]\d{0,7}$/.test(text)) return null;
   const value = Number(text);
   return value <= MAX_BUDGET_SATS ? value : null;
 };
 export const RUNBOOK_ONBOARDING_URL =
   'https://github.com/knowall-ai/zaplie-bot/blob/main/docs/LNBITS_MIGRATION.adoc#onboarding';
+// Shown when a directory write is refused because another account became
+// active (DirectoryAdminSetting and this dialog).
+export const ACCOUNT_CHANGED =
+  'The signed-in account changed. Reload the page before changing the directory.';
 
 type Mode = 'provisioner' | 'manual';
 
@@ -54,11 +68,17 @@ const statusPill: Record<
 //   * manual mode - paste each wallet's NWC connection and Lightning
 //     address, for any wallet backend.
 // Connections and tokens are sent once and never shown back.
+//
+// accountChanged: true once the active account is no longer the one the
+// directory was loaded with (DirectoryAdminSetting). Checked at the click
+// and before each link of a batch, since a request would go out with the new
+// account's token.
 const AddPeopleDialog: FunctionComponent<{
   pending: DirectoryPerson[];
   provisioners: string[];
+  accountChanged: () => boolean;
   onClose: () => void;
-}> = ({ pending, provisioners, onClose }) => {
+}> = ({ pending, provisioners, accountChanged, onClose }) => {
   const ids = useId();
   const canProvision = provisioners.includes('lnbits');
   const [mode, setMode] = useState<Mode>(
@@ -80,10 +100,57 @@ const AddPeopleDialog: FunctionComponent<{
   const [token, setToken] = useState('');
   const [budgetSats, setBudgetSats] = useState(String(DEFAULT_BUDGET_SATS));
   const [period, setPeriod] = useState<ProvisionPeriod>('weekly');
+  // Set once the admin types in a field: the saved defaults, when they
+  // arrive, never replace what the admin chose.
+  const budgetTouched = useRef(false);
+  const periodTouched = useRef(false);
+  // Set once provisioning starts: a late answer never changes the request
+  // being sent or the form it was sent from.
+  const started = useRef(false);
+  // Create wallets waits for the saved defaults to be read (or to fail),
+  // so nothing is created with values the admin did not see.
+  const [defaultsSettled, setDefaultsSettled] = useState(false);
   const [manual, setManual] = useState<Record<string, ManualLink>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<ProvisionResult[] | null>(null);
+
+  // The check as the dialog opened; it reads the active account live.
+  const accountChangedAtOpen = useRef(accountChanged);
+
+  // Start from the organisation's saved defaults ("Set up your
+  // organisation"). A failed read keeps 25000 and weekly, silently. The read
+  // goes out with the active account, so it is not sent, and its answer is
+  // not used, unless that is still the account the directory was loaded
+  // with: another organisation's defaults never fill this form.
+  useEffect(() => {
+    if (accountChangedAtOpen.current()) {
+      setDefaultsSettled(true);
+      return undefined;
+    }
+    let live = true;
+    getTenantMe()
+      .then(me => {
+        if (!live || started.current || accountChangedAtOpen.current()) {
+          return;
+        }
+        const saved = me.settings.provisioner;
+        if (!budgetTouched.current && saved.defaultBudgetSats) {
+          setBudgetSats(String(saved.defaultBudgetSats));
+        }
+        const savedPeriod = saved.defaultPeriod as ProvisionPeriod;
+        if (!periodTouched.current && PERIODS.includes(savedPeriod)) {
+          setPeriod(savedPeriod);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (live) setDefaultsSettled(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const chosen = candidates.filter(candidate => selected.has(candidate.oid));
   const budget = parseBudget(budgetSats.trim());
@@ -129,7 +196,12 @@ const AddPeopleDialog: FunctionComponent<{
     }));
 
   const runProvisioner = async () => {
-    if (budget === null) return;
+    if (budget === null || !defaultsSettled) return;
+    if (accountChanged()) {
+      setError(ACCOUNT_CHANGED);
+      return;
+    }
+    started.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -153,10 +225,29 @@ const AddPeopleDialog: FunctionComponent<{
   };
 
   const runManual = async () => {
+    if (accountChanged()) {
+      setError(ACCOUNT_CHANGED);
+      return;
+    }
     setBusy(true);
     setError(null);
     const outcome: ProvisionResult[] = [];
+    // Each link reads the active account when it asks for its token, so the
+    // check runs before every request, not only before the first: once
+    // another account is active, nobody else is sent (a link already on its
+    // way is let finish) and the rest are reported as not linked.
+    let changed = false;
     for (const { oid, displayName } of chosen) {
+      if (changed || accountChanged()) {
+        changed = true;
+        outcome.push({
+          oid,
+          displayName,
+          status: 'failed',
+          message: ACCOUNT_CHANGED,
+        });
+        continue;
+      }
       const link = manual[oid];
       try {
         const { person } = await linkAllowanceWallet(oid, {
@@ -183,12 +274,17 @@ const AddPeopleDialog: FunctionComponent<{
     }
     // Connection strings are sent once: clear them from the form.
     setManual({});
+    if (changed) setError(ACCOUNT_CHANGED);
     setResults(outcome);
     setBusy(false);
   };
 
   const canRunProvisioner =
-    !busy && chosen.length > 0 && token.trim().length >= 16 && budget !== null;
+    defaultsSettled &&
+    !busy &&
+    chosen.length > 0 &&
+    token.trim().length >= 16 &&
+    budget !== null;
   const canRunManual =
     !busy &&
     chosen.length > 0 &&
@@ -412,7 +508,10 @@ const AddPeopleDialog: FunctionComponent<{
                 aria-describedby={`${ids}-budget-help`}
                 className={`${styles.textBox} ${styles.editing}`}
                 value={budgetSats}
-                onChange={event => setBudgetSats(event.target.value)}
+                onChange={event => {
+                  budgetTouched.current = true;
+                  setBudgetSats(event.target.value);
+                }}
               />
               <span id={`${ids}-budget-help`} className={styles.secondaryLine}>
                 Whole sats, up to 10,000,000, and at least the allowance amount.
@@ -426,9 +525,10 @@ const AddPeopleDialog: FunctionComponent<{
                 id="provision-period"
                 className={styles.select}
                 value={period}
-                onChange={event =>
-                  setPeriod(event.target.value as ProvisionPeriod)
-                }
+                onChange={event => {
+                  periodTouched.current = true;
+                  setPeriod(event.target.value as ProvisionPeriod);
+                }}
               >
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>

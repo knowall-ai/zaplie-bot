@@ -29,6 +29,8 @@ const { createFakeNwc, nwcUrlFor } = require('./testSupport/fakeNwc');
 const {
   createZapIdempotencyStore,
 } = require('./zapIdempotencyStore');
+const { currentTenant, runWithTenant } = require('./tenantContext');
+const { WalletGatewayError } = require('./walletErrors');
 
 const CAP_VARS = ['ZAP_MAX_AMOUNT_SATS', 'REWARDS_MAX_AMOUNT_SATS'];
 // Every payment test here assumes no inherited ceiling. Cleared for this
@@ -1181,6 +1183,53 @@ const withRewardCap = (value) => {
 
 const storedKeys = (storePath) =>
   fs.existsSync(storePath) ? Object.keys(JSON.parse(fs.readFileSync(storePath, 'utf8')).records || {}) : [];
+
+test('a reward paid for the home organisation is not replayed to another organisation', async (t) => {
+  const HOME = '11111111-1111-4111-8111-111111111111';
+  const CUSTOMER = '22222222-2222-4222-8222-222222222222';
+  const savedHome = process.env.AAD_TENANT_ID;
+  process.env.AAD_TENANT_ID = HOME;
+  t.after(() => {
+    if (savedHome === undefined) delete process.env.AAD_TENANT_ID;
+    else process.env.AAD_TENANT_ID = savedHome;
+  });
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-reward-tenant-'));
+  const storePath = path.join(tempDir, 'zaps.json');
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  let payments = 0;
+  const payReward = createPayReward({
+    findRecipient: async () => RECIPIENT,
+    // The Treasury is the home organisation's only (walletDirectory.js).
+    treasuryWallet: () => {
+      if (currentTenant() !== HOME) {
+        throw new WalletGatewayError('this organisation has no Treasury yet', 403);
+      }
+      return {
+        payInvoice: async () => {
+          payments += 1;
+          return { paymentHash: 'ee'.repeat(32) };
+        },
+      };
+    },
+    createInvoiceForReward: async () => ({ paymentRequest: 'lnbc1reward' }),
+    recordReward: () => {},
+    idempotencyStore: createZapIdempotencyStore({ storePath }),
+  });
+  const reward = { recipientOid: RECIPIENT.oid, amountSats: 50, memo: 'GitHub: PR merged', idempotencyKey: 'reward-tenant-000001' };
+
+  assert.equal((await runWithTenant(HOME, () => payReward(reward))).payment_hash, 'ee'.repeat(32));
+  assert.equal(payments, 1);
+
+  await assert.rejects(
+    runWithTenant(CUSTOMER, () => payReward(reward)),
+    (error) => error.status === 403 && error.paymentOutcome === 'not_paid',
+  );
+  assert.equal(payments, 1);
+  assert.equal(storedKeys(storePath).length, 1, 'only the home key is kept');
+
+  assert.equal((await runWithTenant(HOME, () => payReward(reward))).payment_hash, 'ee'.repeat(32));
+  assert.equal(payments, 1);
+});
 
 test('an over-ceiling first reward is refused, pays nothing and leaves no key', async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-reward-cap-'));
