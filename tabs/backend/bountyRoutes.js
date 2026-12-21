@@ -159,8 +159,8 @@ const UNKNOWN_MESSAGE =
 
 const RECONCILE_MESSAGE =
   'This award was started earlier and its payment record is no longer available to replay, so it ' +
-  'cannot be retried safely. It needs reconciliation against the Treasury: an operator checks whether ' +
-  'the prize was paid (docs/DEPLOYMENT.adoc) before anything else is done with this bounty.';
+  'cannot be retried safely. A record still on file may belong to an earlier award of this bounty. ' +
+  'It needs reconciliation against the Treasury: an operator checks whether the prize was paid (docs/DEPLOYMENT.adoc) before anything else is done with this bounty.';
 
 // A resumed award only replays a payment key that will still be there when
 // payReward reads it: a success is pruned ZAP_IDEMPOTENCY_TTL_DAYS after it
@@ -361,8 +361,10 @@ const createBountyRouter = ({
         replayOnly: resuming || resumed,
       });
     } catch (error) {
-      if (error.code === 'REPLAY_UNAVAILABLE') {
-        console.error('Bounty award needs reconciliation:', bounty.id, 'no stored outcome to replay');
+      // A key on file for other terms (another winner, prize or title) may
+      // hold a payment for this bounty: never reopened, as if it were unpaid.
+      if (error.code === 'REPLAY_UNAVAILABLE' || error.code === 'IDEMPOTENCY_KEY_REUSED') {
+        console.error('Bounty award needs reconciliation:', bounty.id, error.code);
         const locked = store().noteAward(bounty.id, RECONCILE_MESSAGE);
         return {
           status: 409,

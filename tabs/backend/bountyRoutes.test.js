@@ -557,6 +557,42 @@ const paidThenCrashed = async ({ paidAgoMs }) => {
   return bounty;
 };
 
+// bounties.json changed outside the portal: a hand edit, or an older copy
+// put back in a restore.
+const editBounty = (id, edit) => {
+  const bountiesPath = path.join(dir, `bounties-${run}.json`);
+  const file = JSON.parse(fs.readFileSync(bountiesPath, 'utf8'));
+  edit(file.bounties.find((entry) => entry.id === id));
+  fs.writeFileSync(bountiesPath, JSON.stringify(file));
+};
+
+test('a resumed award whose key is on file for other terms stays locked', async () => {
+  const bounty = await paidThenCrashed({ paidAgoMs: 0 });
+  editBounty(bounty.id, (entry) => {
+    entry.title = 'Win the KnowAll Quiz';
+  });
+  const retry = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(store.get(bounty.id).status, 'awarding', 'a paid award is never reopened');
+  assert.equal(retry.status, 409);
+  assert.equal(retry.body.code, 'NEEDS_RECONCILIATION');
+  assert.equal(retry.body.outcome, 'unknown');
+  assert.match(retry.body.error, /may belong to an earlier award/);
+  assert.equal(payments.length, 1);
+});
+
+test("an award over a key that holds another winner's paid prize locks the bounty", async () => {
+  const bounty = await createBounty();
+  assert.equal((await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid })).status, 200);
+  // An older bounties.json comes back in a restore: the bounty reads open again.
+  editBounty(bounty.id, (entry) => Object.assign(entry, { status: 'open', award: null, note: null }));
+  const other = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: RUNNER_UP.oid });
+  assert.equal(store.get(bounty.id).status, 'awarding', 'the key shows a payment: not awardable again');
+  assert.equal(other.status, 409);
+  assert.equal(other.body.code, 'NEEDS_RECONCILIATION');
+  assert.equal(other.body.outcome, 'unknown');
+  assert.equal(payments.length, 1);
+});
+
 const assertNeedsReconciliation = async (bounty) => {
   const retry = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
   assert.equal(retry.status, 409, JSON.stringify(retry.body));

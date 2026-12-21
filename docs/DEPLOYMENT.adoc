@@ -429,9 +429,9 @@ replay-only: the portal answers from that key's stored outcome, or refuses,
 and decides which under the key file's lock, so it never pays a resumed
 award again. It answers `NEEDS_RECONCILIATION` when the key is not on file
 (pruned `ZAP_IDEMPOTENCY_TTL_DAYS` after the payment settled, default 30,
-lost in a restore, or never written), or is within a day of being pruned,
-and "may have been paid" after a payment whose outcome is unknown. Either
-way the bounty stays `awarding` and locked to that winner (no other winner,
+lost in a restore, or never written), is within a day of being pruned, or
+is on file for other terms, and "may have been paid" after a payment
+whose outcome is unknown. Either way the bounty stays `awarding` and locked to that winner (no other winner,
 no cancel). An operator settles it:
 
 . Stop the portal and keep a copy of `bounties.json` and
@@ -441,7 +441,9 @@ no cancel). An operator settles it:
 ** its entry in `lnbits-zap-idempotency.json`, filed under the bounty's id
    (the command below prints it): `succeeded` means paid, and
    `payment.paymentRequest`, when there is one, is the invoice to look for
-   in the wallet;
+   in the wallet. The key may belong to an earlier award of this bounty, with
+   another winner, prize or title: a payment under it is still this bounty's
+   prize, and its recipient is the winner, whoever `award` names now;
 ** an entry in `zap-records.json` with `reward.source` `bounty`, the memo
    `Bounty: <title>` and this amount: it holds the payment hash (only an
    award writes that source; the bot's reward requests cannot);
@@ -459,8 +461,8 @@ it could belong to.
   bounty found `open` after a restore, or locked with the winner
   `to be confirmed` (_Still uncertain_ below), also set `award.winnerOid` and
   `award.winnerName` to the recipient of the payment; leave a winner that is
-  already named. Leave the bounty's entry in `lnbits-zap-idempotency.json`
-  as it is. The payment may be missing from the feed and the reports (its
+  already named, unless the key belongs to an earlier award (above). Leave
+  the bounty's entry in `lnbits-zap-idempotency.json` as it is. The payment may be missing from the feed and the reports (its
   record could not be written, or an older `zap-records.json` was restored):
   add it with the command below, in `tabs/backend` with `ZAPLIE_DATA_DIR`
   set. It changes nothing when the payment hash is already recorded.
