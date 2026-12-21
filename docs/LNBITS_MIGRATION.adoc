@@ -204,7 +204,8 @@ az webapp config appsettings delete -g ka-zaplie-prod -n zaplie-prod-webapp \
 
 . Check under GitHub *Actions* that both portal workflows are still
   disabled, then merge the three PRs in order. Merging deploys nothing.
-. Deploy the portal from `main` by hand. Check `GET /healthz`, then sign in:
+. Deploy the portal from `main` by hand. Check that `GET /healthz`
+  and `GET /readyz` both answer 200 (`docs/DEPLOYMENT.adoc`), then sign in:
   the Wallet page shows *Where you receive zaps*; as a Zaplie admin,
   *Settings* shows *People and Allowance wallets*.
 . Deploy the bot from `main` (`teamsapp deploy`) straight after the

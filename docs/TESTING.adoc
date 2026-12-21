@@ -223,6 +223,9 @@ npm test                               # watch mode
    a payment that could not be started, an admin who cannot be identified,
    who reads the payment note, and the operator's lock and recovery
    steps in `docs/DEPLOYMENT.adoc`.
+** `readiness.test.js`: `GET /readyz` is 200 with the right store key and
+   503 with another key, a malformed or missing one, or an unreadable
+   `zap-records.json`; neither the body nor the log contains store data.
 - `server.js` only calls `listen()` when run directly, so each test file can
   `require('./server')` and bind an ephemeral port
 - Needs no credentials: each file that loads the server sets placeholder
