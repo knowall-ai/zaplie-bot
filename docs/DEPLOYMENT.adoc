@@ -13,12 +13,12 @@
 | Developer machine with a dev tunnel; bot registered via `botFramework/create`
 
 | dev
-| `env/.env.dev` (tracked, non-secret values) + `teamsapp.yml`
-| Shared development deployment in Azure
+| `env/.env.dev` (untracked, from `env/.env.dev.example`) + `teamsapp.yml`
+| Settings for a deployment of your own in Azure, and the source `npm run write-env` copies from. No shared development deployment exists
 
 | test / prod (CI)
 | GitHub environments `Test` and `Prod`
-| GitHub Actions deploys the tabs app to App Service `zappie-dev` (resource group `rg-Zappie-dev`) slots
+| Production is the only shared deployment: portal `zaplie-prod-webapp`, bot `zaplie-prod-bot`. Both deploy workflows are disabled, and the test environment is gone
 |===
 
 == Prerequisites
@@ -100,9 +100,10 @@ https://aka.ms/teamsfx-install-dev-tunnel[dev tunnel CLI]:
 
 [source,bash]
 ----
-(cd tabs && npm start)                             # terminal 1: portal, ports 3000 and 5000
+# HTTPS=false because `teamsapp deploy` turns HTTPS on in tabs/.env.development.local
+(cd tabs && HTTPS=false npm start)                 # terminal 1: portal, ports 3000 and 5000
 devtunnel user login                               # terminal 2, once
-devtunnel host -p 3978 3000 --allow-anonymous
+devtunnel host -p 3978 -p 3000 --protocol http --allow-anonymous
 # In env/.env.local, set the host name and the https URL the tunnel prints:
 #   port 3978: BOT_DOMAIN and BOT_ENDPOINT
 #   port 3000: TAB_DOMAIN and TAB_ENDPOINT

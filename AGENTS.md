@@ -149,7 +149,7 @@ Use **npm** (not pnpm/yarn). Node 24 is the supported runtime (declared in
 ### Bot (repo root)
 
 ```bash
-npm install
+npm install --allow-git=root
 npm run dev      # hot reload via nodemon + ts-node (inspector on 9239)
 npm run build    # tsc --build  → lib/
 npm start        # node ./lib/src/index.js
