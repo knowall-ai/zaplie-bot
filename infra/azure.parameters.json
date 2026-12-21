@@ -31,6 +31,15 @@
     },
     "agentId": {
       "value": "${{AGENT_ID}}"
+    },
+    "websiteApiUrl": {
+      "value": "${{WEBSITE_API_URL}}"
+    },
+    "tabBackendToken": {
+      "value": "${{TAB_BACKEND_TOKEN}}"
+    },
+    "zapMaxRecipients": {
+      "value": "${{ZAP_MAX_RECIPIENTS}}"
     }
   }
 }

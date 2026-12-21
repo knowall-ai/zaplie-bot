@@ -27,6 +27,18 @@ param aadAppClientSecret string
 @description('The agent id the Agents Portal knows this deployment by: zaplie for production, zaplie-test for test. Tags the telemetry resources and is the AGENT_ID the bot stamps on every AgentActivity event.')
 param agentId string = 'zaplie'
 
+@description('Base URL of the portal backend API, including /api. Every bot turn needs it, over https in production.')
+@minLength(1)
+param websiteApiUrl string
+
+@secure()
+@minLength(1)
+@description('Shared secret the bot sends to the portal backend. Must equal TAB_BACKEND_TOKEN on the portal App Service.')
+param tabBackendToken string
+
+@description('Most people one zap card may pay. Whole number, 1 or more; the bot refuses to start on anything else.')
+param zapMaxRecipients string = '3'
+
 // Telemetry: AgentActivity events (agent-pulse) land in this workspace-based
 // Application Insights. The Agents Portal finds the workspace by its agent tag.
 resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2022-10-01' = {
@@ -115,6 +127,11 @@ resource webAppSettings 'Microsoft.Web/sites/config@2021-02-01' = {
     // agent-pulse: without the connection string the bot emits nothing.
     APPLICATIONINSIGHTS_CONNECTION_STRING: appInsights.properties.ConnectionString
     AGENT_ID: agentId
+    // The portal's people directory, which also pays. Without these two every
+    // turn fails, so they are required parameters.
+    WEBSITE_API_URL: websiteApiUrl
+    TAB_BACKEND_TOKEN: tabBackendToken
+    ZAP_MAX_RECIPIENTS: zapMaxRecipients
   }
 }
 
