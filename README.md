@@ -137,7 +137,18 @@ The CI workflow (`.github/workflows/ci-quality-checks.yml`) runs on every push a
 1. **Linting** - ESLint checks for both bot and tabs
 2. **Formatting** - Prettier validation
 3. **Type Checking** - TypeScript compilation checks for both bot and tabs
-4. **Build Verification** - Ensures both projects build successfully
+4. **Unit Tests** - Jest for the bot and the tabs, `node:test` for the tabs backend
+5. **Coverage ratchet** - The bot's coverage must not drop below `.coverage-baseline.json`
+6. **Build Verification** - Builds the bot, the tabs and the Azure Functions, and scans the browser code for credential names
+
+Pull requests also get:
+
+- **PR Lint** (`pr-lint.yml`) - Title, linked issue and test plan
+- **Secret Scan** (`gitleaks.yml`) - gitleaks over the pull request's commits
+- **CodeQL** - Static security analysis
+- **Copilot review** - Automatic; CodeRabbit reviews when asked with `@coderabbitai review`
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the pull request rules.
 
 # Get in touch
 
