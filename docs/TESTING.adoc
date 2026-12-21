@@ -215,6 +215,11 @@ npm test                               # watch mode
    unknown key, is a 400 that leaves the store unchanged; a padded name is saved trimmed and read back; a
    32-code-point name with an emoji is accepted; a pre-existing invalid stored
    value reads as `sats`.
+** `bountyRoutes.test.js`: who may create, award and cancel a bounty, the
+   input rules, and that an award pays at most once: double clicks, refused
+   and unknown payments, a crash after paying, payment keys that are gone,
+   an admin who cannot be identified, and the operator's lock and recovery
+   steps in `docs/DEPLOYMENT.adoc`.
 - `server.js` only calls `listen()` when run directly, so each test file can
   `require('./server')` and bind an ephemeral port
 - Needs no credentials: each file that loads the server sets placeholder

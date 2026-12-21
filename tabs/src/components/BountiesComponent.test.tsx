@@ -23,8 +23,7 @@ jest.mock('../services/adminRole', () => ({
 }));
 
 jest.mock('../services/bounties', () => ({
-  MAX_BOUNTY_TITLE_LENGTH: 120,
-  MAX_BOUNTY_DESCRIPTION_LENGTH: 2000,
+  ...jest.requireActual('../services/bounties'),
   listBounties: () => mockListBounties(),
   awardBounty: (id: string, oid: string) => mockAwardBounty(id, oid),
   cancelBounty: (id: string) => mockCancelBounty(id),
@@ -88,10 +87,27 @@ const eventually = async (assertion: () => void) => {
   throw lastError;
 };
 
-const button = (label: string) =>
-  Array.from(container.querySelectorAll('button')).find(
+const button = (label: string, scope: ParentNode = container) =>
+  Array.from(scope.querySelectorAll('button')).find(
     candidate => candidate.textContent?.trim() === label,
   );
+
+const card = (id: string): HTMLElement => {
+  const found = container.querySelector<HTMLElement>(
+    `[data-testid="bounty-card-${id}"]`,
+  );
+  if (!found) throw new Error(`no card for bounty ${id}`);
+  return found;
+};
+
+const setInput = (id: string, value: string) => {
+  const input = container.querySelector(`#${id}`) as HTMLInputElement;
+  Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    'value',
+  )?.set?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+};
 
 const mountBounties = () => {
   root.render(<BountiesComponent />);
@@ -204,13 +220,13 @@ describe('BountiesComponent', () => {
         ).disabled,
       ).toBe(true);
 
-      const select = container.querySelector('select') as HTMLSelectElement;
+      const select = card('b1').querySelector('select') as HTMLSelectElement;
       await act(async () => {
         select.value = POPPIE;
         select.dispatchEvent(new Event('change', { bubbles: true }));
       });
       await act(async () => {
-        button('Award')?.click();
+        button('Award', card('b1'))?.click();
       });
       await eventually(() => {
         expect(mockAwardBounty).toHaveBeenCalledWith('b1', POPPIE);
@@ -230,13 +246,13 @@ describe('BountiesComponent', () => {
         container.querySelector(`option[value="${POPPIE}"]`),
       ).not.toBeNull();
     });
-    const select = container.querySelector('select') as HTMLSelectElement;
+    const select = card('b1').querySelector('select') as HTMLSelectElement;
     await act(async () => {
       select.value = POPPIE;
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await act(async () => {
-      button('Award')?.click();
+      button('Award', card('b1'))?.click();
     });
   };
 
@@ -266,8 +282,8 @@ describe('BountiesComponent', () => {
           container.querySelector('[role="alert"]')?.textContent,
         ).toContain('The prize was not paid');
       });
-      expect(button('Award')).toBeDefined();
-      expect(container.textContent).toContain('Award to Poppie failed');
+      expect(button('Award', card('b1'))).toBeDefined();
+      expect(card('b1').textContent).toContain('Award to Poppie failed');
       expect(mockAwardBounty).toHaveBeenCalledTimes(1);
       // The state came with the error: no reload needed.
       expect(mockListBounties).toHaveBeenCalledTimes(1);
@@ -298,13 +314,13 @@ describe('BountiesComponent', () => {
       await renderBounties();
       await pickWinnerAndAward();
       await eventually(() => {
-        expect(container.textContent).toContain('Payment pending');
+        expect(card('b1').textContent).toContain('Payment pending');
       });
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      expect(card('b1').querySelector('[role="alert"]')?.textContent).toContain(
         'Do not award it again',
       );
-      expect(button('Award')).toBeUndefined();
-      expect(button('Cancel bounty')).toBeUndefined();
+      expect(button('Award', card('b1'))).toBeUndefined();
+      expect(button('Cancel bounty', card('b1'))).toBeUndefined();
       expect(mockAwardBounty).toHaveBeenCalledTimes(1);
     } finally {
       confirmSpy.mockRestore();
@@ -368,18 +384,9 @@ describe('BountiesComponent', () => {
       await act(async () => {
         button('New bounty')?.click();
       });
-      const setValue = (id: string, value: string) => {
-        const input = container.querySelector(`#${id}`) as HTMLInputElement;
-        const setter = Object.getOwnPropertyDescriptor(
-          HTMLInputElement.prototype,
-          'value',
-        )?.set;
-        setter?.call(input, value);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      };
       await act(async () => {
-        setValue('bounty-title', 'Brand new bounty');
-        setValue('bounty-prize', '2100');
+        setInput('bounty-title', 'Brand new bounty');
+        setInput('bounty-prize', '2100');
       });
       await act(async () => {
         button('Create bounty')?.click();
@@ -398,6 +405,42 @@ describe('BountiesComponent', () => {
     } finally {
       answerList({ bounties: [], maxPrizeSats: 10000 });
     }
+  });
+
+  test('the form cannot be closed while its bounty is being created, and can after a failure', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    let fail: (error: Error) => void = () => undefined;
+    mockCreateBounty.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    await renderBounties();
+    await act(async () => {
+      button('New bounty')?.click();
+    });
+    await act(async () => {
+      setInput('bounty-title', 'Slow bounty');
+      setInput('bounty-prize', '21');
+    });
+    await act(async () => {
+      button('Create bounty')?.click();
+    });
+    expect(button('Close')?.disabled).toBe(true);
+    await act(async () => {
+      button('Close')?.click();
+    });
+    expect(container.querySelector('#bounty-title')).not.toBeNull();
+
+    await act(async () => {
+      fail(new Error('the portal is busy'));
+    });
+    // The draft and the reason stay; the form can be used or closed again.
+    const title = container.querySelector('#bounty-title') as HTMLInputElement;
+    expect(title.value).toBe('Slow bounty');
+    expect(title.disabled).toBe(false);
+    expect(container.textContent).toContain('the portal is busy');
+    expect(button('Close')?.disabled).toBe(false);
   });
 
   test('a failed directory request says so and can be retried', async () => {

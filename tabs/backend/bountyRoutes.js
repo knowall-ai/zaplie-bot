@@ -253,11 +253,23 @@ const createBountyRouter = ({
   // One award attempt: { status, body } for the response. Throws only for a
   // refusal from the store (awarded, cancelled, another winner) or an outage.
   const awardOnce = async (req, current, winnerOid) => {
+    // requireAdmin has verified this token already, but reading it again can
+    // fail (it expired since, or the signing keys could not be fetched).
+    // Without knowing who is asking, the self-award rule cannot be applied.
+    const caller = await callerOid(req);
+    if (!caller) {
+      return {
+        status: 401,
+        body: {
+          error: 'your sign-in could not be confirmed, so nothing was awarded or paid; sign in again and retry',
+          code: 'CALLER_UNRESOLVED',
+        },
+      };
+    }
     const resuming = current.status === 'awarding' && current.award?.winnerOid === winnerOid;
     let winnerName = current.award?.winnerName;
     if (!resuming && current.status === 'open') {
-      const caller = await callerOid(req);
-      if (caller && caller === winnerOid) {
+      if (caller === winnerOid) {
         return { status: 409, body: { error: 'an admin cannot award a bounty to themselves' } };
       }
       const person = await findPerson(winnerOid);
@@ -299,7 +311,7 @@ const createBountyRouter = ({
     const { bounty, resumed } = store().beginAward(current.id, {
       winnerOid,
       winnerName,
-      by: await callerOid(req),
+      by: caller,
     });
 
     let paid;

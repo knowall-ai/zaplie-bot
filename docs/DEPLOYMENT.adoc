@@ -349,14 +349,17 @@ unit too:
 . If the current `bounties.json` or the current
   `lnbits-zap-idempotency.json` was lost or does not read, reconcile the
   bounties before the portal starts, so no award is made before the check.
-  For each bounty the file now in place shows as `open` or `awarding`, look
-  in the Treasury wallet for a payment of its `prizeSats` with the memo
-  `Bounty: <title>`, from one hour before the backup was taken onward (for
-  an `awarding` one, from one hour before its `award.startedAt`). Mark each
-  one that was paid as awarded, and each `awarding` one that was not as
-  open, as <<Reconciling a bounty award>> describes. Without its payment
-  key the portal refuses to resume an `awarding` bounty (below), but it
-  cannot tell that an `open` one was paid after the backup.
+  For each bounty the file now in place shows as `open` or `awarding`, find
+  out whether its prize was paid, as <<Reconciling a bounty award>>
+  describes, looking from one hour before the backup was taken onward (for
+  an `awarding` one, from one hour before its `award.startedAt`). Each paid
+  bounty needs a payment of its own: two bounties can have the same title
+  and prize, and one payment never settles both. Mark each one that was
+  paid as awarded, and each `awarding` one that was not as open. Without its
+  payment key the portal refuses to resume an `awarding` bounty (below), but
+  it cannot tell that an `open` one was paid after the backup: lock every
+  `open` one you are not sure about (_Still uncertain_ there) before the
+  portal starts.
 . Start the portal. Redo at once what the older files undid, removals
   first: a person removed since the backup is back in `people.json` with
   their wallet link (remove them again in Settings), and a webhook key
@@ -425,18 +428,33 @@ and "may have been paid" after a payment whose outcome is unknown. Either
 way the bounty stays `awarding` and locked to that winner (no other winner,
 no cancel). An operator settles it:
 
-. Look in the Treasury wallet for a payment of the bounty's `prizeSats`
-  with the memo `Bounty: <title>`, from one hour before `award.startedAt`
-  onward. `zap-records.json` holds the payment hash of each paid one.
 . Stop the portal and keep a copy of `bounties.json` and
   `lnbits-zap-idempotency.json`.
+. Find the payment that belongs to *this* bounty, from one hour before
+  `award.startedAt` onward. In this order:
+** its entry in `lnbits-zap-idempotency.json`, filed under the bounty's id
+   (the command below prints it): `succeeded` means paid, and
+   `payment.paymentRequest`, when there is one, is the invoice to look for
+   in the wallet;
+** an entry in `zap-records.json` with `reward.source` `bounty`, the memo
+   `Bounty: <title>` and this amount: it holds the payment hash;
+** the Treasury wallet's outgoing payments of `prizeSats`. The memo is only a
+   hint there: the recipient's Lightning provider may drop or shorten it, so
+   a payment of that amount without the memo can still be this one.
++
+One payment settles one bounty. Leave out any payment whose hash is already
+another bounty's `award.paymentHash`. When a payment could belong to more than
+one bounty (the same title and prize) or to something else, and nothing ties
+it to this one, this bounty is _still uncertain_, and so is each of the others
+it could belong to.
 . *Paid:* in `bounties.json` set `status` to `awarded`, `award.awardedAt` to
   the payment time (ISO 8601) and `award.paymentHash` to its hash; for a
   bounty found `open` after a restore, also set `award` to the winner
   (`winnerOid`, `winnerName`; the recipient of the payment). Leave the
   bounty's entry in `lnbits-zap-idempotency.json` as it is.
-. *Not paid* (the wallet shows no payment, and none can still be in
-  flight): in `bounties.json` set `status` to `open`, `award` to `null` and
+. *Not paid* (the wallet shows no payment of that amount in that time that
+  is not accounted for elsewhere, with or without the memo, and none can
+  still be in flight): in `bounties.json` set `status` to `open`, `award` to `null` and
   `note` to `null`, *and* remove the bounty's entry from
   `lnbits-zap-idempotency.json`. That entry is still `pending`, `failed` or
   `outcome_unknown`, and while it is there a fresh award of the bounty is
@@ -457,8 +475,14 @@ jq --arg k "$digest" 'del(.records[$k])' "$keys" > "$keys.new" && mv "$keys.new"
 +
 A `succeeded` entry means the prize was paid: go back to the *Paid* step
 and leave the entry. `null` means there is no entry to remove.
-. *Still uncertain:* change nothing. Leave the bounty `awarding` and its
-  entry in place until the wallet answers either way.
+. *Still uncertain:* leave an `awarding` bounty and its entry as they are
+  until the wallet answers either way. An `open` one (after a restore) is not
+  safe to leave: the portal would pay a new award. Lock it in
+  `bounties.json` before the portal starts: set `status` to `awarding` and
+  `award` to `{"winnerOid": null, "winnerName": "to be confirmed", "by": null,
+  "startedAt": "<when the backup was taken, ISO 8601>", "awardedAt": null,
+  "paymentHash": null}`. The portal then refuses to award it to anyone or to
+  cancel it, until this procedure settles it as paid or not paid.
 . Start the portal.
 
 ==== Rolling the bot back
@@ -511,7 +535,10 @@ and `pending` entries hold the response a repeat replays and are pruned after
 * `uncertain`: the portal did not confirm the reward payment either way,
   so the reward may have been paid. Every redelivery gets a `409`. Search the
   treasury wallet's outgoing payments in LNbits around the entry's `at` time
-  (milliseconds since the epoch) for the recipient and amount. If it settled,
+  (milliseconds since the epoch) for the recipient and amount. Leave out
+  bounty prizes, which the same wallet pays: a payment whose hash is an
+  `award.paymentHash` in `bounties.json`, or whose `zap-records.json` entry
+  has `reward.source` `bounty`, is not this reward. If it settled,
   the entry can stay as it is, since the reward is paid. If it did not, note
   first that the portal holds its own key for this reward in
   `lnbits-zap-idempotency.json` (under the portal's `ZAPLIE_DATA_DIR`): one

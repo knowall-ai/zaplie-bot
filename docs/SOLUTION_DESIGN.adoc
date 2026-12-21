@@ -481,8 +481,8 @@ work, not the turn.
 
 === Web Tabs
 
-Routes (`tabs/src/App.tsx`): `/feed`, `/users`, `/rewards`, `/wallet`,
-`/settings` — all wrapped in `RequireAuth` (MSAL `acquireTokenSilent`, redirect
+Routes (`tabs/src/App.tsx`): `/feed`, `/users`, `/rewards`, `/bounties`,
+`/wallet`, `/settings` — all wrapped in `RequireAuth` (MSAL `acquireTokenSilent`, redirect
 to `/login` on failure) — plus `/login`, `/auth-start`, `/auth-end`. Providers:
 `MsalProvider` → `RewardNameProvider` → `PageLayout`.
 

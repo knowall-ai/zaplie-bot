@@ -49,11 +49,26 @@ export const MAX_BOUNTY_DESCRIPTION_LENGTH = 2000;
 export const listBounties = (): Promise<BountyList> =>
   apiRequestAt<BountyList>(BOUNTIES_BASE, '/');
 
-export const createBounty = (bounty: NewBounty): Promise<{ bounty: Bounty }> =>
-  apiRequestAt(BOUNTIES_BASE, '/', {
+const NEW_BOUNTY_KEYS = ['title', 'description', 'prizeSats', 'deadline'];
+
+// Catches a caller's mistake before it is sent; the backend still decides.
+export const createBounty = async (
+  bounty: NewBounty,
+): Promise<{ bounty: Bounty }> => {
+  const unknown = Object.keys(bounty).filter(
+    key => !NEW_BOUNTY_KEYS.includes(key),
+  );
+  if (unknown.length > 0) {
+    throw new Error(`A bounty has no field "${unknown[0]}".`);
+  }
+  if (!Number.isSafeInteger(bounty.prizeSats) || bounty.prizeSats <= 0) {
+    throw new Error('The prize must be a whole number above 0.');
+  }
+  return apiRequestAt(BOUNTIES_BASE, '/', {
     method: 'POST',
     body: JSON.stringify(bounty),
   });
+};
 
 export const awardBounty = (
   id: string,

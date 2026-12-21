@@ -56,19 +56,23 @@ const today = (): string => new Date().toISOString().slice(0, 10);
 interface NewBountyFormProps {
   maxPrizeSats: number | null;
   unit: string;
+  // Held by the page, which keeps the form open while a bounty is being saved.
+  saving: boolean;
+  onSavingChange: (saving: boolean) => void;
   onCreated: (bounty: Bounty) => void;
 }
 
 const NewBountyForm: React.FC<NewBountyFormProps> = ({
   maxPrizeSats,
   unit,
+  saving,
+  onSavingChange,
   onCreated,
 }) => {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [prize, setPrize] = useState('');
   const [deadline, setDeadline] = useState('');
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (event: React.FormEvent) => {
@@ -90,7 +94,7 @@ const NewBountyForm: React.FC<NewBountyFormProps> = ({
       );
       return;
     }
-    setSaving(true);
+    onSavingChange(true);
     setError(null);
     try {
       const { bounty } = await createBounty({
@@ -107,7 +111,7 @@ const NewBountyForm: React.FC<NewBountyFormProps> = ({
     } catch (createError) {
       setError(errorMessage(createError, 'The bounty could not be created.'));
     } finally {
-      setSaving(false);
+      onSavingChange(false);
     }
   };
 
@@ -271,7 +275,11 @@ const BountyCard: React.FC<BountyCardProps> = ({
   };
 
   return (
-    <article className={styles.card} aria-labelledby={`bounty-${bounty.id}`}>
+    <article
+      className={styles.card}
+      aria-labelledby={`bounty-${bounty.id}`}
+      data-testid={`bounty-card-${bounty.id}`}
+    >
       <h2 id={`bounty-${bounty.id}`} className={styles.cardTitle}>
         {bounty.title}
       </h2>
@@ -374,6 +382,7 @@ const BountiesComponent: React.FC = () => {
   const [people, setPeople] = useState<DirectoryPerson[] | null>(null);
   const [peopleError, setPeopleError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [creating, setCreating] = useState(false);
   // Only the newest list request may apply its answer, and changes made on
   // this page while it was in flight (a bounty created, awarded or
   // cancelled) win over it: its answer may predate them.
@@ -470,6 +479,7 @@ const BountiesComponent: React.FC = () => {
               className={settingStyles.secondaryButton}
               onClick={() => setShowForm(value => !value)}
               aria-expanded={showForm}
+              disabled={creating}
             >
               {showForm ? 'Close' : 'New bounty'}
             </button>
@@ -479,6 +489,8 @@ const BountiesComponent: React.FC = () => {
           <NewBountyForm
             maxPrizeSats={maxPrizeSats}
             unit={unit}
+            saving={creating}
+            onSavingChange={setCreating}
             onCreated={bounty => {
               replace(bounty);
               setShowForm(false);

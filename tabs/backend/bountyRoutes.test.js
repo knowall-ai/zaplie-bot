@@ -22,6 +22,9 @@ const NO_ADDRESS = { oid: '00000000-0000-4000-8000-000000000003', displayName: '
 const ADMIN_PERSON = { oid: ADMIN_OID, displayName: 'Admin', receive: { lightningAddress: 'admin@wallet.example' } };
 const PEOPLE = new Map([WINNER, RUNNER_UP, NO_ADDRESS, ADMIN_PERSON].map((person) => [person.oid, person]));
 
+// When set, each request's first token check (requireAdmin) passes and the next one fails.
+let callerUnresolved = false;
+let claimReads = 0;
 const claimsFor = (token) => {
   if (token !== ADMIN_TOKEN && token !== USER_TOKEN) throw new Error('invalid token');
   return {
@@ -37,7 +40,11 @@ require.cache[validatorPath] = {
   exports: {
     verifyMsalPayload: async (token) => claimsFor(token),
     verifyMsalToken: async (token) => claimsFor(token).oid,
-    verifyMsalClaims: async (token) => claimsFor(token),
+    verifyMsalClaims: async (token) => {
+      claimReads += 1;
+      if (callerUnresolved && claimReads % 2 === 0) throw new Error('token expired');
+      return claimsFor(token);
+    },
     extractBearerToken: (req) => {
       const header = req.headers.authorization || '';
       return header.startsWith('Bearer ') ? header.slice(7) : null;
@@ -69,6 +76,7 @@ const idempotencyPath = () => path.join(dir, `idempotency-${run}.json`);
 const createStack = () => {
   run += 1;
   idempotencyNowMs = NOW;
+  callerUnresolved = false;
   afterKeyCheck = async () => {};
   store = createBountyStore({ filePath: path.join(dir, `bounties-${run}.json`), now: () => NOW });
   payments = [];
@@ -331,6 +339,42 @@ test('an admin cannot award a bounty to themselves', async () => {
   const refused = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: ADMIN_OID });
   assert.equal(refused.status, 409);
   assert.equal(store.get(bounty.id).status, 'open');
+  assert.equal(payments.length, 0);
+});
+
+test('an admin who can no longer be identified awards nothing, themselves or anyone else', async () => {
+  const bounty = await createBounty();
+  callerUnresolved = true;
+  claimReads = 0;
+  for (const winnerOid of [ADMIN_OID, WINNER.oid]) {
+    const refused = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid });
+    assert.equal(refused.status, 401);
+    assert.equal(refused.body.code, 'CALLER_UNRESOLVED');
+    assert.match(refused.body.error, /sign-in could not be confirmed/);
+  }
+  assert.equal(store.get(bounty.id).status, 'open');
+  assert.equal(store.get(bounty.id).award, null);
+  assert.equal(payments.length, 0);
+  callerUnresolved = false;
+  assert.equal((await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid })).status, 200);
+  assert.equal(store.get(bounty.id).award.by, ADMIN_OID);
+});
+
+test('an open bounty locked by the documented restore step cannot be awarded or cancelled', async () => {
+  const bounty = await createBounty();
+  const docs = fs.readFileSync(path.join(__dirname, '../../docs/DEPLOYMENT.adoc'), 'utf8');
+  const award = JSON.parse(/`(\{"winnerOid": null[^`]*\})`/.exec(docs)[1]);
+  const bountiesPath = path.join(dir, `bounties-${run}.json`);
+  const file = JSON.parse(fs.readFileSync(bountiesPath, 'utf8'));
+  Object.assign(file.bounties[0], { status: 'awarding', award });
+  fs.writeFileSync(bountiesPath, JSON.stringify(file));
+
+  const refused = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, 'AWARD_IN_PROGRESS');
+  assert.equal((await call('POST', `/${bounty.id}/cancel`, ADMIN_TOKEN)).status, 409);
+  const listed = await call('GET', '/', USER_TOKEN);
+  assert.equal(listed.body.bounties[0].award.winnerName, 'to be confirmed');
   assert.equal(payments.length, 0);
 });
 
