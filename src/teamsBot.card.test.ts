@@ -19,7 +19,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { TurnContext } from 'botbuilder';
-import { ZapLedger, zapKey } from './services/zapLedger';
+import { ZapLedger, ZapLedgerError, zapKey } from './services/zapLedger';
 import {
   getBalances,
   getPerson,
@@ -186,4 +186,48 @@ describe('a zap card and its unsettled records', () => {
     expect(payZap).toHaveBeenCalledTimes(2);
     expect(mock.updateActivity).toHaveBeenCalledTimes(1);
   });
+
+  // The payments are recorded before the receipt is built; a ledger that
+  // cannot be read at that point keeps the card (its re-asks may still be
+  // needed) and never costs the sender the receipt.
+  for (const failing of ['getMany', 'hasUnsettledOnCard', 'both'] as const) {
+    test(`an unreadable ledger at receipt time (${failing}) keeps the card and still sends the receipt`, async () => {
+      const bot = new TeamsBot();
+      const ledger = (bot as unknown as { zapLedger: ZapLedger }).zapLedger;
+      // Armed once both payments are made: before that the ledger works.
+      let paid = 0;
+      jest.mocked(payZap).mockImplementation(async () => {
+        paid += 1;
+        return `hash-${paid}`;
+      });
+      const realGetMany = ledger.getMany.bind(ledger);
+      if (failing !== 'hasUnsettledOnCard') {
+        jest
+          .spyOn(ledger, 'getMany')
+          .mockImplementation(async (keys: string[]) => {
+            if (paid >= 2) throw new ZapLedgerError('unreadable');
+            return realGetMany(keys);
+          });
+      }
+      if (failing !== 'getMany') {
+        jest
+          .spyOn(ledger, 'hasUnsettledOnCard')
+          .mockRejectedValue(new ZapLedgerError('unreadable'));
+      }
+      const mock = submit(
+        `card-575-unreadable-${failing}`,
+        'recipient-1,recipient-2',
+      );
+      await bot.run(mock.context);
+      expect(payZap).toHaveBeenCalledTimes(2);
+      expect(mock.updateActivity).not.toHaveBeenCalled();
+      const receipt = mock.cardSent();
+      expect(receipt).toContain('Bob');
+      expect(receipt).toContain('Carol');
+      expect(console.error).toHaveBeenCalledWith(
+        'The ledger could not be read for the receipt; the card is kept.',
+        expect.any(ZapLedgerError),
+      );
+    });
+  }
 });
