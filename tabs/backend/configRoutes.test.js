@@ -561,12 +561,29 @@ test('a malformed stored policy is a 500 on read, so the bot pays nothing', asyn
   assert.equal(read.status, 500);
 });
 
-test('the people list is admin only and read from the Zaplie directory', async () => {
+test('the people list is admin only and read from the Zaplie directory', async (t) => {
+  // A directory of its own with one person in it, so the list is checked for
+  // what it returns, not only for being an array.
+  const { peopleStore, resetPeopleStoreForTests } = require('./peopleStore');
+  const os = require('os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-config-people-'));
+  const previous = process.env.ZAPLIE_DATA_DIR;
+  process.env.ZAPLIE_DATA_DIR = dir;
+  resetPeopleStoreForTests();
+  t.after(() => {
+    if (previous === undefined) delete process.env.ZAPLIE_DATA_DIR;
+    else process.env.ZAPLIE_DATA_DIR = previous;
+    resetPeopleStoreForTests();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const OID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  peopleStore().upsertProfile({ oid: OID, displayName: 'Ada', email: 'ada@example.com' });
+
   const anonymous = await get('/api/identities/people');
   assert.equal(anonymous.status, 401);
   const user = await get('/api/identities/people', `Bearer ${USER_TOKEN}`);
   assert.equal(user.status, 403);
   const admin = await get('/api/identities/people', `Bearer ${ADMIN_TOKEN}`);
   assert.equal(admin.status, 200);
-  assert.ok(Array.isArray(admin.body.people));
+  assert.deepEqual(admin.body.people, [{ personAad: OID, displayName: 'Ada' }]);
 });

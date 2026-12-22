@@ -17,6 +17,7 @@ import type {
 } from 'botbuilder';
 import config from '../config';
 import { zapReceivedMessage } from '../messages';
+import { defaultLocaleStore } from './localeStore';
 
 export interface ZapNotification {
   recipient: { aadObjectId?: string; displayName?: string };
@@ -126,6 +127,9 @@ export interface RecipientNotifierDeps {
   timeoutMs?: number;
   retryAfterCapMs?: number;
   concurrency?: number;
+  // The recipient's last known Teams language (localeStore.ts); undefined
+  // means English.
+  localeFor?: (aadObjectId: string) => string | undefined;
 }
 
 export const notifyZapRecipient = async (
@@ -180,10 +184,14 @@ export const notifyZapRecipient = async (
       channelData: { tenant: { id: tenantId } },
     };
     // Plain text: the zap message is the sender's own words, and markdown in
-    // it must not restyle the line. English: this chat is opened by AAD id
-    // with no activity from the recipient, so their Teams language is not
-    // known (see zapReceivedMessage).
-    const line = MessageFactory.text(zapReceivedMessage(notification));
+    // it must not restyle the line. This chat is opened by AAD id with no
+    // activity from the recipient, so the language is the one their own last
+    // turn carried, English when none is known (see zapReceivedMessage).
+    const localeFor =
+      deps.localeFor ?? ((id: string) => defaultLocaleStore().get(id));
+    const line = MessageFactory.text(
+      zapReceivedMessage(notification, localeFor(recipient.aadObjectId)),
+    );
     line.textFormat = TextFormatTypes.Plain;
 
     const attempt = async (): Promise<void> => {

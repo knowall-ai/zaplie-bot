@@ -77,10 +77,15 @@ const createZapRecordStore = ({ filePath = dataPath('zap-records.json'), now = (
     return entry;
   };
 
-  /** Records newest first, optionally only those at or after `since` (Unix seconds). */
+  /**
+   * Records newest first, optionally only those at or after `since` (Unix
+   * seconds). Two records of the same second keep newest first too: the file
+   * is in append order, so it is reversed before the (stable) sort.
+   */
   const list = ({ since } = {}) =>
     read()
       .records.filter((entry) => !since || entry.time >= since)
+      .reverse()
       .sort((a, b) => b.time - a.time);
 
   const byPaymentHash = () => new Map(read().records.map((entry) => [entry.paymentHash, entry]));

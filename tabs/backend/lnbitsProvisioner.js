@@ -87,7 +87,18 @@ const createLnbitsProvisioner = ({ token, request = lnbitsRequest, env = process
    * than duplicates, when a wallet of the same name already exists (a
    * previous run stopped part-way): that one is finished or deleted by hand.
    */
-  const provisionAllowance = async (person, { budgetSats, refreshSeconds }) => {
+  const provisionAllowance = async (person, options) => {
+    // Exactly these two, whole and positive: checked before anything is made
+    // in LNbits (the route in front checks them too).
+    const keys = options && typeof options === 'object' ? Object.keys(options).sort().join(',') : '';
+    const { budgetSats, refreshSeconds } = options || {};
+    if (
+      keys !== 'budgetSats,refreshSeconds' ||
+      !Number.isSafeInteger(budgetSats) || budgetSats <= 0 ||
+      !Number.isSafeInteger(refreshSeconds) || refreshSeconds <= 0
+    ) {
+      throw new WalletGatewayError('invalid provisioning options', 400);
+    }
     // What the wallet may receive in one payment, not what it may spend: any
     // allowance the policy can hold must fit (the NWC budget bounds spending).
     // Read first: a malformed ALLOWANCE_MAX_AMOUNT_SATS fails with nothing

@@ -23,6 +23,8 @@ export interface DirectoryPerson {
 export interface WalletBudget {
   totalSats: number | null;
   usedSats: number | null;
+  // total - used in msat, rounded down once.
+  remainingSats?: number | null;
   renewsAt: number | null;
   renewalPeriod: string | null;
 }

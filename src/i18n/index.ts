@@ -44,6 +44,10 @@ export const en = {
     '{{name}} (has not set up where they receive zaps yet)',
   recipientSelfZap: '{{name}} (you cannot zap yourself)',
   notSentResubmit: 'Not sent, submit the card again: {{recipients}}.',
+  notSentStartNewOne:
+    'Not sent: {{recipients}}. This card is more than 24 hours old, so start a new zap for this person.',
+  notSentStartNewMany:
+    'Not sent: {{recipients}}. This card is more than 24 hours old, so start a new zap for these people.',
   personRemoved: 'You are no longer set up in Zaplie. Ask a Zaplie admin.',
   selfZap: 'You cannot zap yourself, so no zaps were sent.',
   tooManyRecipients:
@@ -54,6 +58,12 @@ export const en = {
     'That zap card was already submitted, so nothing was sent again.',
   reaskStillUnknown:
     'I asked again and still could not confirm: {{recipients}}. Nothing was sent a second time. Try the card again later, or ask a Zaplie admin.',
+  reaskStillUnknownClosed:
+    'I asked again and still could not confirm: {{recipients}}. Nothing was sent a second time. Ask a Zaplie admin to check it.',
+  reaskNotReached:
+    'I could not ask again about: {{recipients}}. Nothing was sent a second time. Try the card again later, or ask a Zaplie admin.',
+  reaskNotReachedClosed:
+    'I could not ask again about: {{recipients}}. Nothing was sent a second time. Ask a Zaplie admin to check it.',
   zapCardExpired:
     'This zap card has expired (it is more than 24 hours old), so no new zaps were sent from it. Start a new zap, unless an earlier payment from this card still needs checking: for that one, ask a Zaplie admin.',
   zapCardExpiredNewOnly:
@@ -68,6 +78,8 @@ export const en = {
     'Payment outcome uncertain for: {{recipients}} — an admin should verify before retrying.',
   zapSent:
     'Awesome! You sent {{amount}} {{rewardName}} to your colleague with a zap!',
+  zapSentTotal:
+    'Awesome! You sent {{amount}} {{rewardName}} in total across {{count}} zaps!',
   amountInvalid:
     'You must specify a whole number between 1 and {{max}} {{rewardName}}.',
   balanceUnreadable: 'Could not read your live balance, so no zaps were sent.',
@@ -168,6 +180,10 @@ export const es: Record<MessageKey, string> = {
     '{{name}} (todavía no ha configurado dónde recibe zaps)',
   recipientSelfZap: '{{name}} (no puedes enviarte un zap a ti mismo)',
   notSentResubmit: 'No se envió; vuelve a enviar la tarjeta: {{recipients}}.',
+  notSentStartNewOne:
+    'No se envió: {{recipients}}. Esta tarjeta tiene más de 24 horas, así que empieza un zap nuevo para esta persona.',
+  notSentStartNewMany:
+    'No se envió: {{recipients}}. Esta tarjeta tiene más de 24 horas, así que empieza un zap nuevo para estas personas.',
   personRemoved:
     'Ya no estás dado de alta en Zaplie. Pídele ayuda a un administrador de Zaplie.',
   selfZap:
@@ -180,6 +196,12 @@ export const es: Record<MessageKey, string> = {
     'Esa tarjeta de zap ya se había enviado, así que no se envió nada de nuevo.',
   reaskStillUnknown:
     'Volví a preguntar y todavía no pude confirmar: {{recipients}}. No se envió nada por segunda vez. Vuelve a enviar la tarjeta más tarde o consulta a un administrador de Zaplie.',
+  reaskStillUnknownClosed:
+    'Volví a preguntar y todavía no pude confirmar: {{recipients}}. No se envió nada por segunda vez. Pídele a un administrador de Zaplie que lo compruebe.',
+  reaskNotReached:
+    'No pude volver a preguntar por: {{recipients}}. No se envió nada por segunda vez. Vuelve a enviar la tarjeta más tarde o consulta a un administrador de Zaplie.',
+  reaskNotReachedClosed:
+    'No pude volver a preguntar por: {{recipients}}. No se envió nada por segunda vez. Pídele a un administrador de Zaplie que lo compruebe.',
   zapCardExpired:
     'Esta tarjeta de zap ha caducado (tiene más de 24 horas), así que no se enviaron zaps nuevos desde ella. Empieza un zap nuevo, salvo que un pago anterior de esta tarjeta todavía esté por comprobar: para ese, consulta a un administrador de Zaplie.',
   zapCardExpiredNewOnly:
@@ -194,6 +216,8 @@ export const es: Record<MessageKey, string> = {
     'Resultado del pago incierto para: {{recipients}}; un administrador debe verificarlo antes de reintentar.',
   zapSent:
     '¡Genial! Enviaste {{amount}} {{rewardName}} a tu colega con un zap.',
+  zapSentTotal:
+    '¡Genial! Enviaste {{amount}} {{rewardName}} en total, en {{count}} zaps.',
   amountInvalid:
     'Debes indicar un número entero entre 1 y {{max}} {{rewardName}}.',
   balanceUnreadable:

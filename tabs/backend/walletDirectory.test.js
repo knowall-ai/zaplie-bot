@@ -237,7 +237,96 @@ test('balances come from the Allowance wallet over NWC; budget only when reporte
   });
   await directory.linkAllowanceWallet({ oid: OTHER, nwcUrl: nwcUrlFor(2), lightningAddress: 'zaplie-b@bank.example' });
   const { budget } = await directory.balancesFor(OTHER);
-  assert.deepEqual(budget, { totalSats: 100, usedSats: 20, renewsAt: null, renewalPeriod: 'weekly' });
+  assert.deepEqual(budget, { totalSats: 100, usedSats: 20, remainingSats: 80, renewsAt: null, renewalPeriod: 'weekly' });
+});
+
+test('a late budget read does not hold up the balance: it answers budget null', async (t) => {
+  const store = tempStore(t);
+  let infoCalls = 0;
+  let releaseInfo;
+  const handle = {
+    connectionId: 'slow-info',
+    getBalanceSats: async () => 300,
+    // get_info hangs until the test releases it.
+    getInfo: () => {
+      infoCalls += 1;
+      return new Promise((resolve) => {
+        releaseInfo = () => resolve({ methods: ['get_balance', 'get_budget'] });
+      });
+    },
+    getBudget: async (methods) =>
+      methods.includes('get_budget') ? { totalSats: 100, usedSats: 20, remainingSats: 80 } : null,
+  };
+  const directory = createWalletDirectory({
+    store,
+    env: ENV,
+    nwc: { open: () => handle },
+    resolvePayRequest: resolveOk,
+    budgetTimeoutMs: 20,
+  });
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.setAllowanceWallet(OID, {
+    walletId: 'wallet-1',
+    nwc: nwcUrlFor(1),
+    lightningAddress: 'zaplie-a@bank.example',
+    source: 'operator',
+  });
+
+  let timer;
+  const answer = await Promise.race([
+    directory.balancesFor(OID),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, 1000, 'still waiting');
+    }),
+  ]);
+  clearTimeout(timer);
+  assert.deepEqual(answer, { allowanceSats: 300, budget: null });
+
+  // The late read still finishes and its methods are kept for the next read.
+  releaseInfo();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(await directory.balancesFor(OID), {
+    allowanceSats: 300,
+    budget: { totalSats: 100, usedSats: 20, remainingSats: 80 },
+  });
+  assert.equal(infoCalls, 1);
+});
+
+test('a budgetTimeoutMs that is not a positive whole number up to a minute is the 5 s default', async (t) => {
+  for (const budgetTimeoutMs of [-1, 0, 0.5, Infinity, NaN, '20', 60_001]) {
+    const store = tempStore(t);
+    const handle = {
+      connectionId: `never-${String(budgetTimeoutMs)}`,
+      getBalanceSats: async () => 300,
+      getInfo: () => new Promise(() => {}),
+      getBudget: async () => null,
+    };
+    const directory = createWalletDirectory({
+      store,
+      env: ENV,
+      nwc: { open: () => handle },
+      resolvePayRequest: resolveOk,
+      budgetTimeoutMs,
+    });
+    store.upsertProfile({ oid: OID, displayName: 'Ada' });
+    store.setAllowanceWallet(OID, {
+      walletId: 'wallet-1',
+      nwc: nwcUrlFor(1),
+      lightningAddress: 'zaplie-a@bank.example',
+      source: 'operator',
+    });
+    let timer;
+    const answer = await Promise.race([
+      directory.balancesFor(OID),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 100, 'still waiting');
+      }),
+    ]);
+    clearTimeout(timer);
+    // Under the default the read is still waiting at 100 ms; a bad value used
+    // as is (setTimeout clamps it to 1 ms) would have answered already.
+    assert.equal(answer, 'still waiting', `budgetTimeoutMs ${String(budgetTimeoutMs)}`);
+  }
 });
 
 test('the Treasury needs its NWC connection configured', (t) => {
@@ -603,13 +692,16 @@ test('one person is provisioned by one request at a time', async (t) => {
     directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
 
   const first = request();
-  const [second] = await request();
-  assert.equal(second.status, 'failed');
-  assert.equal(second.message, 'this person is being provisioned by another request; reload the list when it has finished');
-  assert.equal(second.displayName, 'Ada');
-  assert.equal(calls, 1);
-
-  finish();
+  try {
+    const [second] = await request();
+    assert.equal(second.status, 'failed');
+    assert.equal(second.message, 'this person is being provisioned by another request; reload the list when it has finished');
+    assert.equal(second.displayName, 'Ada');
+    assert.equal(calls, 1);
+  } finally {
+    // Released even when an assertion above fails, so the held run ends.
+    finish?.();
+  }
   const [done] = await first;
   assert.equal(done.status, 'provisioned');
   assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-a@bank.example');
@@ -639,4 +731,37 @@ test('a failed provisioning run releases the person for the next request', async
   const [retried] = await request();
   assert.equal(retried.status, 'provisioned');
   assert.equal(calls, 2);
+});
+
+test('a receive address resolved for a person removed and added again meanwhile is not saved on the new record', async (t) => {
+  const fake = createFakeNwc({ env: ENV });
+  fake.add(nwcUrlFor(1));
+  const store = tempStore(t, { now: tickingClock() });
+  let release;
+  let arrived;
+  const arrival = new Promise((resolve) => {
+    arrived = resolve;
+  });
+  const directory = createWalletDirectory({
+    store,
+    env: ENV,
+    nwc: fake.factory,
+    // The lookup waits for the test, as a slow remote host would.
+    resolvePayRequest: async (address) => {
+      arrived();
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+      return resolveOk(address);
+    },
+  });
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  const pending = directory.setReceiveTarget(OID, { lightningAddress: 'ada@bank.example' });
+  await arrival;
+  // Removed and linked again while the address resolved: a new record.
+  store.remove(OID, { by: 'admin-oid' });
+  store.linkAllowance(OID, { displayName: 'Ada', walletId: 'nwc_1', nwc: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example', source: 'operator' });
+  release();
+  await assert.rejects(pending, (error) => error.status === 409 && /removed or added again meanwhile/.test(error.message));
+  assert.equal(store.get(OID).receive, null);
 });

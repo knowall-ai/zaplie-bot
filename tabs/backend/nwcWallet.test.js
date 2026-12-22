@@ -297,12 +297,14 @@ test('a balance the wallet did not report as a number reads as unavailable, not 
 
 test('budget is read only from a wallet that advertises get_budget', async () => {
   const fake = createFakeNwc();
-  fake.add(nwcUrlFor(1), { budget: { used_budget: 4000, total_budget: 10000, renewal_period: 'weekly' } });
+  // 10000 - 4500 msat leaves 5 whole sats, not 10 - 4 = 6.
+  fake.add(nwcUrlFor(1), { budget: { used_budget: 4500, total_budget: 10000, renewal_period: 'weekly' } });
   const handle = fake.factory.open(nwcUrlFor(1));
   assert.equal(await handle.getBudget(['get_balance']), null);
   assert.deepEqual(await handle.getBudget(['get_budget']), {
     totalSats: 10,
     usedSats: 4,
+    remainingSats: 5,
     renewsAt: null,
     renewalPeriod: 'weekly',
   });
@@ -359,4 +361,20 @@ test('an SDK network error (named "Error", told apart by its class) drops the cl
   assert.equal(closed, 1);
   assert.equal(await handle.getBalanceSats(), 3);
   assert.equal(created, 2);
+});
+
+test('makeInvoice and listTransactions refuse unknown keys and bad numbers before asking the wallet', async () => {
+  const { createFakeNwc: makeFake, nwcUrlFor: urlFor } = require('./testSupport/fakeNwc');
+  const fake = makeFake();
+  fake.add(urlFor(7));
+  const wallet = fake.factory.open(urlFor(7));
+  const before = fake.calls.length;
+  for (const bad of [{ amountSats: 0 }, { amountSats: 1.5 }, { amountSats: '5' }, { amountSats: 5, memo: 'x' }, { amountSats: 5, description: 7 }, null]) {
+    await assert.rejects(wallet.makeInvoice(bad), (error) => error.status === 400, JSON.stringify(bad));
+  }
+  for (const bad of [{ limit: 0 }, { offset: -1 }, { from: 1.5 }, { limit: '10' }, { page: 2 }]) {
+    await assert.rejects(wallet.listTransactions(bad), (error) => error.status === 400, JSON.stringify(bad));
+  }
+  assert.equal(fake.calls.length, before, 'nothing reached the wallet');
+  assert.ok(Array.isArray(await wallet.listTransactions({ limit: 5 })));
 });

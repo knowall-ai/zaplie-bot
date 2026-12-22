@@ -96,11 +96,13 @@ before(async () => {
       },
     }),
   );
-  await new Promise((resolve) => {
+  await new Promise((resolve, reject) => {
     server = app.listen(0, () => {
       base = `http://127.0.0.1:${server.address().port}/api/directory`;
       resolve();
     });
+    // A port that cannot be bound fails the suite instead of hanging it.
+    server.once('error', reject);
   });
 });
 after(async () => {
@@ -337,6 +339,14 @@ test('since must be a whole positive number; absent lists everything', async () 
   assert.equal(all.body.zaps.some((zap) => zap.paymentHash === '12'.repeat(32)), true);
 });
 
+test('an unknown query parameter on the zap list is refused, not ignored', async () => {
+  for (const route of ['/internal/zaps?since=4000&limit=5', '/internal/zaps?sinse=4000', '/internal/zaps?foo=1']) {
+    const response = await call('GET', route, 'internal-test-token');
+    assert.equal(response.status, 400, route);
+    assert.match(response.body.error, /only query parameter is since/);
+  }
+});
+
 test('a bot reward cannot be recorded as a bounty prize', async () => {
   const before = rewards.length;
   for (const source of ['bounty', ' Bounty ']) {
@@ -485,11 +495,12 @@ before(async () => {
   const app = express();
   app.use(express.json());
   app.use('/api/directory', createDirectoryRouter({ directory: () => directory, requireMsalOid, adminAuth, sendZap }));
-  await new Promise((resolve) => {
+  await new Promise((resolve, reject) => {
     replay.server = app.listen(0, () => {
       replay.base = `http://127.0.0.1:${replay.server.address().port}/api/directory`;
       resolve();
     });
+    replay.server.once('error', reject);
   });
 });
 after(async () => {
