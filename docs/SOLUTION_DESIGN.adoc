@@ -629,6 +629,12 @@ per-request via HTTP Basic auth plus `siteURL`/`adminkey` query parameters.
 | JSON stores under `ZAPLIE_DATA_DIR`
 | Mutable runtime state is outside the immutable application package
 
+| Recipient language for proactive messages
+| `bot-locales.json` under the bot's `ZAPLIE_DATA_DIR`
+| The Teams language tag (`es-MX`) each person's last turn carried, keyed by a
+  digest of their Entra object id, so the zap notification sent outside a turn
+  is in their language. Best effort: unknown or unreadable means English
+
 | Bot Zap submission records
 | `bot-zap-ledger.json` under the bot's `ZAPLIE_DATA_DIR`
 | Hashed per-recipient processing, uncertain, and paid barriers used to prevent another LNbits payment across retries, restarts, and bot processes

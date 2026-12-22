@@ -45,6 +45,32 @@ describe('zapReceivedMessage', () => {
     }
   });
 
+  test('follows a known recipient language, words and numbers', () => {
+    expect(
+      zapReceivedMessage(
+        {
+          senderName: 'Alice',
+          amount: 12000,
+          rewardName: 'Sats',
+          message: 'gracias',
+        },
+        'es-MX',
+      ),
+    ).toBe('⚡ Alice te envió un zap de 12,000 Sats: "gracias"');
+    expect(
+      zapReceivedMessage(
+        { senderName: '', amount: 1, rewardName: 'Sats', message: 'hola' },
+        'es-ES',
+      ),
+    ).toContain('Un colega te envió un zap');
+    expect(
+      zapReceivedMessage(
+        { senderName: 'Alice', amount: 1, rewardName: 'Sats', message: 'hi' },
+        'fr-FR',
+      ),
+    ).toBe('⚡ Alice zapped you 1 Sats: "hi"');
+  });
+
   test('falls back to a neutral sender name', () => {
     expect(
       zapReceivedMessage({

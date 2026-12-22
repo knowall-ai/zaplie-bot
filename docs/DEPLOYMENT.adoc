@@ -230,8 +230,10 @@ their own still render.
 === Persistent application state
 
 The bot keeps its mutable state — the durable Zap ledger
-`bot-zap-ledger.json`, the automation reward ledger `bot-reward-ledger.json`
-and the reward budget ledger `bot-reward-budget.json` — under
+`bot-zap-ledger.json`, the automation reward ledger `bot-reward-ledger.json`,
+the reward budget ledger `bot-reward-budget.json` and the language each person
+last used with the bot `bot-locales.json` (for the zap notification; losing it
+only means English until their next message) — under
 `ZAPLIE_DATA_DIR`. Bicep sets
 `ZAPLIE_DATA_DIR=+%HOME%\data\zaplie+` on the App Service it provisions
 (Windows: `kind: 'app'`, no `reserved`/`linuxFxVersion`), outside `wwwroot`, so
