@@ -42,9 +42,16 @@ const redactSensitive = (value, depth = 0) => {
   );
 };
 
+// A body that is not going to be read is cancelled, so its connection is
+// released now rather than when the request timeout ends it.
+const discardBody = async (response) => {
+  await response.body?.cancel?.().catch(() => {});
+};
+
 const safeJson = async (response) => {
   const contentType = response.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
+    await discardBody(response);
     throw new WalletGatewayError('LNbits returned a non-JSON response');
   }
   return response.json();
@@ -123,6 +130,8 @@ const lnbitsRequest = async (path, options = {}) => {
     error.upstreamStatus = response.status;
     if (options.readErrorDetail) {
       error.upstreamDetail = await readErrorDetail(response);
+    } else {
+      await discardBody(response);
     }
     throw error;
   }

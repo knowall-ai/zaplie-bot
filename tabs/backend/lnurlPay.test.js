@@ -172,6 +172,19 @@ test('an oversized body is refused, by content-length first and by bytes', async
   await assert.rejects(requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl: undeclared }), /oversized/);
 });
 
+test('a body refused by its declared length is cancelled unread', async () => {
+  let cancelled = false;
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: (name) => (name.toLowerCase() === 'content-length' ? String(1024 * 1024) : null) },
+    body: { cancel: async () => { cancelled = true; } },
+    text: async () => '{}',
+  });
+  await assert.rejects(requestInvoice('ada@bank.example', 20, '', { env: ENV, fetchImpl }), /oversized/);
+  assert.equal(cancelled, true);
+});
+
 test('an undeclared oversized body is abandoned once it passes the cap', async () => {
   let pulls = 0;
   let cancelled = false;

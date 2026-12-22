@@ -52,6 +52,10 @@ const transactionState = (tx) => {
   return typeof tx.settled_at === 'number' && tx.settled_at > 0 ? 'settled' : null;
 };
 
+// True when `value` is a plain object with no key outside `allowed`.
+const hasOnly = (value, allowed) =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every((key) => allowed.includes(key));
+
 class NwcError extends Error {
   // `expose` messages are written here, from codes, never from the wallet's
   // free text, so they are safe to show the person.
@@ -254,9 +258,17 @@ const createNwcWalletFactory = ({
       try {
         const budget = await call(connection, 'get_budget', (client) => client.getBudget());
         if (!budget || !Number.isFinite(budget.total_budget)) return null;
+        const totalSats = msatToSats(budget.total_budget);
+        const usedSats = msatToSats(budget.used_budget);
         return {
-          totalSats: msatToSats(budget.total_budget),
-          usedSats: msatToSats(budget.used_budget),
+          totalSats,
+          usedSats,
+          // In msat, rounded down once: total and used rounded apart can
+          // overstate what is left by a sat.
+          remainingSats:
+            totalSats === null || usedSats === null
+              ? null
+              : msatToSats(Math.max(0, Number(budget.total_budget) - Number(budget.used_budget))),
           renewsAt: Number.isFinite(budget.renews_at) ? budget.renews_at : null,
           renewalPeriod: budget.renewal_period || null,
         };
@@ -265,7 +277,16 @@ const createNwcWalletFactory = ({
       }
     };
 
-    const makeInvoice = async ({ amountSats, description }) => {
+    const makeInvoice = async (input) => {
+      // Internal callers check their input already; a wrong key or amount is
+      // still refused here rather than sent to the wallet.
+      if (!hasOnly(input, ['amountSats', 'description'])) {
+        throw new NwcError('unknown invoice option', { status: 400 });
+      }
+      const { amountSats, description } = input;
+      if (!Number.isSafeInteger(amountSats) || amountSats <= 0 || (description !== undefined && typeof description !== 'string')) {
+        throw new NwcError('invalid invoice request', { status: 400 });
+      }
       const tx = await call(connection, 'make_invoice', (client) =>
         client.makeInvoice({ amount: amountSats * 1000, description: description || '' }),
       );
@@ -278,7 +299,18 @@ const createNwcWalletFactory = ({
     const lookupInvoice = (request) =>
       call(connection, 'lookup_invoice', (client) => client.lookupInvoice(request));
 
-    const listTransactions = async ({ limit = 100, offset = 0, from } = {}) => {
+    const listTransactions = async (input = {}) => {
+      if (!hasOnly(input, ['limit', 'offset', 'from'])) {
+        throw new NwcError('unknown transaction-list option', { status: 400 });
+      }
+      const { limit = 100, offset = 0, from } = input;
+      if (
+        !Number.isSafeInteger(limit) || limit <= 0 ||
+        !Number.isSafeInteger(offset) || offset < 0 ||
+        (from !== undefined && (!Number.isSafeInteger(from) || from < 0))
+      ) {
+        throw new NwcError('invalid transaction-list request', { status: 400 });
+      }
       const result = await call(connection, 'list_transactions', (client) =>
         client.listTransactions({ limit, offset, ...(from ? { from } : {}) }),
       );

@@ -401,6 +401,12 @@ const createDirectoryRouter = ({
   router.get(
     '/internal/zaps',
     route(async (req, res) => {
+      // `since` is the one parameter; anything else is a caller's mistake,
+      // answered as one rather than ignored.
+      if (Object.keys(req.query || {}).some((key) => key !== 'since')) {
+        res.status(400).json({ error: 'the only query parameter is since' });
+        return;
+      }
       const raw = req.query.since;
       if (raw === undefined) {
         res.json({ zaps: zapRecords().list({}) });

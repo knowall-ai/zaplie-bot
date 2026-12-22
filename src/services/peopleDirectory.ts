@@ -399,10 +399,17 @@ export async function getBalances(oid: string): Promise<PersonBalances> {
   const budget = isRecord(body.budget) ? body.budget : null;
   const total = sats(budget?.totalSats);
   const used = sats(budget?.usedSats);
+  // The portal works the remainder out in msat; an older portal sends only
+  // total and used.
+  const remaining = sats(budget?.remainingSats);
   return {
     allowanceSats: sats(body.allowanceSats),
     budgetRemainingSats:
-      total !== null && used !== null ? Math.max(0, total - used) : null,
+      remaining !== null
+        ? remaining
+        : total !== null && used !== null
+          ? Math.max(0, total - used)
+          : null,
   };
 }
 
