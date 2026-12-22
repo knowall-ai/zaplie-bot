@@ -63,7 +63,8 @@ const createWalletDirectory = ({
   const nwc = () => nwcOption || defaultNwcWallets();
   const inFlight = new Map();
   // People a provisioning run is working on, from the "already linked?" check
-  // to the link. Per process, which is the deployment (docs/DEPLOYMENT.adoc).
+  // to the link: this set within the process, and the store's reservation
+  // file (reserveProvisioning) across processes on one ZAPLIE_DATA_DIR.
   const provisioning = new Set();
   const methodsByConnection = new Map();
 
@@ -235,7 +236,12 @@ const createWalletDirectory = ({
       }
       // A second request for the same person would pass the same check while
       // the first waits on LNbits, and both would create a wallet there.
-      if (provisioning.has(oid)) {
+      // (A store without reservations, such as a test double, has only the set.)
+      let reservation = null;
+      if (!provisioning.has(oid)) {
+        reservation = typeof store().reserveProvisioning === 'function' ? store().reserveProvisioning(oid) : () => {};
+      }
+      if (!reservation) {
         results.push({
           oid,
           displayName: (typeof entry.displayName === 'string' && entry.displayName.trim()) || null,
@@ -300,6 +306,12 @@ const createWalletDirectory = ({
         }
       } finally {
         provisioning.delete(oid);
+        try {
+          reservation();
+        } catch (error) {
+          // Left behind, it is taken over once stale; the result stands.
+          console.warn('Could not release the provisioning reservation for', oid, error.code || error.message);
+        }
       }
     }
     return results;

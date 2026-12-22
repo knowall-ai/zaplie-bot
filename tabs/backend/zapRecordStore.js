@@ -9,7 +9,7 @@
 // ids, amounts and memos: never a key or a connection string.
 const fs = require('fs');
 const { dataPath } = require('./dataPaths');
-const { writeJsonSecure } = require('./secureJsonStore');
+const { withFileLockSync, writeJsonSecure } = require('./secureJsonStore');
 
 const HASH_PATTERN = /^[0-9a-f]{64}$/i;
 const MAX_MEMO = 500;
@@ -31,13 +31,17 @@ const createZapRecordStore = ({ filePath = dataPath('zap-records.json'), now = (
   /**
    * Records one payment. Idempotent per payment hash: a replayed record is
    * returned as stored, never duplicated. Synchronous from the read to the
-   * rename, so two callers in one process cannot interleave; two processes
-   * can (docs/DEPLOYMENT.adoc, ZAPLIE_DATA_DIR).
+   * rename, so two callers in one process cannot interleave, and under the
+   * file's lock, so two processes cannot either.
    */
   const record = (input) => {
     if (!HASH_PATTERN.test(String(input.paymentHash || ''))) {
       throw new Error('a zap record needs the payment hash');
     }
+    return withFileLockSync(filePath, () => recordUnlocked(input));
+  };
+
+  const recordUnlocked = (input) => {
     const store = read();
     const paymentHash = input.paymentHash.toLowerCase();
     const existing = store.records.find((entry) => entry.paymentHash === paymentHash);
