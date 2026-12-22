@@ -10,7 +10,9 @@
 // allowance sats cannot leave the instance by default), no IP literals, no
 // redirects, the callback must stay on the same host, a timeout and a size cap.
 const dns = require('dns').promises;
+const https = require('https');
 const net = require('net');
+const { Readable } = require('stream');
 const { REQUEST_TIMEOUT_MS, publicLnbitsHost } = require('./lnbitsConfig');
 
 const ADDRESS_PATTERN = /^([a-z0-9._+-]{1,64})@([a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+)$/;
@@ -74,9 +76,20 @@ const parseLightningAddress = (value, env = process.env) => {
   return { name, domain, address };
 };
 
+// An IPv4-mapped IPv6 address as the IPv4 it maps, in its dotted
+// (::ffff:127.0.0.1) or hex (::ffff:7f00:1) spelling; anything else unchanged.
+const unmapIPv4 = (ip) => {
+  const dotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (dotted) return dotted[1];
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip);
+  if (!hex) return ip;
+  const high = parseInt(hex[1], 16);
+  const low = parseInt(hex[2], 16);
+  return [high >> 8, high & 255, low >> 8, low & 255].join('.');
+};
+
 const isPrivateAddress = (ip) => {
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
-  const address = mapped ? mapped[1] : ip;
+  const address = unmapIPv4(ip);
   if (net.isIPv4(address)) {
     const [a, b] = address.split('.').map(Number);
     return (
@@ -97,26 +110,86 @@ const isPrivateAddress = (ip) => {
 /**
  * With the `*` wildcard the domain is user-chosen, so refuse any that
  * resolves to a private, loopback or link-local address. A named allow-list
- * is operator-trusted and is not resolved.
+ * is operator-trusted and is not resolved: returns null for it.
  *
- * Resolve-then-fetch leaves a DNS rebinding window: fetch resolves the name
- * again. Both requests are HTTPS on port 443 with the certificate checked
- * against this hostname and redirects refused, so a rebound name reaches
- * only a server that holds a certificate for it. Pinning the address is not
- * done here.
+ * Returns the checked addresses. The requests that follow connect only to
+ * them (`pinnedFetch`), so a name that answers public now and private on a
+ * second lookup (DNS rebinding) cannot point a request at a private service.
  */
 const assertPublicHost = async (domain, env, lookupImpl) => {
-  if (!allowedAddressDomains(env).has('*')) return;
+  if (!allowedAddressDomains(env).has('*')) return null;
   let records;
   try {
     records = await lookupImpl(domain, { all: true });
   } catch (_error) {
     throw new LnurlPayError('The Lightning address could not be reached.');
   }
-  if (!records.length || records.some((record) => isPrivateAddress(record.address))) {
+  if (!Array.isArray(records) || !records.length || records.some((record) => isPrivateAddress(record.address))) {
     throw new LnurlPayError('A Lightning address must be on a public host.', 400);
   }
+  return records.map((record) => ({ address: record.address, family: net.isIP(record.address) }));
 };
+
+/**
+ * A `lookup` for a socket that answers only with the addresses already
+ * checked, never asking DNS again. Same contract as `dns.lookup`, for both
+ * the single-address and the `all: true` form.
+ */
+const pinnedLookup = (records) => (hostname, options, callback) => {
+  const done = typeof options === 'function' ? options : callback;
+  const settings = options && typeof options === 'object' ? options : {};
+  const family = settings.family === 4 || settings.family === 6 ? settings.family : 0;
+  const usable = family ? records.filter((record) => record.family === family) : records;
+  if (!usable.length) {
+    const error = new Error(`No checked address for ${hostname}`);
+    error.code = 'ENOTFOUND';
+    done(error);
+    return;
+  }
+  if (settings.all) {
+    done(null, usable.map((record) => ({ address: record.address, family: record.family })));
+    return;
+  }
+  done(null, usable[0].address, usable[0].family);
+};
+
+/**
+ * A fetch for the wildcard case that connects only to `records`. It sends a
+ * plain HTTPS GET through `requestImpl` (https.request): the URL keeps the
+ * hostname, so SNI and the certificate check stay on the name, while the
+ * socket's lookup is pinned. A fresh socket each time (`agent: false`), so a
+ * pooled one opened elsewhere is never reused. Redirects are not followed
+ * (a 3xx is not ok), as with `redirect: 'error'`.
+ */
+const pinnedFetch = (records, requestImpl = https.request) => (url, { headers, signal } = {}) =>
+  new Promise((resolve, reject) => {
+    let request;
+    try {
+      request = requestImpl(
+        url,
+        { method: 'GET', headers, signal, agent: false, lookup: pinnedLookup(records) },
+        (response) => {
+          const status = response.statusCode;
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            headers: {
+              get: (name) => {
+                const value = response.headers?.[String(name).toLowerCase()];
+                return value === undefined ? null : String(value);
+              },
+            },
+            body: Readable.toWeb(response),
+          });
+        },
+      );
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    request.on('error', reject);
+    request.end();
+  });
 
 // Reads the body with a running byte count and stops at the cap: text()
 // would buffer whatever a host chooses to send. fetch hands out decompressed
@@ -165,6 +238,8 @@ const fetchJson = async (url, fetchImpl) => {
     throw new LnurlPayError('The Lightning address could not be reached.');
   }
   if (!response.ok) {
+    // Release the connection: the body of a refusal is never read.
+    await response.body?.cancel?.().catch(() => {});
     throw new LnurlPayError(
       `The Lightning address answered with status ${response.status}.`,
       response.status === 404 ? 404 : 502,
@@ -185,16 +260,19 @@ const fetchJson = async (url, fetchImpl) => {
   return body;
 };
 
-/** The LUD-06 pay parameters behind an address, validated. */
-const fetchPayRequest = async (
+// The pay parameters and the fetch to use for the callback: with the
+// wildcard, one pinned to the addresses checked here, so the callback (same
+// host, checked below) connects where the first request did.
+const resolvePayRequest = async (
   value,
-  { env = process.env, fetchImpl = fetch, lookupImpl = dns.lookup } = {},
+  { env = process.env, fetchImpl = fetch, lookupImpl = dns.lookup, requestImpl = https.request } = {},
 ) => {
   const { name, domain, address } = parseLightningAddress(value, env);
-  await assertPublicHost(domain, env, lookupImpl);
+  const checked = await assertPublicHost(domain, env, lookupImpl);
+  const fetcher = checked ? pinnedFetch(checked, requestImpl) : fetchImpl;
   const params = await fetchJson(
     `https://${domain}/.well-known/lnurlp/${encodeURIComponent(name)}`,
-    fetchImpl,
+    fetcher,
   );
   if (!params || params.tag !== 'payRequest') {
     throw new LnurlPayError('That Lightning address does not accept payments.', 400);
@@ -214,8 +292,15 @@ const fetchPayRequest = async (
     throw new LnurlPayError('The Lightning address sent invalid limits.');
   }
   const commentAllowed = Number.isSafeInteger(params.commentAllowed) ? params.commentAllowed : 0;
-  return { address, callback, minSendable, maxSendable, commentAllowed };
+  return { payRequest: { address, callback, minSendable, maxSendable, commentAllowed }, fetcher };
 };
+
+/**
+ * The LUD-06 pay parameters behind an address, validated. `fetchImpl` is used
+ * for a named allow-list; with the `*` wildcard every request goes through
+ * `requestImpl` with its address pinned to the one checked.
+ */
+const fetchPayRequest = async (value, options = {}) => (await resolvePayRequest(value, options)).payRequest;
 
 // BOLT 11 amount multipliers, as msat per unit of the human-readable amount.
 // 1 BTC = 100,000,000,000 msat; `p` (pico-BTC) is a tenth of a msat.
@@ -251,11 +336,11 @@ const bolt11AmountMsat = (invoice) => {
  * when the amount is outside the address's limits or the invoice it returns
  * is for anything other than what was asked.
  */
-const requestInvoice = async (value, amountSats, comment, { env = process.env, fetchImpl = fetch, lookupImpl = dns.lookup } = {}) => {
+const requestInvoice = async (value, amountSats, comment, options = {}) => {
   if (!Number.isSafeInteger(amountSats) || amountSats <= 0) {
     throw new LnurlPayError('The amount must be a whole number of sats above zero.', 400);
   }
-  const params = await fetchPayRequest(value, { env, fetchImpl, lookupImpl });
+  const { payRequest: params, fetcher } = await resolvePayRequest(value, options);
   const amountMsat = amountSats * 1000;
   if (!Number.isSafeInteger(amountMsat) || amountMsat < params.minSendable || amountMsat > params.maxSendable) {
     throw new LnurlPayError(
@@ -268,7 +353,7 @@ const requestInvoice = async (value, amountSats, comment, { env = process.env, f
   if (params.commentAllowed > 0 && typeof comment === 'string' && comment.trim()) {
     callback.searchParams.set('comment', comment.trim().slice(0, params.commentAllowed));
   }
-  const body = await fetchJson(callback.toString(), fetchImpl);
+  const body = await fetchJson(callback.toString(), fetcher);
   const pr = body?.pr;
   if (typeof pr !== 'string' || pr.length === 0 || pr.length > MAX_INVOICE_LENGTH || !/^ln[a-z0-9]+$/i.test(pr)) {
     throw new LnurlPayError('The Lightning address did not return an invoice.');

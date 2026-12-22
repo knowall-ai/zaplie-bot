@@ -8,6 +8,7 @@ import {
   resolveZapLedgerStorePath,
   ZapLedger,
   ZapLedgerError,
+  zapCardKey,
   zapKey,
 } from './zapLedger';
 import { STALE_LOCK_ENV } from './ledgerFile';
@@ -1056,6 +1057,111 @@ describe("ZapLedger keeps an unknown zap's request for a re-ask", () => {
       state: 'paid',
     });
     jest.restoreAllMocks();
+  });
+});
+
+describe('ZapLedger knows which card a record belongs to', () => {
+  const card = (cardId = 'card-1') =>
+    zapCardKey({
+      tenantId: 'tenant-1',
+      conversationId: 'conv-1',
+      cardId,
+      action: 'submitZaps',
+    });
+
+  test('the card key is a digest, different per card, never the raw ids', () => {
+    expect(card()).toMatch(/^[a-f0-9]{64}$/);
+    expect(card('card-2')).not.toBe(card());
+    expect(card()).not.toBe(key('alice'));
+  });
+
+  test('the card key takes exactly its four parts: a misspelt or extra one is refused', () => {
+    const parts = {
+      tenantId: 'tenant-1',
+      conversationId: 'conv-1',
+      cardId: 'card-1',
+      action: 'submitZaps',
+    };
+    expect(zapCardKey({ ...parts })).toBe(card());
+    for (const extra of [{ cardID: 'card-2' }, { recipientId: 'bob' }]) {
+      expect(() =>
+        zapCardKey({ ...parts, ...extra } as unknown as Parameters<
+          typeof zapCardKey
+        >[0]),
+      ).toThrow(/unknown parts/);
+    }
+  });
+
+  test('a record keeps its card through every transition, and the card reports what is unsettled', async () => {
+    const storePath = newStorePath();
+    const ledger = new ZapLedger({ storePath });
+    await ledger.tryAcquire(key('bob'), card());
+    await expect(ledger.hasUnsettledOnCard(card())).resolves.toBe(true);
+    await ledger.markUnknown(key('bob'), {
+      amountSats: 21,
+      memo: 'thanks',
+      senderDigest: 'd'.repeat(64),
+    });
+    await ledger.tryAcquire(key('carol'), card());
+    await ledger.markPaid(key('carol'), 'hash-carol');
+    await expect(ledger.get(key('bob'))).resolves.toMatchObject({
+      state: 'unknown',
+      card: card(),
+    });
+    await expect(ledger.get(key('carol'))).resolves.toEqual({
+      state: 'paid',
+      paymentHash: 'hash-carol',
+      at: expect.any(Number),
+      card: card(),
+    });
+    // Bob is unknown on card-1; nothing is unsettled on card-2.
+    const reopened = new ZapLedger({ storePath });
+    await expect(reopened.hasUnsettledOnCard(card())).resolves.toBe(true);
+    await expect(reopened.hasUnsettledOnCard(card('card-2'))).resolves.toBe(
+      false,
+    );
+    // Settled: the portal said not paid, so Bob is released.
+    await reopened.releaseUnknown(key('bob'));
+    await expect(reopened.hasUnsettledOnCard(card())).resolves.toBe(false);
+  });
+
+  test('a ledger written before the card was kept still loads', async () => {
+    const storePath = newStorePath();
+    fs.writeFileSync(
+      storePath,
+      JSON.stringify({
+        version: 1,
+        records: {
+          [key('alice')]: { state: 'paid', paymentHash: 'h', at: 1 },
+          [key('bob')]: { state: 'unknown', at: 2 },
+          [key('carol')]: { state: 'processing', at: 3 },
+        },
+      }),
+    );
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ledger = new ZapLedger({ storePath, retentionMs: 0 });
+    jest.restoreAllMocks();
+    await expect(ledger.get(key('bob'))).resolves.toEqual({
+      state: 'unknown',
+      at: 2,
+    });
+    await expect(ledger.hasUnsettledOnCard(card())).resolves.toBe(false);
+  });
+
+  test('a malformed card is refused, in a call and on disk', async () => {
+    const storePath = newStorePath();
+    const ledger = new ZapLedger({ storePath });
+    await expect(ledger.tryAcquire(key('alice'), 'card-1')).rejects.toThrow(
+      ZapLedgerError,
+    );
+    fs.writeFileSync(
+      storePath,
+      JSON.stringify({
+        version: 1,
+        records: { [key('alice')]: { state: 'processing', at: 1, card: 7 } },
+      }),
+    );
+    expect(() => new ZapLedger({ storePath })).toThrow(ZapLedgerError);
   });
 });
 
