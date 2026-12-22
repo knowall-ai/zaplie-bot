@@ -286,7 +286,9 @@ const createWalletRouter = ({
   }));
 
   router.post('/zaps', asyncRoute(async (req, res) => {
-    const amount = parseAmount(req.body?.amount, service.maxZapAmountSats());
+    // No ceiling here: the service checks it after looking the key up, so a
+    // replayed key answers what happened even after the ceiling was lowered.
+    const amount = parseAmount(req.body?.amount, Number.MAX_SAFE_INTEGER);
     const memo = parseMemo(req.body?.memo);
     const idempotencyKey = req.get('Idempotency-Key');
     if (

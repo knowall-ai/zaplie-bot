@@ -234,8 +234,9 @@ test('requires an idempotency key and passes it with authenticated zap data', as
   ]);
 });
 
-test('rejects zap amounts above the cap reported by the injected service', async () => {
-  const callsBefore = calls.length;
+test('a zap above the cap reaches the service, which checks the ceiling after the key', async () => {
+  // The route checks the shape only: the service answers a replayed key with
+  // what happened, even after the ceiling was lowered, and refuses a new one.
   const response = await request('/api/lnbits/zaps', {
     method: 'POST',
     token: 'valid-token',
@@ -243,6 +244,26 @@ test('rejects zap amounts above the cap reported by the injected service', async
     body: { recipientUserId: 'user-2', amount: 5001, memo: 'too much' },
   });
 
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.at(-1), [
+    'zap',
+    {
+      recipientUserId: 'user-2',
+      amount: 5001,
+      memo: 'too much',
+      aadObjectId: 'caller-oid',
+      idempotencyKey: 'zap-request-00000002',
+    },
+  ]);
+});
+
+test('the invoice route still applies the cap itself', async () => {
+  const callsBefore = calls.length;
+  const response = await request('/api/lnbits/wallets/wallet-1/invoices', {
+    method: 'POST',
+    token: 'valid-token',
+    body: { amount: 5001, memo: 'too much' },
+  });
   assert.equal(response.status, 400);
   assert.equal(calls.length, callsBefore);
 });

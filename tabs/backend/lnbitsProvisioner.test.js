@@ -155,3 +155,22 @@ test('an earlier wallet for the same person is found by its zaplie-<oid> suffix,
   });
   assert.ok((await provision(free)).nwcUrl);
 });
+
+test('provisioning options are exactly budgetSats and refreshSeconds, whole and positive, checked before LNbits is asked', async () => {
+  for (const options of [
+    { budgetSats: 25000 },
+    { budgetSats: 25000, refreshSeconds: 604800, extra: true },
+    { budgetSats: 0, refreshSeconds: 604800 },
+    { budgetSats: 25000, refreshSeconds: 1.5 },
+    { budgetSats: '25000', refreshSeconds: 604800 },
+    undefined,
+  ]) {
+    const lnbits = fakeLnbits();
+    await assert.rejects(
+      createLnbitsProvisioner({ token: TOKEN, request: lnbits.request, env: ENV }).provisionAllowance({ oid: OID, displayName: 'Ada' }, options),
+      (error) => error.status === 400,
+      JSON.stringify(options),
+    );
+    assert.equal(lnbits.calls.length, 0);
+  }
+});

@@ -153,6 +153,8 @@ const fetchJson = async (url, fetchImpl) => {
       // body is read, counted while it is read, and measured again after.
       const declared = Number(response.headers?.get?.('content-length'));
       if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+        // Refused unread: release the connection.
+        await response.body?.cancel?.().catch(() => {});
         throw new LnurlPayError('The Lightning address sent an oversized response.');
       }
       // Read inside the handler: a body that stalls or breaks is a 502 too.

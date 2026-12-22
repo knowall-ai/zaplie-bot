@@ -692,13 +692,16 @@ test('one person is provisioned by one request at a time', async (t) => {
     directory.provisionPeople({ provisioner, people: [{ oid: OID, displayName: 'Ada' }], budgetSats: 1000, refreshSeconds: 604800 });
 
   const first = request();
-  const [second] = await request();
-  assert.equal(second.status, 'failed');
-  assert.equal(second.message, 'this person is being provisioned by another request; reload the list when it has finished');
-  assert.equal(second.displayName, 'Ada');
-  assert.equal(calls, 1);
-
-  finish();
+  try {
+    const [second] = await request();
+    assert.equal(second.status, 'failed');
+    assert.equal(second.message, 'this person is being provisioned by another request; reload the list when it has finished');
+    assert.equal(second.displayName, 'Ada');
+    assert.equal(calls, 1);
+  } finally {
+    // Released even when an assertion above fails, so the held run ends.
+    finish?.();
+  }
   const [done] = await first;
   assert.equal(done.status, 'provisioned');
   assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-a@bank.example');
@@ -728,4 +731,37 @@ test('a failed provisioning run releases the person for the next request', async
   const [retried] = await request();
   assert.equal(retried.status, 'provisioned');
   assert.equal(calls, 2);
+});
+
+test('a receive address resolved for a person removed and added again meanwhile is not saved on the new record', async (t) => {
+  const fake = createFakeNwc({ env: ENV });
+  fake.add(nwcUrlFor(1));
+  const store = tempStore(t, { now: tickingClock() });
+  let release;
+  let arrived;
+  const arrival = new Promise((resolve) => {
+    arrived = resolve;
+  });
+  const directory = createWalletDirectory({
+    store,
+    env: ENV,
+    nwc: fake.factory,
+    // The lookup waits for the test, as a slow remote host would.
+    resolvePayRequest: async (address) => {
+      arrived();
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+      return resolveOk(address);
+    },
+  });
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  const pending = directory.setReceiveTarget(OID, { lightningAddress: 'ada@bank.example' });
+  await arrival;
+  // Removed and linked again while the address resolved: a new record.
+  store.remove(OID, { by: 'admin-oid' });
+  store.linkAllowance(OID, { displayName: 'Ada', walletId: 'nwc_1', nwc: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example', source: 'operator' });
+  release();
+  await assert.rejects(pending, (error) => error.status === 409 && /removed or added again meanwhile/.test(error.message));
+  assert.equal(store.get(OID).receive, null);
 });
