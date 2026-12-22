@@ -1329,6 +1329,80 @@ test('a balance read that began before the cache was dropped is not cached', asy
   assert.equal((await listUserWallets(OID_1))[0].balance_msat, 80_000);
 });
 
+// Holds the next balance read of `wallet` only, until `release()`.
+const holdNextBalanceRead = (wallet) => {
+  const held = {};
+  wallet.holdBalance = () => {
+    wallet.holdBalance = null;
+    return new Promise((resolve) => {
+      held.release = resolve;
+    });
+  };
+  return held;
+};
+const balanceReadsOf = (fake, n) =>
+  fake.calls.filter((call) => call.method === 'get_balance' && call.url === nwcUrlFor(n)).length;
+
+test("dropping one wallet's balance does not stop another wallet's read from being cached", async () => {
+  const { fake } = installLnbitsStub();
+  const wallet = fake.wallets.get(nwcUrlFor(1));
+  wallet.balanceMsat = 100_000;
+  const held = holdNextBalanceRead(wallet);
+  const early = listUserWallets(OID_1);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  forgetBalance('wallet-2');
+  held.release();
+  assert.equal((await early)[0].balance_msat, 100_000);
+
+  const reads = balanceReadsOf(fake, 1);
+  assert.equal((await listUserWallets(OID_1))[0].balance_msat, 100_000);
+  assert.equal(balanceReadsOf(fake, 1), reads, 'the second read came from the cache');
+});
+
+test('a zap attempt keeps a balance read that began before it out of the cache', async (t) => {
+  const { fake } = installLnbitsStub();
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-zap-inflight-'));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const wallet = fake.wallets.get(nwcUrlFor(1));
+  wallet.balanceMsat = 100_000;
+  wallet.pay = async (_params, self) => {
+    self.balanceMsat -= 20_000;
+    return { preimage: 'ab'.repeat(32), fees_paid: 0 };
+  };
+  const held = holdNextBalanceRead(wallet);
+  const early = listUserWallets(OID_1);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const sendZap = createSendZap({
+    findRecipientForZap: async () => ({ oid: OID_2, displayName: 'Bea' }),
+    createInvoiceForZap: async () => ({ paymentRequest: 'lnbc200n1pinflight' }),
+    recordZap: () => {},
+    idempotencyStore: createZapIdempotencyStore({ storePath: path.join(tempDir, 'zaps.json') }),
+  });
+  await sendZap({ ...validZap, recipientUserId: OID_2, aadObjectId: OID_1, idempotencyKey: 'zap-inflight-00000001' });
+  held.release();
+  assert.equal((await early)[0].balance_msat, 100_000);
+
+  assert.equal((await listUserWallets(OID_1))[0].balance_msat, 80_000);
+});
+
+test('a fresh balance read is not overwritten by a read that began before it', async () => {
+  const { fake } = installLnbitsStub();
+  const wallet = fake.wallets.get(nwcUrlFor(1));
+  wallet.balanceMsat = 100_000;
+  const held = holdNextBalanceRead(wallet);
+  const early = listUserWallets(OID_1);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  wallet.balanceMsat = 80_000;
+  assert.equal(await getWalletBalance('wallet-1', OID_1), 80);
+  held.release();
+  assert.equal((await early)[0].balance_msat, 100_000);
+
+  assert.equal((await listUserWallets(OID_1))[0].balance_msat, 80_000);
+});
+
 test('the allowance sync is told who was removed, without marking the list complete', async () => {
   installLnbitsStub();
   peopleStore().remove(OID_2, { by: 'admin' });

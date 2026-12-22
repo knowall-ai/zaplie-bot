@@ -31,6 +31,7 @@ const { normalizeOid, peopleStore: defaultPeopleStore } = require('./peopleStore
 
 // How long a balances read waits for the optional NWC budget.
 const BUDGET_READ_TIMEOUT_MS = 5000;
+const MAX_BUDGET_READ_TIMEOUT_MS = 60_000;
 
 const fail = (message, status, { expose = status < 500 } = {}) =>
   new WalletGatewayError(message, status, { expose });
@@ -49,8 +50,15 @@ const createWalletDirectory = ({
   nwc: nwcOption,
   resolvePayRequest = fetchPayRequest,
   requestAddressInvoice = requestInvoice,
-  budgetTimeoutMs = BUDGET_READ_TIMEOUT_MS,
+  budgetTimeoutMs: budgetTimeoutOption,
 } = {}) => {
+  // A positive whole number of ms up to a minute; anything else is the default.
+  const budgetTimeoutMs =
+    Number.isSafeInteger(budgetTimeoutOption) &&
+    budgetTimeoutOption > 0 &&
+    budgetTimeoutOption <= MAX_BUDGET_READ_TIMEOUT_MS
+      ? budgetTimeoutOption
+      : BUDGET_READ_TIMEOUT_MS;
   const store = () => storeOption || defaultPeopleStore();
   const nwc = () => nwcOption || defaultNwcWallets();
   const inFlight = new Map();

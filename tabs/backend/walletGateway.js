@@ -24,11 +24,17 @@ const MAX_CONCURRENT_READS = 8;
 const ALLOWANCE_WALLET_NAME = 'Allowance';
 
 const balanceCache = new Map();
-// Bumped whenever a cached balance is dropped: a read that began before the
-// drop (a zap clearing the cache, say) answers its caller but is not cached.
-let balanceGeneration = 0;
+// A wallet's generation is bumped whenever its cached balance is dropped: a
+// read of that wallet that began before the drop (a zap clearing the cache,
+// say) answers its caller but is not cached. Per wallet, so one wallet's
+// refresh never stops another's read from being cached; the epoch covers a
+// clear of the whole cache. One number per wallet ever dropped, so bounded by
+// the directory.
+const balanceGenerations = new Map();
+let balanceEpoch = 0;
+const balanceGeneration = (walletId) => `${balanceEpoch}:${balanceGenerations.get(walletId) || 0}`;
 const dropBalance = (walletId) => {
-  balanceGeneration += 1;
+  balanceGenerations.set(walletId, (balanceGenerations.get(walletId) || 0) + 1);
   balanceCache.delete(walletId);
 };
 
@@ -181,9 +187,9 @@ const balanceSats = async (person) => {
   const walletId = person.allowance.walletId;
   const cached = balanceCache.get(walletId);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
-  const generation = balanceGeneration;
+  const generation = balanceGeneration(walletId);
   const value = await allowanceOf(person).getBalanceSats();
-  if (generation === balanceGeneration) {
+  if (generation === balanceGeneration(walletId)) {
     balanceCache.set(walletId, { value, expiresAt: Date.now() + BALANCE_CACHE_MS });
   }
   return value;
@@ -768,7 +774,7 @@ const getAllPayments = async ({ limit = 1000, offset = 0, direction = 'desc' }) 
 };
 
 const resetCachesForTests = () => {
-  balanceGeneration += 1;
+  balanceEpoch += 1;
   balanceCache.clear();
 };
 

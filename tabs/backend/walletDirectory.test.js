@@ -292,6 +292,43 @@ test('a late budget read does not hold up the balance: it answers budget null', 
   assert.equal(infoCalls, 1);
 });
 
+test('a budgetTimeoutMs that is not a positive whole number up to a minute is the 5 s default', async (t) => {
+  for (const budgetTimeoutMs of [-1, 0, 0.5, Infinity, NaN, '20', 60_001]) {
+    const store = tempStore(t);
+    const handle = {
+      connectionId: `never-${String(budgetTimeoutMs)}`,
+      getBalanceSats: async () => 300,
+      getInfo: () => new Promise(() => {}),
+      getBudget: async () => null,
+    };
+    const directory = createWalletDirectory({
+      store,
+      env: ENV,
+      nwc: { open: () => handle },
+      resolvePayRequest: resolveOk,
+      budgetTimeoutMs,
+    });
+    store.upsertProfile({ oid: OID, displayName: 'Ada' });
+    store.setAllowanceWallet(OID, {
+      walletId: 'wallet-1',
+      nwc: nwcUrlFor(1),
+      lightningAddress: 'zaplie-a@bank.example',
+      source: 'operator',
+    });
+    let timer;
+    const answer = await Promise.race([
+      directory.balancesFor(OID),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 100, 'still waiting');
+      }),
+    ]);
+    clearTimeout(timer);
+    // Under the default the read is still waiting at 100 ms; a bad value used
+    // as is (setTimeout clamps it to 1 ms) would have answered already.
+    assert.equal(answer, 'still waiting', `budgetTimeoutMs ${String(budgetTimeoutMs)}`);
+  }
+});
+
 test('the Treasury needs its NWC connection configured', (t) => {
   const { directory } = harness(t);
   assert.throws(() => directory.treasuryWallet(), (error) => error.status === 503 && /ZAPLIE_TREASURY_NWC/.test(error.message));
