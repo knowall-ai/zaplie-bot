@@ -1040,10 +1040,16 @@ az webapp config set -g <resource group> -n <portal App Service> \
   *both* App Services. What is in it, how to back it up and the value for each
   OS: <<Persistent application state>>. Only the bot expands `%HOME%`; the
   portal needs a literal path.
-  `people.json` and `zap-records.json` are written by one backend process. Do
-  not run two backend processes on the same `ZAPLIE_DATA_DIR`: there is no
-  lock on those files yet, and the later writer replaces the earlier one's
-  changes (https://github.com/knowall-ai/zaplie-bot/issues/570).
+  `people.json` and `zap-records.json` are written under a lock file next to
+  each (`.lock`), and provisioning reserves each person in a
+  `people.json.provision-<oid>.lock` file, so the old and new process of a
+  restart or deploy do not lose each other's writes or provision one person
+  twice. A lock older than 30 seconds (a reservation older than 10 minutes)
+  is crash-left and taken over. Still run one backend instance (no
+  scale-out): `bounties.json` and the older plain stores (connections,
+  identities, pending rewards, secrets, webhook keys, `data.json`) have no
+  cross-process lock
+  (https://github.com/knowall-ai/zaplie-bot/issues/570).
 | Bot, Portal backend
 
 | `ZAPLIE_LEDGER_STALE_LOCK_MS`

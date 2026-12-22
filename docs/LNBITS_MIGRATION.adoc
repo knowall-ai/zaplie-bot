@@ -149,9 +149,10 @@ Remove, only after Phase C (the new portal runs and its checks pass):
 `LNBITS_URL` is set). The portal that runs until then still reads them. No
 standing LNbits token is configured anywhere.
 
-*One instance.* The web app must run a single instance (no scale-out): the
-JSON stores (`people.json`, `zap-records.json`, the idempotency file) are safe
-within one process only.
+*One instance.* The web app must run a single instance (no scale-out).
+`people.json`, `zap-records.json` and the idempotency file are locked across
+processes, so a restart or deploy overlap is safe, but `bounties.json` and the
+older plain JSON stores are safe within one process only.
 
 === Rotate `TAB_BACKEND_TOKEN` (both apps, at cutover)
 
