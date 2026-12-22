@@ -45,7 +45,9 @@ describe('LocaleStore', () => {
     ['a future version', JSON.stringify({ version: 2, locales: {} })],
     ['another shape', JSON.stringify({ version: 1, locales: [] })],
   ])('a store holding %s is started again by the next turn', (_name, raw) => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
     const storePath = newStorePath();
     fs.writeFileSync(storePath, raw);
     const store = new LocaleStore(storePath);
@@ -60,7 +62,9 @@ describe('LocaleStore', () => {
   });
 
   test('an I/O error other than a bad file is not overwritten, only warned about', () => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
     const storePath = newStorePath();
     // A directory where the file should be: reading it fails with EISDIR.
     fs.mkdirSync(storePath);
