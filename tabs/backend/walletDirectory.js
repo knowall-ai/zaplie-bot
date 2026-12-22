@@ -29,6 +29,9 @@ const {
 const { NwcError, nwcWallets: defaultNwcWallets } = require('./nwcWallet');
 const { normalizeOid, peopleStore: defaultPeopleStore } = require('./peopleStore');
 
+// How long a balances read waits for the optional NWC budget.
+const BUDGET_READ_TIMEOUT_MS = 5000;
+
 const fail = (message, status, { expose = status < 500 } = {}) =>
   new WalletGatewayError(message, status, { expose });
 
@@ -46,6 +49,7 @@ const createWalletDirectory = ({
   nwc: nwcOption,
   resolvePayRequest = fetchPayRequest,
   requestAddressInvoice = requestInvoice,
+  budgetTimeoutMs = BUDGET_READ_TIMEOUT_MS,
 } = {}) => {
   const store = () => storeOption || defaultPeopleStore();
   const nwc = () => nwcOption || defaultNwcWallets();
@@ -383,6 +387,18 @@ const createWalletDirectory = ({
     return wallet.getBudget(methods);
   };
 
+  // The budget is optional: a slow get_info or get_budget answers "not
+  // reported" instead of holding up the balance (the bot gives up after 10 s).
+  // The read itself carries on, so its methods are kept for the next one.
+  const budgetInTime = (read) => {
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(resolve, budgetTimeoutMs, null);
+      timer.unref?.();
+    });
+    return Promise.race([read, late]).finally(() => clearTimeout(timer));
+  };
+
   /** Allowance balance and, when the wallet reports one, its budget. */
   const balancesFor = async (oidInput) => {
     const person = requirePerson(oidInput);
@@ -390,7 +406,7 @@ const createWalletDirectory = ({
     if (!wallet) return { allowanceSats: null, budget: null };
     const [allowanceSats, budget] = await Promise.all([
       wallet.getBalanceSats(),
-      budgetFor(wallet).catch(() => null),
+      budgetInTime(budgetFor(wallet).catch(() => null)),
     ]);
     return { allowanceSats, budget };
   };

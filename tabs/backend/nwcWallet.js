@@ -254,9 +254,17 @@ const createNwcWalletFactory = ({
       try {
         const budget = await call(connection, 'get_budget', (client) => client.getBudget());
         if (!budget || !Number.isFinite(budget.total_budget)) return null;
+        const totalSats = msatToSats(budget.total_budget);
+        const usedSats = msatToSats(budget.used_budget);
         return {
-          totalSats: msatToSats(budget.total_budget),
-          usedSats: msatToSats(budget.used_budget),
+          totalSats,
+          usedSats,
+          // In msat, rounded down once: total and used rounded apart can
+          // overstate what is left by a sat.
+          remainingSats:
+            totalSats === null || usedSats === null
+              ? null
+              : msatToSats(Math.max(0, Number(budget.total_budget) - Number(budget.used_budget))),
           renewsAt: Number.isFinite(budget.renews_at) ? budget.renews_at : null,
           renewalPeriod: budget.renewal_period || null,
         };

@@ -7,6 +7,7 @@ const {
   createOwnedInvoice,
   createPayReward,
   createSendZap,
+  forgetBalance,
   getAllPayments,
   getNostrRewards,
   getWalletBalance,
@@ -1303,6 +1304,28 @@ test('the sender\'s cached balance is dropped once a zap was attempted', async (
     idempotencyStore: createZapIdempotencyStore({ storePath: path.join(tempDir, 'zaps.json') }),
   });
   await assert.rejects(sendZap({ ...validZap, recipientUserId: OID_2, aadObjectId: OID_1, idempotencyKey: 'zap-cache-000000001' }));
+  assert.equal((await listUserWallets(OID_1))[0].balance_msat, 80_000);
+});
+
+test('a balance read that began before the cache was dropped is not cached', async () => {
+  const { fake } = installLnbitsStub();
+  const wallet = fake.wallets.get(nwcUrlFor(1));
+  wallet.balanceMsat = 100_000;
+  let release;
+  wallet.holdBalance = () =>
+    new Promise((resolve) => {
+      release = resolve;
+    });
+  const early = listUserWallets(OID_1);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // A zap clears the cache (onAttempted) while that read is still out.
+  forgetBalance('wallet-1');
+  wallet.balanceMsat = 80_000;
+  wallet.holdBalance = null;
+  release();
+  assert.equal((await early)[0].balance_msat, 100_000);
+
   assert.equal((await listUserWallets(OID_1))[0].balance_msat, 80_000);
 });
 

@@ -24,6 +24,13 @@ const MAX_CONCURRENT_READS = 8;
 const ALLOWANCE_WALLET_NAME = 'Allowance';
 
 const balanceCache = new Map();
+// Bumped whenever a cached balance is dropped: a read that began before the
+// drop (a zap clearing the cache, say) answers its caller but is not cached.
+let balanceGeneration = 0;
+const dropBalance = (walletId) => {
+  balanceGeneration += 1;
+  balanceCache.delete(walletId);
+};
 
 // Zaps and self-issued invoices have their own ceiling. REWARDS_MAX_AMOUNT_SATS
 // is documented as the automated-reward cap (default 10000); reading it as the
@@ -174,8 +181,11 @@ const balanceSats = async (person) => {
   const walletId = person.allowance.walletId;
   const cached = balanceCache.get(walletId);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
+  const generation = balanceGeneration;
   const value = await allowanceOf(person).getBalanceSats();
-  balanceCache.set(walletId, { value, expiresAt: Date.now() + BALANCE_CACHE_MS });
+  if (generation === balanceGeneration) {
+    balanceCache.set(walletId, { value, expiresAt: Date.now() + BALANCE_CACHE_MS });
+  }
   return value;
 };
 
@@ -253,7 +263,7 @@ const getWalletDetails = async (walletId, aadObjectId) =>
 
 const getWalletBalance = async (walletId, aadObjectId) => {
   const person = requireOwnedWallet(walletId, aadObjectId);
-  balanceCache.delete(walletId);
+  dropBalance(walletId);
   return balanceSats(person);
 };
 
@@ -557,7 +567,7 @@ const createSendZap = ({
       requestHash: idempotencyStore.requestDigest({ recipientUserId: recipientOid, amount, memo }),
       // The next balance read asks the wallet, not a cache from before the zap.
       onAttempted: () => {
-        if (sender?.allowance?.walletId) balanceCache.delete(sender.allowance.walletId);
+        if (sender?.allowance?.walletId) dropBalance(sender.allowance.walletId);
       },
       // Errors thrown here, before the payment, release the key: not_paid.
       prepare: async () => {
@@ -758,12 +768,13 @@ const getAllPayments = async ({ limit = 1000, offset = 0, direction = 'desc' }) 
 };
 
 const resetCachesForTests = () => {
+  balanceGeneration += 1;
   balanceCache.clear();
 };
 
 /** Drops one wallet's cached balance (a removed person's, say). */
 const forgetBalance = (walletId) => {
-  balanceCache.delete(walletId);
+  dropBalance(walletId);
 };
 
 module.exports = {
