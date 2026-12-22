@@ -549,20 +549,26 @@ and leave the entry. `null` means there is no entry to remove.
 
 From this release an `unknown` zap record also keeps what it asked the portal
 for (`request`: the amount, the message and a digest of the sender), so the
-sender can resubmit the card and the bot asks again with the same key. An
-older bot build does not know that field and refuses to start on such a file
-(`Zap ledger unsettled entry is invalid`). Nothing is paid while it refuses.
+sender can resubmit the card and the bot asks again with the same key, and
+every record keeps the card it belongs to (`card`: a digest, not the Teams
+ids), so a card stays in place while any of its records is unsettled. An
+older bot build does not know these fields and refuses to start on such a
+file (`Zap ledger unsettled entry is invalid`, or `paid entry is invalid`).
+Nothing is paid while it refuses.
 
 To roll back:
 
 . Stop every bot process sharing the data directory.
 . Copy `bot-zap-ledger.json` aside.
-. Remove only the `request` field from each `unknown` record, leaving the
-  record itself (`state`, `at`) in place:
+. Remove only the `card` field from every record and the `request` field
+  from each `unknown` record, leaving the record itself (`state`, `at`, and
+  a paid record's `paymentHash`) in place. To roll back to a build that
+  already knows `request` but not `card`, drop only `card` (the
+  `del(.card)` part).
 +
 [source,bash]
 ----
-jq '.records |= with_entries(if .value.state == "unknown" then .value |= {state, at} else . end)' \
+jq '.records |= map_values(del(.card) | if .state == "unknown" then {state, at} else . end)' \
   bot-zap-ledger.json > bot-zap-ledger.rollback.json
 ----
 +

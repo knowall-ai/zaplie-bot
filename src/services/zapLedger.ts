@@ -57,6 +57,11 @@ export interface ZapEntry {
   paymentHash?: string;
   at: number;
   request?: ZapRequest;
+  // The card the record belongs to (zapCardKey: a digest, never the raw
+  // ids), so a card can stay in place while any of its records is unsettled,
+  // including a recipient left out of a later submit. Records written before
+  // it existed have none and stay valid.
+  card?: string;
 }
 
 const MAX_MEMO_LENGTH = 500;
@@ -94,6 +99,8 @@ export interface ZapKeyParts {
   recipientId: string;
   action: string;
 }
+
+export type ZapCardKeyParts = Omit<ZapKeyParts, 'recipientId'>;
 
 export interface ZapLedgerOptions {
   storePath?: string;
@@ -158,6 +165,20 @@ export const zapKey = (parts: ZapKeyParts): string => {
     .digest('hex');
 };
 
+// One card's digest, kept on each of its records (`card`). Same encoding as
+// zapKey with its own prefix, so a card key is never a record key.
+export const zapCardKey = (parts: ZapCardKeyParts): string => {
+  const scope = [
+    requireKeyPart('tenant id', parts.tenantId),
+    requireKeyPart('conversation id', parts.conversationId),
+    requireKeyPart('card id', parts.cardId),
+    requireKeyPart('action', parts.action),
+  ];
+  return createHash('sha256')
+    .update(`zaplie:bot-zap-card:v1\u0000${JSON.stringify(scope)}`)
+    .digest('hex');
+};
+
 // The ledger resolves ZAPLIE_DATA_DIR through the shared resolver so every
 // on-disk store agrees: one rule, one place to change it. Resolution
 // failures are re-raised as ZapLedgerError so every caller of this module sees
@@ -179,11 +200,24 @@ export const resolveZapLedgerStorePath = (
   }
 };
 
+const validateCard = (value: unknown): string => {
+  if (typeof value !== 'string' || !HASH_PATTERN.test(value)) {
+    throw new ZapLedgerError('Zap ledger card is invalid');
+  }
+  return value;
+};
+
 const validateEntry = (value: unknown): ZapEntry => {
   if (!isRecord(value)) {
     throw new ZapLedgerError('Zap ledger entry is invalid');
   }
-  const keys = Object.keys(value).sort();
+  // Optional on every state: checked here, then left out of the shape checks.
+  const card = value.card === undefined ? undefined : validateCard(value.card);
+  const withCard = (entry: ZapEntry): ZapEntry =>
+    card === undefined ? entry : { ...entry, card };
+  const keys = Object.keys(value)
+    .filter(name => name !== 'card')
+    .sort();
   const state = value.state;
   const at = value.at;
   if (
@@ -203,18 +237,18 @@ const validateEntry = (value: unknown): ZapEntry => {
     ) {
       throw new ZapLedgerError('Zap ledger paid entry is invalid');
     }
-    return { state, at, paymentHash: value.paymentHash };
+    return withCard({ state, at, paymentHash: value.paymentHash });
   }
 
   // An `unknown` entry may carry its request (entries written before it
   // existed do not, and stay valid).
   if (state === 'unknown' && keys.join(',') === 'at,request,state') {
-    return { state, at, request: validateRequest(value.request) };
+    return withCard({ state, at, request: validateRequest(value.request) });
   }
   if (keys.join(',') !== 'at,state') {
     throw new ZapLedgerError('Zap ledger unsettled entry is invalid');
   }
-  return { state, at };
+  return withCard({ state, at });
 };
 
 const validateStore = (value: unknown, storePath?: string): ZapStore => {
@@ -351,14 +385,20 @@ export class ZapLedger {
     }
   }
 
-  async tryAcquire(key: string): Promise<boolean> {
+  // `card` (zapCardKey) is kept on the record and on every later state of it.
+  async tryAcquire(key: string, card?: string): Promise<boolean> {
     this.validateKey(key);
+    const cardKey = card === undefined ? undefined : validateCard(card);
     return this.withStoreLock(async () => {
       const store = readStore(this.storePath);
       if (store.records[key]) {
         return false;
       }
-      store.records[key] = { state: 'processing', at: this.timestamp() };
+      store.records[key] = {
+        state: 'processing',
+        at: this.timestamp(),
+        ...(cardKey ? { card: cardKey } : {}),
+      };
       await this.writeStore(store);
       return true;
     });
@@ -384,6 +424,7 @@ export class ZapLedger {
         state: 'paid',
         paymentHash,
         at: this.timestamp(),
+        ...(existing.card ? { card: existing.card } : {}),
       };
       await this.writeStore(store);
       // The payment is already settled at LNbits, so this transition waits far
@@ -419,6 +460,7 @@ export class ZapLedger {
         state: 'unknown',
         at: existing.at,
         ...(kept ? { request: kept } : {}),
+        ...(existing.card ? { card: existing.card } : {}),
       };
       await this.writeStore(store);
       // Same reasoning as markPaid: the payment may have settled, so this
@@ -455,7 +497,12 @@ export class ZapLedger {
       if (existing?.state === 'processing') {
         return false;
       }
-      store.records[key] = { state: 'paid', paymentHash, at: this.timestamp() };
+      store.records[key] = {
+        state: 'paid',
+        paymentHash,
+        at: this.timestamp(),
+        ...(existing?.card ? { card: existing.card } : {}),
+      };
       await this.writeStore(store);
       return true;
     }, this.settleLockTimeoutMs);
@@ -516,6 +563,15 @@ export class ZapLedger {
       }
     }
     return entries;
+  }
+
+  // True while any record of this card is `processing` or `unknown`, whoever
+  // the current submit selected. Lock-free, like get().
+  async hasUnsettledOnCard(card: string): Promise<boolean> {
+    const cardKey = validateCard(card);
+    return Object.values(readStore(this.storePath).records).some(
+      entry => entry.card === cardKey && entry.state !== 'paid',
+    );
   }
 
   private timestamp(): number {
