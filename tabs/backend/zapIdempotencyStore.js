@@ -8,6 +8,8 @@ const STORE_VERSION = 1;
 const LOCK_RETRY_MS = 20;
 const LOCK_TIMEOUT_MS = 5_000;
 const STALE_LOCK_MS = 60_000;
+// A `.breaking` marker older than this was left by a breaker that crashed.
+const STALE_MARKER_MS = 30_000;
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
 const DEFAULT_TTL_DAYS = 30;
 const MIN_TTL_DAYS = 2;
@@ -166,9 +168,49 @@ const readStore = (storePath) => {
 // twice: the second unlink removes whatever lock exists by then, which can be a
 // live one, and two payers proceed. Renaming is atomic per inode, so only one
 // waiter can move a given lock out of the way; everyone else loses the rename.
-// The inode is re-checked on both sides because the previous holder could have
-// released and a new one acquired between the stat and the rename.
+// The lock is re-checked on both sides because the previous holder could have
+// released and a new one acquired between the stat and the rename. Inode AND
+// mtime: ext4 hands a new file the inode number just freed, so a live lock can
+// carry the stale one's number; only its fresh mtime tells them apart.
+// One breaker at a time, under an O_EXCL `.breaking` marker: otherwise a second
+// waiter can break the same stale lock and take the path, and a third take it
+// in the gap before the put-back, which puts two payers past the lock. A marker
+// left by a crash is dropped once it is 30 s old. Returns false when another
+// breaker holds the marker (the caller waits and looks again).
 const breakStaleLock = async (lockPath, observed) => {
+  const marker = `${lockPath}.breaking`;
+  let handle;
+  try {
+    handle = await fs.promises.open(marker, 'wx', 0o600);
+  } catch (error) {
+    if (error.code !== 'EEXIST') {
+      throw new ZapIdempotencyError(
+        'Zap idempotency lock could not be broken',
+        503,
+      );
+    }
+    try {
+      const held = await fs.promises.stat(marker);
+      if (Date.now() - held.mtimeMs > STALE_MARKER_MS) {
+        await fs.promises.unlink(marker);
+      }
+    } catch {
+      // Gone already: the other breaker finished.
+    }
+    return false;
+  }
+  await handle.close();
+  try {
+    await breakStaleLockUnderMarker(lockPath, observed);
+  } finally {
+    await fs.promises.unlink(marker).catch(() => {});
+  }
+  return true;
+};
+
+const sameFile = (a, b) => a.ino === b.ino && a.mtimeMs === b.mtimeMs;
+
+const breakStaleLockUnderMarker = async (lockPath, observed) => {
   const graveyard = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
   let current;
   try {
@@ -182,7 +224,7 @@ const breakStaleLock = async (lockPath, observed) => {
       503,
     );
   }
-  if (current.ino !== observed.ino || current.mtimeMs !== observed.mtimeMs) {
+  if (!sameFile(current, observed)) {
     // Somebody else already broke it, or a live holder replaced it.
     return;
   }
@@ -205,7 +247,7 @@ const breakStaleLock = async (lockPath, observed) => {
   } catch {
     return;
   }
-  if (moved.ino !== observed.ino) {
+  if (!sameFile(moved, observed)) {
     // The path was re-created in the gap and we moved a live lock. Put it back
     // with link(), which refuses to clobber a lock taken in the meantime.
     try {
@@ -277,8 +319,10 @@ const acquireLock = async (lockPath) => {
 
       try {
         const lock = await fs.promises.stat(lockPath);
-        if (Date.now() - lock.mtimeMs > STALE_LOCK_MS) {
-          await breakStaleLock(lockPath, lock);
+        if (
+          Date.now() - lock.mtimeMs > STALE_LOCK_MS &&
+          (await breakStaleLock(lockPath, lock))
+        ) {
           continue;
         }
       } catch (statError) {
