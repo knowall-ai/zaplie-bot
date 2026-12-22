@@ -12,7 +12,12 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const { dataPath } = require('./dataPaths');
-const { writeJsonSecure } = require('./secureJsonStore');
+const { tryReserveSync, withFileLockSync, writeJsonSecure } = require('./secureJsonStore');
+
+// A provisioning run reserves its person for at most this long: it holds the
+// reservation across LNbits calls, each bounded by the request timeout, so
+// only a crashed run leaves one this old.
+const PROVISION_STALE_MS = 10 * 60_000;
 const { createKeyCipher } = require('./keyCipher');
 
 const STORE_VERSION = 1;
@@ -46,6 +51,10 @@ const createPeopleStore = ({
   cipher = createKeyCipher(),
   now = () => new Date().toISOString(),
 } = {}) => {
+  // Every writer below is a synchronous read-modify-write of the whole file,
+  // run under the file's lock so a second process cannot interleave.
+  const locked = (fn) => (...args) => withFileLockSync(filePath, () => fn(...args));
+
   const readRaw = () => {
     let parsed;
     try {
@@ -84,12 +93,12 @@ const createPeopleStore = ({
     return readRaw().directoryComplete === true;
   };
 
-  const markComplete = () => {
+  const markComplete = locked(() => {
     const store = readRaw();
     store.directoryComplete = true;
     store.version = STORE_VERSION;
     writeJsonSecure(filePath, store);
-  };
+  });
 
   const mapSealed = (record, transform) => {
     const next = { ...record };
@@ -132,10 +141,10 @@ const createPeopleStore = ({
   /**
    * Read-modify-write of one person. `change(current | null)` returns the new
    * plaintext record. Every call here is synchronous, so two requests in the
-   * same process cannot interleave between the read and the write. Two
-   * processes can (docs/DEPLOYMENT.adoc, ZAPLIE_DATA_DIR).
+   * same process cannot interleave between the read and the write, and the
+   * file's lock keeps a second process out too.
    */
-  const update = (oidInput, change) => {
+  const update = locked((oidInput, change) => {
     const oid = normalizeOid(oidInput);
     if (!oid) throw new PeopleStoreError('invalid Entra object id', 400);
     const store = readRaw();
@@ -145,7 +154,7 @@ const createPeopleStore = ({
     store.version = STORE_VERSION;
     writeJsonSecure(filePath, store);
     return open(store.people[oid]);
-  };
+  });
 
   /**
    * Creates the person, or refreshes the name and email they sign in with.
@@ -197,7 +206,7 @@ const createPeopleStore = ({
    * at all. `onlyIfUnset` as in setAllowanceWallet, checked before anything
    * changes.
    */
-  const linkAllowance = (oidInput, { displayName, walletId, nwc, lightningAddress, source }, options = {}) => {
+  const linkAllowance = locked((oidInput, { displayName, walletId, nwc, lightningAddress, source }, options = {}) => {
     const unknown = Object.keys(options).filter((key) => key !== 'onlyIfUnset');
     if (unknown.length > 0 || (options.onlyIfUnset !== undefined && typeof options.onlyIfUnset !== 'boolean')) {
       throw new PeopleStoreError('unknown wallet-link option', 400);
@@ -226,7 +235,7 @@ const createPeopleStore = ({
     store.version = STORE_VERSION;
     writeJsonSecure(filePath, store);
     return open(sealed);
-  };
+  });
 
   /**
    * Removes a person: their record (and so their sealed NWC string) goes, and
@@ -234,7 +243,7 @@ const createPeopleStore = ({
    * them again. The id is new for every removal, so two removals in the same
    * millisecond are still two. One write. It does not mark the list complete.
    */
-  const remove = (oidInput, { by = null } = {}) => {
+  const remove = locked((oidInput, { by = null } = {}) => {
     const oid = normalizeOid(oidInput);
     if (!oid) throw new PeopleStoreError('invalid Entra object id', 400);
     const store = readRaw();
@@ -243,7 +252,7 @@ const createPeopleStore = ({
     store.removed = { ...(store.removed || {}), [oid]: { id: crypto.randomUUID(), at: now(), by: cleanText(by, 64) || null } };
     store.version = STORE_VERSION;
     writeJsonSecure(filePath, store);
-  };
+  });
 
   const isRemoved = (oidInput) => {
     const oid = normalizeOid(oidInput);
@@ -272,13 +281,25 @@ const createPeopleStore = ({
   };
 
   /** Drops a tombstone: an admin is adding the person again. */
-  const restore = (oidInput) => {
+  const restore = locked((oidInput) => {
     const oid = normalizeOid(oidInput);
     if (!oid || !exists()) return;
     const store = readRaw();
     if (!store.removed?.[oid]) return;
     delete store.removed[oid];
     writeJsonSecure(filePath, store);
+  });
+
+  /**
+   * Reserves one person for a provisioning run, across processes: returns a
+   * release function, or null while another run (in this process or another
+   * one) holds the reservation. A reservation older than 10 minutes is
+   * crash-left and taken over.
+   */
+  const reserveProvisioning = (oidInput) => {
+    const oid = normalizeOid(oidInput);
+    if (!oid) throw new PeopleStoreError('invalid Entra object id', 400);
+    return tryReserveSync(`${filePath}.provision-${oid}.lock`, { staleMs: PROVISION_STALE_MS });
   };
 
   const setReceiveTarget = (oid, { lightningAddress = null }) =>
@@ -309,6 +330,7 @@ const createPeopleStore = ({
     removalId,
     removedOids,
     restore,
+    reserveProvisioning,
     upsertProfile,
     setAllowanceWallet,
     linkAllowance,
