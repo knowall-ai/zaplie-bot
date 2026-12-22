@@ -21,7 +21,8 @@ import { resolveDataDir } from './dataDir';
 
 const STORE_FILENAME = 'bot-locales.json';
 const STORE_VERSION = 1;
-// A BCP 47 tag as Teams sends it: "es", "es-MX", "zh-Hant-TW".
+// A BCP 47 tag as Teams sends it: "es", "es-MX", "zh-Hant-TW". An
+// underscore ("es_MX") is read as a hyphen, as resolveLocale reads it.
 const LOCALE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,3}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 
@@ -36,7 +37,19 @@ interface LocaleFile {
 }
 
 export const isLocaleTag = (value: unknown): value is string =>
-  typeof value === 'string' && value.length <= 35 && LOCALE_TAG.test(value);
+  typeof value === 'string' &&
+  value.length <= 35 &&
+  LOCALE_TAG.test(value.replace(/_/g, '-'));
+
+// A file that is there but is not a store this version can read: garbage,
+// empty, `null`, another shape or a future version. Distinct from an I/O
+// error, so `remember` can start the store again instead of failing forever.
+class MalformedStoreError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MalformedStoreError';
+  }
+}
 
 // Entra object ids are compared case-insensitively everywhere else too.
 export const localeKey = (aadObjectId: string): string =>
@@ -62,12 +75,25 @@ export class LocaleStore implements LocaleMemory {
 
   remember(aadObjectId: string | undefined, locale: unknown): void {
     if (!aadObjectId || !isLocaleTag(locale)) return;
+    const tag = locale.replace(/_/g, '-');
     try {
-      const store = this.read();
+      let store: LocaleFile;
+      try {
+        store = this.read();
+      } catch (error) {
+        if (!(error instanceof MalformedStoreError)) throw error;
+        // Only languages are lost, and each comes back with its person's
+        // next turn: start again rather than stay on English for everyone
+        // with a warning on every turn. Other I/O errors still only warn.
+        console.warn(
+          `${STORE_FILENAME} could not be read (${error.message}); starting it again.`,
+        );
+        store = { version: STORE_VERSION, locales: {} };
+      }
       const key = localeKey(aadObjectId);
       // Every turn passes through here: write only when the tag changed.
-      if (store.locales[key] === locale) return;
-      store.locales[key] = locale;
+      if (store.locales[key] === tag) return;
+      store.locales[key] = tag;
       fs.mkdirSync(path.dirname(this.storePath), {
         recursive: true,
         mode: 0o700,
@@ -95,7 +121,12 @@ export class LocaleStore implements LocaleMemory {
       }
       throw error;
     }
-    const parsed = JSON.parse(raw) as unknown;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new MalformedStoreError('not JSON');
+    }
     const locales =
       parsed && typeof parsed === 'object'
         ? (parsed as { locales?: unknown }).locales
@@ -106,13 +137,15 @@ export class LocaleStore implements LocaleMemory {
       typeof locales !== 'object' ||
       Array.isArray(locales)
     ) {
-      throw new Error(`${STORE_FILENAME} is malformed`);
+      throw new MalformedStoreError('not a version 1 store');
     }
     // Only well-formed entries are read; anything else is dropped on the
     // next write rather than trusted.
     const clean: Record<string, string> = {};
     for (const [key, value] of Object.entries(locales)) {
-      if (DIGEST.test(key) && isLocaleTag(value)) clean[key] = value;
+      if (DIGEST.test(key) && isLocaleTag(value)) {
+        clean[key] = value.replace(/_/g, '-');
+      }
     }
     return { version: STORE_VERSION, locales: clean };
   }
