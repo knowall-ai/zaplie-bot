@@ -547,6 +547,18 @@ describe('reads', () => {
       allowanceSats: null,
       budgetRemainingSats: 70,
     });
+
+    // The portal's msat-exact remainder wins over subtracting rounded sats.
+    fetchMock.mockResolvedValueOnce(
+      json({
+        allowanceSats: 9,
+        budget: { totalSats: 10, usedSats: 4, remainingSats: 5 },
+      }),
+    );
+    await expect(getBalances(OID)).resolves.toEqual({
+      allowanceSats: 9,
+      budgetRemainingSats: 5,
+    });
   });
 
   test('listZaps passes the window and drops malformed records', async () => {

@@ -42,7 +42,10 @@ const createFakeNwc = ({ env = { LNBITS_URL: 'https://bank.example' } } = {}) =>
       },
       getBalance: async () => {
         record('get_balance');
-        return { balance: wallet.balanceMsat };
+        // Read first, then wait: a held read answers the balance it began with.
+        const balance = wallet.balanceMsat;
+        if (wallet.holdBalance) await wallet.holdBalance();
+        return { balance };
       },
       getBudget: async () => {
         record('get_budget');

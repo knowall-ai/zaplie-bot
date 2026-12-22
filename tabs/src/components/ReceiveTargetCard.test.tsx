@@ -196,6 +196,26 @@ describe('ReceiveTargetCard', () => {
     ).toContain('7,500 sats');
   });
 
+  test('uses the remaining budget the portal worked out in msat', async () => {
+    mockGetMyDirectoryEntry.mockResolvedValue(
+      entry({
+        budget: {
+          totalSats: 10,
+          usedSats: 4,
+          remainingSats: 5,
+          renewsAt: null,
+          renewalPeriod: 'weekly',
+        },
+      }),
+    );
+
+    await render();
+
+    expect(
+      container.querySelector('[data-testid="allowance-budget"]')?.textContent,
+    ).toContain('5 sats');
+  });
+
   test('explains when the person is not in the directory yet', async () => {
     mockGetMyDirectoryEntry.mockRejectedValue(
       new Error('No Zaplie wallet is linked to this account'),

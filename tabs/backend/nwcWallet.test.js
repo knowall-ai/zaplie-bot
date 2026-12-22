@@ -297,12 +297,14 @@ test('a balance the wallet did not report as a number reads as unavailable, not 
 
 test('budget is read only from a wallet that advertises get_budget', async () => {
   const fake = createFakeNwc();
-  fake.add(nwcUrlFor(1), { budget: { used_budget: 4000, total_budget: 10000, renewal_period: 'weekly' } });
+  // 10000 - 4500 msat leaves 5 whole sats, not 10 - 4 = 6.
+  fake.add(nwcUrlFor(1), { budget: { used_budget: 4500, total_budget: 10000, renewal_period: 'weekly' } });
   const handle = fake.factory.open(nwcUrlFor(1));
   assert.equal(await handle.getBudget(['get_balance']), null);
   assert.deepEqual(await handle.getBudget(['get_budget']), {
     totalSats: 10,
     usedSats: 4,
+    remainingSats: 5,
     renewsAt: null,
     renewalPeriod: 'weekly',
   });
