@@ -360,3 +360,19 @@ test('an SDK network error (named "Error", told apart by its class) drops the cl
   assert.equal(await handle.getBalanceSats(), 3);
   assert.equal(created, 2);
 });
+
+test('makeInvoice and listTransactions refuse unknown keys and bad numbers before asking the wallet', async () => {
+  const { createFakeNwc: makeFake, nwcUrlFor: urlFor } = require('./testSupport/fakeNwc');
+  const fake = makeFake();
+  fake.add(urlFor(7));
+  const wallet = fake.factory.open(urlFor(7));
+  const before = fake.calls.length;
+  for (const bad of [{ amountSats: 0 }, { amountSats: 1.5 }, { amountSats: '5' }, { amountSats: 5, memo: 'x' }, { amountSats: 5, description: 7 }, null]) {
+    await assert.rejects(wallet.makeInvoice(bad), (error) => error.status === 400, JSON.stringify(bad));
+  }
+  for (const bad of [{ limit: 0 }, { offset: -1 }, { from: 1.5 }, { limit: '10' }, { page: 2 }]) {
+    await assert.rejects(wallet.listTransactions(bad), (error) => error.status === 400, JSON.stringify(bad));
+  }
+  assert.equal(fake.calls.length, before, 'nothing reached the wallet');
+  assert.ok(Array.isArray(await wallet.listTransactions({ limit: 5 })));
+});

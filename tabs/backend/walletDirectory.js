@@ -332,6 +332,13 @@ const createWalletDirectory = ({
       return store().setReceiveTarget(person.oid, { lightningAddress: null });
     }
     const params = await resolveAddress(lightningAddress);
+    // After the await: a person removed and added again while the address
+    // resolved is a new record (a new createdAt), and the address was asked
+    // for the old one. Checked and written with no await in between.
+    const current = store().get(person.oid);
+    if (!current || current.createdAt !== person.createdAt) {
+      throw fail('this person was removed or added again meanwhile; try again', 409);
+    }
     if (isAllowancePayLink(params.address, env) || store().findByAllowanceAddress(params.address)) {
       throw fail('that is a Zaplie allowance address, not your own wallet', 400);
     }

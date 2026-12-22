@@ -281,14 +281,25 @@ const createPeopleStore = ({
     writeJsonSecure(filePath, store);
   };
 
-  const setReceiveTarget = (oid, { lightningAddress = null }) =>
-    update(oid, (current) => {
+  // Only `lightningAddress` (a string, or null to clear): a misspelt key is
+  // refused, never read as "clear". Every route in front checks this already.
+  const setReceiveTarget = (oid, options) => {
+    const keys = options && typeof options === 'object' ? Object.keys(options) : null;
+    if (!keys || keys.some((key) => key !== 'lightningAddress')) {
+      throw new PeopleStoreError('unknown receive-target option', 400);
+    }
+    const { lightningAddress = null } = options;
+    if (lightningAddress !== null && typeof lightningAddress !== 'string') {
+      throw new PeopleStoreError('invalid Lightning address', 400);
+    }
+    return update(oid, (current) => {
       if (!current) throw new PeopleStoreError('unknown person', 404);
       return {
         ...current,
         receive: lightningAddress ? { lightningAddress, updatedAt: now() } : null,
       };
     });
+  };
 
   const findByAllowanceWalletId = (walletId) =>
     list().find((person) => person.allowance?.walletId === walletId) || null;

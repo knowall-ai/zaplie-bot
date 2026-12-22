@@ -45,11 +45,32 @@ test.after(() => {
 const OID_1 = '00000000-0000-4000-8000-000000000001';
 const OID_2 = '00000000-0000-4000-8000-000000000002';
 
+// What installLnbitsStub changes, put back after every test: the directory it
+// made, the environment it set, global.fetch and the process-wide stores.
+const ORIGINAL_FETCH = global.fetch;
+const STUB_ENV = ['ZAPLIE_DATA_DIR', 'ZAPLIE_STORE_KEY', 'LNBITS_URL'];
+const savedStubEnv = STUB_ENV.map((name) => [name, process.env[name]]);
+const stubDirs = [];
+test.afterEach(() => {
+  global.fetch = ORIGINAL_FETCH;
+  if (stubDirs.length === 0) return;
+  for (const [name, value] of savedStubEnv) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  setNwcWalletsForTests(null);
+  resetPeopleStoreForTests();
+  resetZapRecordsForTests();
+  resetCachesForTests();
+  for (const dir of stubDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // A temporary directory of two people whose Allowance wallets sit behind a
 // fake NWC wallet service. No LNbits HTTP call is expected at all: fetch
 // refuses every request.
 const installLnbitsStub = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-gateway-'));
+  stubDirs.push(dir);
   process.env.ZAPLIE_DATA_DIR = dir;
   process.env.ZAPLIE_STORE_KEY = 'a'.repeat(64);
   process.env.LNBITS_URL = 'https://bank.example';
