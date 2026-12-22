@@ -232,3 +232,74 @@ test('requestInvoice refuses an amount that is not a positive whole number befor
   }
   assert.equal(calls, 0);
 });
+
+// A stand-in for https.request: it connects nowhere, but asks the request's
+// own lookup where it would connect, as the socket would, and answers from
+// the routes it is given.
+const fakeRequest = (routes, connections) => (url, options, onResponse) => {
+  const { EventEmitter } = require('node:events');
+  const { Readable } = require('node:stream');
+  const request = new EventEmitter();
+  request.end = () => {
+    const { hostname, pathname } = new URL(url);
+    options.lookup(hostname, { all: true }, (error, records) => {
+      if (error) {
+        request.emit('error', error);
+        return;
+      }
+      options.lookup(hostname, {}, (singleError, address) => {
+        connections.push({ hostname, servername: options.servername, all: records.map((r) => r.address), address });
+        const body = routes[pathname.startsWith('/.well-known/') ? 'params' : 'callback'];
+        const response = Readable.from([Buffer.from(JSON.stringify(body))]);
+        response.statusCode = 200;
+        response.headers = { 'content-type': 'application/json' };
+        onResponse(response);
+      });
+    });
+  };
+  return request;
+};
+
+test('with the wildcard, the address checked is the address connected to, for both requests', async () => {
+  const wildcard = { ZAPLIE_LIGHTNING_ADDRESS_DOMAINS: '*' };
+  // A rebinding resolver: public the first time, loopback after.
+  let lookups = 0;
+  const lookupImpl = async () => {
+    lookups += 1;
+    return lookups === 1 ? [{ address: '93.184.216.34', family: 4 }] : [{ address: '127.0.0.1', family: 4 }];
+  };
+  const connections = [];
+  const requestImpl = fakeRequest(
+    {
+      params: payRequest({ callback: 'https://pay.example/lnurlp/cb/abc' }),
+      callback: { pr: 'lnbc200n1pdeadbeef', routes: [] },
+    },
+    connections,
+  );
+  const pr = await requestInvoice('ada@pay.example', 20, '', { env: wildcard, lookupImpl, requestImpl });
+  assert.equal(pr, 'lnbc200n1pdeadbeef');
+  assert.equal(lookups, 1);
+  assert.equal(connections.length, 2);
+  for (const connection of connections) {
+    assert.equal(connection.hostname, 'pay.example');
+    assert.equal(connection.address, '93.184.216.34');
+    assert.deepEqual(connection.all, ['93.184.216.34']);
+  }
+});
+
+test('an IPv4-mapped address in hex form is read as IPv4', async () => {
+  const wildcard = { ZAPLIE_LIGHTNING_ADDRESS_DOMAINS: '*' };
+  for (const address of ['::ffff:7f00:1', '::FFFF:a00:1', '::ffff:c0a8:9']) {
+    await assert.rejects(
+      requestInvoice('ada@internal.example', 20, '', {
+        env: wildcard,
+        lookupImpl: async () => [{ address }],
+        requestImpl: () => {
+          throw new Error('must not connect');
+        },
+      }),
+      /public host/,
+      address,
+    );
+  }
+});
