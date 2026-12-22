@@ -165,9 +165,21 @@ export const zapKey = (parts: ZapKeyParts): string => {
     .digest('hex');
 };
 
+const CARD_KEY_PARTS = ['tenantId', 'conversationId', 'cardId', 'action'];
+
 // One card's digest, kept on each of its records (`card`). Same encoding as
-// zapKey with its own prefix, so a card key is never a record key.
+// zapKey with its own prefix, so a card key is never a record key. Exactly
+// the four parts: a misspelt one (`cardID`) or a record's `recipientId` is
+// refused rather than ignored, so it can never quietly name another card.
 export const zapCardKey = (parts: ZapCardKeyParts): string => {
+  const unknown = Object.keys(parts).filter(
+    key => !CARD_KEY_PARTS.includes(key),
+  );
+  if (unknown.length > 0) {
+    throw new ZapLedgerError(
+      `Zap card key has unknown parts: ${unknown.join(', ')}`,
+    );
+  }
   const scope = [
     requireKeyPart('tenant id', parts.tenantId),
     requireKeyPart('conversation id', parts.conversationId),

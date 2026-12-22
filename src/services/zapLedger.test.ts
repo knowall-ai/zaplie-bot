@@ -1075,6 +1075,23 @@ describe('ZapLedger knows which card a record belongs to', () => {
     expect(card()).not.toBe(key('alice'));
   });
 
+  test('the card key takes exactly its four parts: a misspelt or extra one is refused', () => {
+    const parts = {
+      tenantId: 'tenant-1',
+      conversationId: 'conv-1',
+      cardId: 'card-1',
+      action: 'submitZaps',
+    };
+    expect(zapCardKey({ ...parts })).toBe(card());
+    for (const extra of [{ cardID: 'card-2' }, { recipientId: 'bob' }]) {
+      expect(() =>
+        zapCardKey({ ...parts, ...extra } as unknown as Parameters<
+          typeof zapCardKey
+        >[0]),
+      ).toThrow(/unknown parts/);
+    }
+  });
+
   test('a record keeps its card through every transition, and the card reports what is unsettled', async () => {
     const storePath = newStorePath();
     const ledger = new ZapLedger({ storePath });
