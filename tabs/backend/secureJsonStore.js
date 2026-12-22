@@ -133,11 +133,48 @@ const tryTakeLockSync = (lockPath) => {
 };
 
 /**
- * Moves a stale lock out of the way, as zapIdempotencyStore does: a rename is
- * atomic per inode, so of two waiters that both judged it stale only one moves
- * it, and the inode is re-checked so a live lock taken in the gap is put back.
+ * Moves a stale lock out of the way. One breaker at a time, under an O_EXCL
+ * `${lockPath}.breaking` marker: without it, a second waiter could break the
+ * same stale lock, take the path and be writing while the first one's rename
+ * moves that live lock away, and a third could take the path in the gap before
+ * the put-back (two holders, lost records). A marker left by a crashed breaker
+ * is dropped once it is 30 s old. Under the marker the lock is re-checked by
+ * inode AND mtime, because ext4 reuses a freed inode number at once: a live
+ * lock created since the stat has the stale one's number but a fresh mtime.
+ * Returns false when another breaker holds the marker (the caller waits).
  */
 const breakStaleLockSync = (lockPath, observed) => {
+  const marker = `${lockPath}.breaking`;
+  let fd;
+  try {
+    fd = fs.openSync(marker, 'wx', 0o600);
+  } catch (error) {
+    if (error.code !== 'EEXIST') {
+      throw new StoreLockError(`${path.basename(lockPath)} could not be broken (${error.code || error.message})`);
+    }
+    try {
+      if (Date.now() - fs.statSync(marker).mtimeMs > STALE_LOCK_MS) fs.unlinkSync(marker);
+    } catch (_error) {
+      // Gone already: the other breaker finished.
+    }
+    return false;
+  }
+  fs.closeSync(fd);
+  try {
+    breakStaleLockUnderMarkerSync(lockPath, observed);
+  } finally {
+    try {
+      fs.unlinkSync(marker);
+    } catch (_error) {
+      // Dropped as stale by a waiter; nothing to undo.
+    }
+  }
+  return true;
+};
+
+const sameFile = (a, b) => a.ino === b.ino && a.mtimeMs === b.mtimeMs;
+
+const breakStaleLockUnderMarkerSync = (lockPath, observed) => {
   const graveyard = `${lockPath}.stale.${process.pid}.${crypto.randomUUID()}`;
   let current;
   try {
@@ -146,7 +183,7 @@ const breakStaleLockSync = (lockPath, observed) => {
     if (error.code === 'ENOENT') return;
     throw new StoreLockError(`${path.basename(lockPath)} could not be inspected`);
   }
-  if (current.ino !== observed.ino || current.mtimeMs !== observed.mtimeMs) return;
+  if (!sameFile(current, observed)) return;
   try {
     fs.renameSync(lockPath, graveyard);
   } catch (error) {
@@ -159,7 +196,7 @@ const breakStaleLockSync = (lockPath, observed) => {
   } catch (_error) {
     return;
   }
-  if (moved.ino !== observed.ino) {
+  if (!sameFile(moved, observed)) {
     try {
       fs.linkSync(graveyard, lockPath);
     } catch (_error) {
@@ -210,8 +247,7 @@ const withFileLockSync = (filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, staleMs =
       throw new StoreLockError(`${path.basename(lockPath)} could not be inspected`);
     }
     if (Date.now() - lock.mtimeMs > staleMs) {
-      breakStaleLockSync(lockPath, lock);
-      continue;
+      if (breakStaleLockSync(lockPath, lock)) continue;
     }
     if (Date.now() - startedAt >= timeoutMs) {
       throw new StoreLockError(`${path.basename(filePath)} is busy in another process; try again`);
@@ -237,7 +273,8 @@ const tryReserveSync = (lockPath, { staleMs }) => {
       throw new StoreLockError(`${path.basename(lockPath)} could not be inspected`);
     }
     if (Date.now() - lock.mtimeMs <= staleMs) return null;
-    breakStaleLockSync(lockPath, lock);
+    // Another process is breaking it: that one takes the reservation.
+    if (!breakStaleLockSync(lockPath, lock)) return null;
   }
   return null;
 };
