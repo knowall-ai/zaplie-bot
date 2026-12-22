@@ -146,6 +146,37 @@ describe('notifyZapRecipient', () => {
     expect(sent[0].textFormat).toBe('plain');
   });
 
+  test("writes the line in the recipient's last known language", async () => {
+    const asked: string[] = [];
+    const outcome = await notifyZapRecipient(
+      makeContext({ locale: 'en-US' }),
+      { ...notification, amount: 2100 },
+      {
+        ...deps,
+        localeFor: id => {
+          asked.push(id);
+          return 'es-MX';
+        },
+      },
+    );
+    expect(outcome).toBe('notified');
+    // The recipient's language, not the sender's turn.
+    expect(asked).toEqual(['aad-bob']);
+    expect(sent[0].text).toBe(
+      '⚡ Alice te envió un zap de 2,100 Sats: "Thanks for the review!"',
+    );
+  });
+
+  test('an unknown recipient language is English', async () => {
+    await notifyZapRecipient(makeContext({ locale: 'es-MX' }), notification, {
+      ...deps,
+      localeFor: () => undefined,
+    });
+    expect(sent[0].text).toBe(
+      '⚡ Alice zapped you 21 Sats: "Thanks for the review!"',
+    );
+  });
+
   test('reads the tenant from channelData when the conversation carries none', async () => {
     const context = makeContext({
       conversation: {

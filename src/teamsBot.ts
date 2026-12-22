@@ -63,6 +63,7 @@ import { createHash } from 'crypto';
 import {
   getPerson,
   payZap,
+  PaymentNotAttemptedError,
   PaymentNotSentError,
 } from './services/peopleDirectory';
 import {
@@ -99,7 +100,34 @@ type ReaskOutcome =
       receiver: User | null;
       request: ZapRequest;
     }
-  | { status: 'not-sent' | 'unknown' | 'already'; label: string };
+  | { status: 'not-sent'; label: string }
+  | { status: 'already'; label: string }
+  // reached: false when the request never left the bot (the ledger could
+  // not be read, or the portal request could not be built).
+  | { status: 'unknown'; label: string; reached: boolean };
+
+// How long the background notification waits for a directory lookup.
+const NOTIFY_LOOKUP_TIMEOUT_MS = 5000;
+
+/** The recipient for a notification, or null when the lookup fails or is late. */
+const lookUpForNotification = async (
+  recipientId: string,
+): Promise<User | null> => {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      getPerson(recipientId),
+      new Promise<null>(resolve => {
+        timer = setTimeout(resolve, NOTIFY_LOOKUP_TIMEOUT_MS, null);
+      }),
+    ]);
+  } catch (error) {
+    console.error(`Could not look up ${recipientId} to notify them.`, error);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 const upstreamIdOf = (context: TurnContext): string =>
   context.activity.id ?? `${context.activity.conversation?.id}:no-id`;
@@ -286,7 +314,7 @@ export class TeamsBot extends TeamsActivityHandler {
               entry.request !== undefined &&
               entry.request.senderDigest === senderDigest &&
               now - entry.at <= REASK_WINDOW_MS
-              ? [{ id, request: entry.request }]
+              ? [{ id, request: entry.request, at: entry.at }]
               : [];
           });
           // The card's age, from the first record the bot itself wrote for it
@@ -329,12 +357,57 @@ export class TeamsBot extends TeamsActivityHandler {
             receiver: ZapRecipient | null;
             amountSats: number;
             memo: string;
+            // Kept so a recipient whose lookup failed can still be notified.
+            recipientId: string;
           }[] = [];
           const alreadyHandled: string[] = [];
           // Released by a re-ask the portal answered "not paid".
           const notSentRecipients: string[] = [];
-          // Asked again this turn and still not confirmed either way.
-          const reaskedUnknown: string[] = [];
+          // Ledger keys a re-ask settled this turn (paid or released): no
+          // longer unresolved, whatever the read above said.
+          const settledByReask = new Set<string>();
+          // Re-asks still not confirmed either way, by what the reply says:
+          // whether the request reached the portal, and whether a later press
+          // can still ask (the window counts from the first attempt).
+          const reaskUnknown: Record<
+            | 'reaskStillUnknown'
+            | 'reaskStillUnknownClosed'
+            | 'reaskNotReached'
+            | 'reaskNotReachedClosed',
+            string[]
+          > = {
+            reaskStillUnknown: [],
+            reaskStillUnknownClosed: [],
+            reaskNotReached: [],
+            reaskNotReachedClosed: [],
+          };
+          const stillUnknown = (
+            label: string,
+            reached: boolean,
+            firstAttemptAt: number,
+          ) => {
+            const closed = Date.now() - firstAttemptAt > REASK_WINDOW_MS;
+            reaskUnknown[
+              reached
+                ? closed
+                  ? 'reaskStillUnknownClosed'
+                  : 'reaskStillUnknown'
+                : closed
+                  ? 'reaskNotReachedClosed'
+                  : 'reaskNotReached'
+            ].push(label);
+          };
+          const reaskUnknownLines = (): string[] =>
+            (
+              Object.entries(reaskUnknown) as [
+                keyof typeof reaskUnknown,
+                string[],
+              ][]
+            ).flatMap(([key, labels]) =>
+              labels.length > 0
+                ? [t(locale, key, { recipients: labels.join(', ') })]
+                : [],
+            );
           // New payments this turn that ended uncertain.
           const newUncertain: string[] = [];
           // A throw on one recipient must not hide what this turn already
@@ -346,7 +419,7 @@ export class TeamsBot extends TeamsActivityHandler {
           // Recovery first: it uses neither this card's memo nor the balance.
           // Each re-ask decides on its own fresh read of the ledger; the read
           // above only picks the candidates.
-          for (const { id: recId } of reasks) {
+          for (const { id: recId, at: firstAttemptAt } of reasks) {
             let outcome: ReaskOutcome;
             try {
               outcome = await this.reaskUnknownZap(
@@ -361,27 +434,31 @@ export class TeamsBot extends TeamsActivityHandler {
               console.error(`Re-ask for ${recId} failed.`, error);
               firstError ??= error;
               uncertainRecipients.push(`User ID: ${recId}`);
-              reaskedUnknown.push(`User ID: ${recId}`);
+              // Past the first ledger read, so the portal was asked.
+              stillUnknown(`User ID: ${recId}`, true, firstAttemptAt);
               continue;
             }
             if (outcome.status !== 'already') outcomes += 1;
             if (outcome.status === 'paid') {
               const { request } = outcome;
               recordZapOutcome('paid', keyFor(recId), request.amountSats);
+              settledByReask.add(keyFor(recId));
               paidNow.push({
                 label: outcome.label,
                 receiver: outcome.receiver,
                 amountSats: request.amountSats,
                 memo: request.memo,
+                recipientId: recId,
               });
             } else if (outcome.status === 'already') {
               // Another turn recorded and reported it.
               alreadyHandled.push(recId);
             } else if (outcome.status === 'not-sent') {
+              settledByReask.add(keyFor(recId));
               notSentRecipients.push(outcome.label);
             } else {
               uncertainRecipients.push(outcome.label);
-              reaskedUnknown.push(outcome.label);
+              stillUnknown(outcome.label, outcome.reached, firstAttemptAt);
             }
           }
 
@@ -400,8 +477,11 @@ export class TeamsBot extends TeamsActivityHandler {
               if (cardExpired) {
                 // While a payment of this card is still unresolved, "nothing
                 // was sent, start a new zap" would invite a second payment.
-                const unresolved = Array.from(earlier.values()).some(
-                  entry => entry.state !== 'paid',
+                // As the ledger stands after the re-asks above: one they paid
+                // or released is no longer unresolved.
+                const unresolved = Array.from(earlier.entries()).some(
+                  ([key, entry]) =>
+                    entry.state !== 'paid' && !settledByReask.has(key),
                 );
                 throw new UserFacingError(
                   unresolved ? 'zapCardExpiredNewOnly' : 'zapCardExpired',
@@ -516,6 +596,7 @@ export class TeamsBot extends TeamsActivityHandler {
                   receiver: paid.receiver,
                   amountSats: amount,
                   memo,
+                  recipientId: recId,
                 });
               } else if (outcome.status === 'needs-checking') {
                 uncertainRecipients.push(outcome.label);
@@ -540,6 +621,18 @@ export class TeamsBot extends TeamsActivityHandler {
           }
 
           const successfulRecipients = paidNow.map(payment => payment.label);
+          // A released recipient can be paid by pressing this card again only
+          // while the card still takes new payments.
+          const notSentLine = () =>
+            t(
+              locale,
+              !cardExpired
+                ? 'notSentResubmit'
+                : notSentRecipients.length === 1
+                  ? 'notSentStartNewOne'
+                  : 'notSentStartNewMany',
+              { recipients: notSentRecipients.join(', ') },
+            );
 
           // Nothing new happened: every recipient was skipped or recorded by
           // another turn, and every re-ask is still unknown.
@@ -550,11 +643,10 @@ export class TeamsBot extends TeamsActivityHandler {
             newUncertain.length === 0 &&
             newPaymentRefusal === undefined
           ) {
+            const unknownLines = reaskUnknownLines();
             await context.sendActivity(
-              reaskedUnknown.length > 0
-                ? t(locale, 'reaskStillUnknown', {
-                    recipients: reaskedUnknown.join(', '),
-                  })
+              unknownLines.length > 0
+                ? unknownLines.join(' ')
                 : await handledSubmitMessage(),
             );
             return;
@@ -572,16 +664,8 @@ export class TeamsBot extends TeamsActivityHandler {
                       recipients: failedRecipients.join(', '),
                     })
                   : '',
-                notSentRecipients.length > 0
-                  ? t(locale, 'notSentResubmit', {
-                      recipients: notSentRecipients.join(', '),
-                    })
-                  : '',
-                reaskedUnknown.length > 0
-                  ? t(locale, 'reaskStillUnknown', {
-                      recipients: reaskedUnknown.join(', '),
-                    })
-                  : '',
+                notSentRecipients.length > 0 ? notSentLine() : '',
+                ...reaskUnknownLines(),
                 newUncertain.length > 0
                   ? t(locale, 'outcomeUncertain', {
                       recipients: newUncertain.join(', '),
@@ -595,11 +679,7 @@ export class TeamsBot extends TeamsActivityHandler {
             return;
           }
           if (notSentRecipients.length > 0) {
-            failedRecipients.push(
-              t(locale, 'notSentResubmit', {
-                recipients: notSentRecipients.join(', '),
-              }),
-            );
+            failedRecipients.push(notSentLine());
           }
           const [firstPaid] = paidNow;
           const sameAmount = paidNow.every(
@@ -700,10 +780,16 @@ export class TeamsBot extends TeamsActivityHandler {
           try {
             await context.sendActivity(
               [
-                t(locale, 'zapSent', {
-                  amount: sentAmount,
-                  rewardName: globalRewardName,
-                }),
+                sameAmount
+                  ? t(locale, 'zapSent', {
+                      amount: sentAmount,
+                      rewardName: globalRewardName,
+                    })
+                  : t(locale, 'zapSentTotal', {
+                      amount: sentAmount,
+                      count: paidNow.length,
+                      rewardName: globalRewardName,
+                    }),
                 newPaymentRefusal ?? '',
               ]
                 .filter(Boolean)
@@ -729,27 +815,35 @@ export class TeamsBot extends TeamsActivityHandler {
           // says paid, and the notifier never throws by contract; the catch
           // is for a bug in the notifier itself.
           this.trackBackgroundWork(
-            notifyZapRecipients(
-              context,
-              paidNow.flatMap(payment =>
-                payment.receiver
+            Promise.all(
+              paidNow.map(async payment => {
+                // A re-ask whose lookup failed paid all the same: look the
+                // recipient up again here, bounded, off the turn.
+                const recipient =
+                  payment.receiver ??
+                  (await lookUpForNotification(payment.recipientId));
+                return recipient
                   ? [
                       {
-                        recipient: payment.receiver,
+                        recipient,
                         senderName: currentUser.displayName,
                         amount: payment.amountSats,
                         rewardName: globalRewardName,
                         message: payment.memo,
                       },
                     ]
-                  : [],
-              ),
-            ).catch(error => {
-              console.error(
-                'Recipient notifications failed after the turn ended; the payments stand.',
-                error,
-              );
-            }),
+                  : [];
+              }),
+            )
+              .then(notifications =>
+                notifyZapRecipients(context, notifications.flat()),
+              )
+              .catch(error => {
+                console.error(
+                  'Recipient notifications failed after the turn ended; the payments stand.',
+                  error,
+                );
+              }),
           );
         }
 
@@ -895,7 +989,17 @@ export class TeamsBot extends TeamsActivityHandler {
     }
     this.reasksInFlight.add(entryKey);
     try {
-      const entry = await this.zapLedger.get(entryKey);
+      let entry: Awaited<ReturnType<ZapLedger['get']>>;
+      try {
+        entry = await this.zapLedger.get(entryKey);
+      } catch (error) {
+        // The portal is not asked: the entry stays as the ledger has it.
+        console.error(
+          `Re-ask for ${recipientId} could not read the ledger.`,
+          error,
+        );
+        return { status: 'unknown', label, reached: false };
+      }
       if (
         entry?.state !== 'unknown' ||
         entry.request === undefined ||
@@ -921,7 +1025,11 @@ export class TeamsBot extends TeamsActivityHandler {
           return { status: 'not-sent', label };
         }
         console.error(`Re-ask for ${recipientId} is still unknown.`, error);
-        return { status: 'unknown', label };
+        return {
+          status: 'unknown',
+          label,
+          reached: !(error instanceof PaymentNotAttemptedError),
+        };
       }
       const recorded = await this.zapLedger.resolveUnknownPaid(
         entryKey,

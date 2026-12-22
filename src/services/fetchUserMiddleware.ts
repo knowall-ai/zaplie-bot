@@ -3,12 +3,18 @@ import { UserService } from './userService';
 import { memberVerdict } from './memberGate';
 import { PersonRemovedError } from './peopleDirectory';
 import { t } from '../i18n';
+import { defaultLocaleStore, type LocaleMemory } from './localeStore';
 
 export class FetchUserMiddleware {
   private userService: UserService;
+  private locales: () => LocaleMemory;
 
-  constructor(userService: UserService) {
+  constructor(
+    userService: UserService,
+    locales: () => LocaleMemory = defaultLocaleStore,
+  ) {
     this.userService = userService;
+    this.locales = locales;
   }
 
   async onTurn(context: TurnContext, next: () => Promise<void>): Promise<void> {
@@ -68,6 +74,12 @@ export class FetchUserMiddleware {
         throw error;
       }
       context.turnState.set('user', user); // Store user in turn state for this turn
+      // A member we serve: remember the language their client uses, so the
+      // zap notification they get outside a turn can use it too.
+      this.locales().remember(
+        context.activity.from.aadObjectId,
+        context.activity.locale,
+      );
     }
 
     // Continue with the next middleware or bot logic

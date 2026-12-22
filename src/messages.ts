@@ -99,20 +99,23 @@ export const zapMemoPreview = (message: string): string => {
 // Sent to the recipient's personal chat once a zap to them has settled. The
 // reward name comes from LNBITS_POINTS_LABEL, like every other amount line.
 //
-// Always English for now: the notice is a proactive message opened by AAD
-// object id (recipientNotifier.ts), so there is no recipient activity and no
-// reliable `activity.locale` to choose a language from. The copy has a key
-// and Spanish text so it can follow the recipient once their language is
-// known; until then both the words and the number format are English.
-export const zapReceivedMessage = (zap: {
-  senderName: string;
-  amount: number;
-  rewardName: string;
-  message: string;
-}): string =>
-  t('en', 'zapReceived', {
-    sender: zap.senderName || t('en', 'zapReceivedUnknownSender'),
-    amount: formatNumber(zap.amount, 'en'),
+// The notice is a proactive message opened by AAD object id
+// (recipientNotifier.ts), so there is no recipient activity to read a
+// language from. `locale` is the one the recipient's own last turn carried
+// (localeStore.ts); unknown means English words and English numbers, never
+// the server's own default locale.
+export const zapReceivedMessage = (
+  zap: {
+    senderName: string;
+    amount: number;
+    rewardName: string;
+    message: string;
+  },
+  locale?: string,
+): string =>
+  t(locale ?? 'en', 'zapReceived', {
+    sender: zap.senderName || t(locale ?? 'en', 'zapReceivedUnknownSender'),
+    amount: formatNumber(zap.amount, locale ?? 'en'),
     rewardName: zap.rewardName,
     message: zapMemoPreview(zap.message),
   });

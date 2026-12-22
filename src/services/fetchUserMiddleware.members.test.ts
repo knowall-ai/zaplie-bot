@@ -293,3 +293,49 @@ describe('FetchUserMiddleware and a person an admin removed', () => {
     expect(context.sendActivity).not.toHaveBeenCalled();
   });
 });
+
+describe('the language a member uses is remembered for notifications', () => {
+  const runWith = async (
+    member: Record<string, unknown>,
+    activity: Record<string, unknown>,
+  ) => {
+    jest.spyOn(TeamsInfo, 'getMember').mockResolvedValue(member as never);
+    jest
+      .spyOn(UserService.prototype, 'ensureUserSetup')
+      .mockResolvedValue({ id: 'lnbits-user' } as never);
+    const remember = jest.fn();
+    const context = makeContext(activity);
+    await new FetchUserMiddleware(UserService.getInstance(), () => ({
+      get: () => undefined,
+      remember,
+    })).onTurn(
+      context,
+      jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    );
+    return remember;
+  };
+
+  test("a member's turn records their AAD id and client language", async () => {
+    const remember = await runWith(
+      { aadObjectId: 'aad-bob', tenantId: HOME, userRole: 'user' },
+      {
+        type: 'message',
+        locale: 'es-MX',
+        from: { id: '29:bob', aadObjectId: 'aad-bob' },
+      },
+    );
+    expect(remember).toHaveBeenCalledWith('aad-bob', 'es-MX');
+  });
+
+  test('a turn the gate ignores records nothing', async () => {
+    const remember = await runWith(
+      { aadObjectId: 'aad-guest', tenantId: OTHER, userRole: 'guest' },
+      {
+        type: 'message',
+        locale: 'es-MX',
+        from: { id: '29:guest', aadObjectId: 'aad-guest' },
+      },
+    );
+    expect(remember).not.toHaveBeenCalled();
+  });
+});
