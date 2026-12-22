@@ -313,3 +313,51 @@ test('a replay-only begin answers a stored key and refuses a missing one without
   assert.ok(readRecords(storePath)[scope]);
   assert.equal((await store.inspect({ scope })).state, 'succeeded');
 });
+
+// ext4 reuses a freed inode number at once: a lock taken after the staleness
+// check can carry the stale lock's number, and only its mtime differs.
+test('a live lock reusing the stale lock inode number is not moved away', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-idem-reuse-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lockPath = path.join(dir, 'zap-idempotency.json.lock');
+  fs.writeFileSync(lockPath, '');
+  const old = new Date(Date.now() - 600_000);
+  fs.utimesSync(lockPath, old, old);
+  const observed = fs.statSync(lockPath);
+  const realRename = fs.promises.rename;
+  let live;
+  t.after(() => {
+    fs.promises.rename = realRename;
+  });
+  fs.promises.rename = async (from, to) => {
+    if (!live && from === lockPath) {
+      // Another payer broke the stale lock and took the path, between this
+      // breaker's re-check and its rename.
+      fs.unlinkSync(lockPath);
+      fs.closeSync(fs.openSync(lockPath, 'wx', 0o600));
+      live = fs.statSync(lockPath);
+    }
+    return realRename(from, to);
+  };
+  await breakStaleLock(lockPath, observed);
+  const now = fs.statSync(lockPath);
+  assert.equal(now.ino === live.ino && now.mtimeMs === live.mtimeMs, true, "the other payer's lock is still in place");
+  assert.deepEqual(fs.readdirSync(dir), ['zap-idempotency.json.lock']);
+});
+
+test('one breaker at a time: a fresh marker holds others off, a crash-left one is dropped after 30 s', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-idem-marker-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lockPath = path.join(dir, 'zap-idempotency.json.lock');
+  fs.writeFileSync(lockPath, '');
+  const old = new Date(Date.now() - 600_000);
+  fs.utimesSync(lockPath, old, old);
+  fs.writeFileSync(`${lockPath}.breaking`, '');
+  assert.equal(await breakStaleLock(lockPath, fs.statSync(lockPath)), false);
+  assert.equal(fs.existsSync(lockPath), true, 'not broken while another breaker is at it');
+  const crashed = new Date(Date.now() - 31_000);
+  fs.utimesSync(`${lockPath}.breaking`, crashed, crashed);
+  assert.equal(await breakStaleLock(lockPath, fs.statSync(lockPath)), false, 'the crash-left marker is dropped');
+  assert.equal(await breakStaleLock(lockPath, fs.statSync(lockPath)), true);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
