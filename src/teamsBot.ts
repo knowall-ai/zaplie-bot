@@ -21,6 +21,7 @@ import {
 import {
   REASK_WINDOW_MS,
   ZapLedger,
+  zapCardKey,
   zapKey,
   type ZapRequest,
 } from './services/zapLedger';
@@ -255,6 +256,14 @@ export class TeamsBot extends TeamsActivityHandler {
               recipientId,
               action: ZAP_SUBMIT_ACTION,
             });
+          // Kept on each record this card writes, so the card can tell when
+          // a recipient outside this submit is still unsettled.
+          const cardKey = zapCardKey({
+            tenantId,
+            conversationId,
+            cardId,
+            action: ZAP_SUBMIT_ACTION,
+          });
 
           const currentUser: User | undefined = context.turnState.get('user');
           const receiverIds = normalizeRecipientIds(
@@ -564,6 +573,7 @@ export class TeamsBot extends TeamsActivityHandler {
                     paid.receiver = receiver;
                   },
                   request,
+                  card: cardKey,
                 });
               } catch (error) {
                 console.error(`Zap to ${recId} failed.`, error);
@@ -694,7 +704,18 @@ export class TeamsBot extends TeamsActivityHandler {
           // id and keys and can recover the rest; the receipt is posted as a
           // new message. Paid recipients are skipped by the ledger on that
           // resubmit. The card itself becomes the receipt only when every
-          // selected recipient is recorded as paid.
+          // selected recipient is recorded as paid and no record of the card
+          // is unsettled, a recipient left out of this submit included (their
+          // re-ask lives on this card).
+          const keepCardOnLedgerError = (error: unknown): boolean => {
+            // The payments above are recorded; an unreadable ledger keeps the
+            // card and must not cost the sender their receipt.
+            console.error(
+              'The ledger could not be read for the receipt; the card is kept.',
+              error,
+            );
+            return true;
+          };
           const cardStillNeeded =
             failedRecipients.length > 0 ||
             newPaymentRefusal !== undefined ||
@@ -703,15 +724,10 @@ export class TeamsBot extends TeamsActivityHandler {
               this.zapLedger,
               receiverIds,
               keyFor,
-            ).catch(error => {
-              // The payments above are recorded; an unreadable ledger keeps the
-              // card and must not cost the sender their receipt.
-              console.error(
-                'The ledger could not be read for the receipt; the card is kept.',
-                error,
-              );
-              return false;
-            }));
+            ).catch(error => !keepCardOnLedgerError(error))) ||
+            (await this.zapLedger
+              .hasUnsettledOnCard(cardKey)
+              .catch(keepCardOnLedgerError));
           // Past this point the money has moved. Everything that follows is
           // presentation — a balance read and a card update — so a failure in
           // it must not reach the handler's catch and tell the user the zap

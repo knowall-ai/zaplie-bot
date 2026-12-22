@@ -22,6 +22,8 @@ export interface RecipientDeps {
   // What was asked (amount, memo, sender digest), kept with an `unknown`
   // entry so a resubmit can ask the portal again with exactly that request.
   request?: ZapRequest;
+  // The card's key (zapCardKey), kept on the record.
+  card?: string;
   // Runs once the payment is recorded as paid, for work that must neither
   // delay nor change that record (collecting the recipient for their
   // notification). A failure here is logged and the outcome stays paid.
@@ -117,8 +119,9 @@ export async function processZapRecipient({
   pay,
   onPaid,
   request,
+  card,
 }: RecipientDeps): Promise<RecipientOutcome> {
-  if (!(await ledger.tryAcquire(entryKey))) {
+  if (!(await ledger.tryAcquire(entryKey, card))) {
     return { status: 'skipped' };
   }
 
