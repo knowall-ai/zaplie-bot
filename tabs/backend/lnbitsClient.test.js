@@ -135,3 +135,21 @@ test('an http LNBITS_URL is refused before any request is sent', async (t) => {
   await assert.rejects(lnbitsRequest('/api/v1/wallet', { walletKey: 'k'.repeat(32) }), /must use https/);
   assert.equal(calls, 0);
 });
+
+test('a refused or non-JSON answer has its unread body cancelled', async (t) => {
+  withEnv(t, { LNBITS_URL: 'https://lnbits.test' });
+  let cancelled = 0;
+  const answer = (status, type) => ({
+    ok: status < 400,
+    status,
+    headers: { get: () => type },
+    body: { cancel: async () => { cancelled += 1; } },
+    json: async () => ({}),
+  });
+  global.fetch = async () => answer(500, 'application/json');
+  await assert.rejects(lnbitsRequest('/api/v1/wallet', { walletKey: 'k'.repeat(32) }), /status 500/);
+  assert.equal(cancelled, 1);
+  global.fetch = async () => answer(200, 'text/html');
+  await assert.rejects(lnbitsRequest('/api/v1/wallet', { walletKey: 'k'.repeat(32) }), /non-JSON/);
+  assert.equal(cancelled, 2);
+});

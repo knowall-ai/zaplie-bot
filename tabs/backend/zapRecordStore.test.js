@@ -77,3 +77,11 @@ test('record is synchronous: concurrent callers lose nothing', async (t) => {
   );
   assert.equal(store.list().length, 50);
 });
+
+test('two records of the same second are listed newest first too', (t) => {
+  const { store } = tempStore(t);
+  store.record({ paymentHash: '11'.repeat(32), amountSats: 1, memo: 'first', timeMs: 5_000, from: { oid: 'a' }, to: { oid: 'b' } });
+  store.record({ paymentHash: '22'.repeat(32), amountSats: 1, memo: 'second', timeMs: 5_400, from: { oid: 'a' }, to: { oid: 'b' } });
+  store.record({ paymentHash: '33'.repeat(32), amountSats: 1, memo: 'older', timeMs: 1_000, from: { oid: 'a' }, to: { oid: 'b' } });
+  assert.deepEqual(store.list().map((entry) => entry.memo), ['second', 'first', 'older']);
+});

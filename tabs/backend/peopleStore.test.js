@@ -349,3 +349,15 @@ test('upsertProfile is synchronous: concurrent callers lose nothing', async (t) 
   );
   assert.equal(store.list().length, 20);
 });
+
+test('setReceiveTarget refuses an unknown option or a non-string address, changing nothing', (t) => {
+  const { store } = tempStore(t);
+  store.upsertProfile({ oid: OID, displayName: 'Ada' });
+  store.setReceiveTarget(OID, { lightningAddress: 'ada@bank.example' });
+  for (const bad of [{ lightningadress: null }, { lightningAddress: 'a@b.example', extra: 1 }, { lightningAddress: 7 }, null, 'ada@bank.example']) {
+    assert.throws(() => store.setReceiveTarget(OID, bad), (error) => error.status === 400, JSON.stringify(bad));
+  }
+  assert.equal(store.get(OID).receive.lightningAddress, 'ada@bank.example');
+  store.setReceiveTarget(OID, { lightningAddress: null });
+  assert.equal(store.get(OID).receive, null);
+});
