@@ -210,9 +210,66 @@ describe('TeamsBot: wording and notification after a re-ask', () => {
     await bot.run(again.context);
     expect(payZap).toHaveBeenCalledTimes(2);
     expect(replies(again)).toContain(
-      'Not sent: Bob. This card is more than 24 hours old, so start a new zap for them.',
+      'Not sent: Bob. This card is more than 24 hours old, so start a new zap for this person.',
     );
     expect(replies(again)).not.toContain('submit the card again');
+  });
+
+  test('two recipients released on an expired card get the plural, in English and Spanish', async () => {
+    for (const [cardId, locale, line] of [
+      [
+        'card-625-plural-en',
+        'en-US',
+        'Not sent: Bob, Carol. This card is more than 24 hours old, so start a new zap for these people.',
+      ],
+      [
+        'card-625-plural-es',
+        'es-ES',
+        'No se envió: Bob, Carol. Esta tarjeta tiene más de 24 horas, así que empieza un zap nuevo para estas personas.',
+      ],
+    ]) {
+      const bot = new TeamsBot();
+      const issuedAt = Date.now() - 23 * HOUR_MS;
+      const both = { issuedAt, zapReceiverId: 'recipient-1,recipient-2' };
+      jest
+        .mocked(payZap)
+        .mockReset()
+        .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'))
+        .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'))
+        .mockRejectedValueOnce(new PaymentNotSentError('budget used up'))
+        .mockRejectedValueOnce(new PaymentNotSentError('budget used up'));
+      await bot.run(submit(cardId, both, { locale }).context);
+      const recordedAt = (await ledgerEntry(cardId))!.at;
+
+      const clock = jest
+        .spyOn(Date, 'now')
+        .mockReturnValue(recordedAt + 2 * HOUR_MS);
+      const again = submit(cardId, both, { locale });
+      await bot.run(again.context);
+      clock.mockRestore();
+      expect(payZap).toHaveBeenCalledTimes(4);
+      expect(replies(again)).toContain(line);
+    }
+  });
+
+  test('one recipient released on an expired card gets the singular in Spanish', async () => {
+    const bot = new TeamsBot();
+    const issuedAt = Date.now() - 23 * HOUR_MS;
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'))
+      .mockRejectedValueOnce(new PaymentNotSentError('budget used up'));
+    await bot.run(
+      submit('card-625-one-es', { issuedAt }, { locale: 'es-ES' }).context,
+    );
+    const recordedAt = (await ledgerEntry('card-625-one-es'))!.at;
+
+    jest.spyOn(Date, 'now').mockReturnValue(recordedAt + 2 * HOUR_MS);
+    const again = submit('card-625-one-es', { issuedAt }, { locale: 'es-ES' });
+    await bot.run(again.context);
+    expect(replies(again)).toContain(
+      'No se envió: Bob. Esta tarjeta tiene más de 24 horas, así que empieza un zap nuevo para esta persona.',
+    );
   });
 
   test('the expiry line counts a recipient the re-ask released as resolved', async () => {

@@ -624,9 +624,15 @@ export class TeamsBot extends TeamsActivityHandler {
           // A released recipient can be paid by pressing this card again only
           // while the card still takes new payments.
           const notSentLine = () =>
-            t(locale, cardExpired ? 'notSentStartNew' : 'notSentResubmit', {
-              recipients: notSentRecipients.join(', '),
-            });
+            t(
+              locale,
+              !cardExpired
+                ? 'notSentResubmit'
+                : notSentRecipients.length === 1
+                  ? 'notSentStartNewOne'
+                  : 'notSentStartNewMany',
+              { recipients: notSentRecipients.join(', ') },
+            );
 
           // Nothing new happened: every recipient was skipped or recorded by
           // another turn, and every re-ask is still unknown.

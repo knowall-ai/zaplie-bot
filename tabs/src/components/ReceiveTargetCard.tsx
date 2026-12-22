@@ -100,10 +100,14 @@ const ReceiveTargetCard: FunctionComponent = () => {
   const { entry } = state;
   const registered = entry.receive.lightningAddress;
   const budget = entry.budget;
+  // The backend works the remainder out in msat; an older backend sends
+  // only total and used.
   const remaining =
-    budget && budget.totalSats !== null && budget.usedSats !== null
-      ? Math.max(0, budget.totalSats - budget.usedSats)
-      : null;
+    typeof budget?.remainingSats === 'number'
+      ? budget.remainingSats
+      : budget && budget.totalSats !== null && budget.usedSats !== null
+        ? Math.max(0, budget.totalSats - budget.usedSats)
+        : null;
   const domains = entry.receiveDomains || [];
   const placeholder = `name@${domains[0] || 'your-wallet-host'}`;
 
