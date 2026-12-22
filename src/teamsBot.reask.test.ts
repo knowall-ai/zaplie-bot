@@ -379,8 +379,9 @@ describe('TeamsBot wave 1: recipients, memo, language and re-asks', () => {
     const again = submit('card-r6-reask-not-attempted');
     await bot.run(again.context);
     expect(payZap).toHaveBeenCalledTimes(2);
+    // The request never left the bot, so it did not "ask again".
     expect(again.sendActivity).toHaveBeenCalledWith(
-      'I asked again and still could not confirm: Bob. Nothing was sent a second time. Try the card again later, or ask a Zaplie admin.',
+      'I could not ask again about: Bob. Nothing was sent a second time. Try the card again later, or ask a Zaplie admin.',
     );
     await expect(
       ledgerEntry('card-r6-reask-not-attempted'),
