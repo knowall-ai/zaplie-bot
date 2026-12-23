@@ -22,7 +22,7 @@ const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
 // abandoned: giving up leaves the recipient `processing` forever, which no
 // retry may clear. It waits far longer than a submit does, and says so
 // periodically instead of failing quietly.
-const DEFAULT_SETTLE_LOCK_TIMEOUT_MS = 10 * 60 * 1000;
+export const DEFAULT_SETTLE_LOCK_TIMEOUT_MS = 10 * 60 * 1000;
 // Every write re-serialises the whole store, so an unbounded file eventually
 // makes each transition slow enough to queue submits past the lock timeout.
 // A `paid` record only has to outlive the card that produced it; ninety days
@@ -36,6 +36,15 @@ const HASH_PATTERN = /^[a-f0-9]{64}$/;
 // be new work: it refuses ZAP_IDEMPOTENCY_TTL_DAYS below 2
 // (tabs/backend/zapIdempotencyStore.js). After the window an admin reconciles.
 export const REASK_WINDOW_MS = 24 * 60 * 60 * 1000;
+// A `processing` record this old was left by a bot process that stopped
+// between writing it and recording the portal's answer (a restart, a deploy,
+// an out-of-memory kill): no live turn still holds it. Longer than everything
+// a live turn can spend on it, about 11 minutes at worst: the directory
+// lookup (10 s), the payment request (25 s, counted twice for margin) and the
+// settle lock wait (DEFAULT_SETTLE_LOCK_TIMEOUT_MS, 10 min), so a slow
+// payment is never mistaken for an orphan. Only such a record that kept its
+// request can be re-asked from the card, like an `unknown` one.
+export const ORPHANED_PROCESSING_AGE_MS = 15 * 60 * 1000;
 // How long a re-ask claim holds (claimReask). Longer than a re-ask can take:
 // the payment request (25 s) and the settle lock wait of recording its answer
 // (10 min). A claim older than this was left by a process that stopped
@@ -258,9 +267,10 @@ const validateEntry = (value: unknown): ZapEntry => {
     return withCard({ state, at, paymentHash: value.paymentHash });
   }
 
-  // An `unknown` entry may carry its request (entries written before it
-  // existed do not, and stay valid).
-  if (state === 'unknown' && keys.join(',') === 'at,request,state') {
+  // An `unknown` or `processing` entry may carry its request (entries written
+  // before it existed do not, and stay valid). A `processing` one keeps it
+  // from the start, so a crash before the portal's answer can be re-asked.
+  if (keys.join(',') === 'at,request,state') {
     return withCard({ state, at, request: validateRequest(value.request) });
   }
   if (keys.join(',') !== 'at,state') {
@@ -420,11 +430,12 @@ export class ZapLedger {
     const unsettled = Object.values(store.records).filter(
       entry => entry.state !== 'paid',
     );
-    // An `unknown` record that kept its request can be re-asked by the sender
-    // resubmitting the card (for REASK_WINDOW_MS); the rest only by hand.
+    // An `unknown` or `processing` record that kept its request can be
+    // re-asked by the sender resubmitting the card (for REASK_WINDOW_MS; a
+    // `processing` one once it is ORPHANED_PROCESSING_AGE_MS old); the rest
+    // only by hand.
     const reaskable = unsettled.filter(
       entry =>
-        entry.state === 'unknown' &&
         entry.request !== undefined &&
         this.timestamp() - entry.at <= REASK_WINDOW_MS,
     ).length;
@@ -434,7 +445,8 @@ export class ZapLedger {
       console.error(
         `Zap ledger ${this.storePath} holds ${byHand} \`processing\` or ` +
           '`unknown` record(s) to reconcile by hand with LNbits and ' +
-          `${reaskable} \`unknown\` record(s) with a stored request, which ` +
+          `${reaskable} \`unknown\` or crash-left \`processing\` record(s) ` +
+          'with a stored request, which ' +
           'the sender can resubmit within 24 hours of the first attempt (the ' +
           'bot asks the portal again with the same key; after that, reconcile ' +
           'by hand); each blocks its recipient until it is resolved ' +
@@ -444,9 +456,16 @@ export class ZapLedger {
   }
 
   // `card` (zapCardKey) is kept on the record and on every later state of it.
-  async tryAcquire(key: string, card?: string): Promise<boolean> {
+  // `request` is kept from the start, so a record a crash leaves `processing`
+  // can be re-asked (adoptOrphanedProcessing).
+  async tryAcquire(
+    key: string,
+    card?: string,
+    request?: ZapRequest,
+  ): Promise<boolean> {
     this.validateKey(key);
     const cardKey = card === undefined ? undefined : validateCard(card);
+    const kept = request === undefined ? undefined : validateRequest(request);
     return this.withStoreLock(async () => {
       const store = readStore(this.storePath);
       if (store.records[key]) {
@@ -455,6 +474,7 @@ export class ZapLedger {
       store.records[key] = {
         state: 'processing',
         at: this.timestamp(),
+        ...(kept ? { request: kept } : {}),
         ...(cardKey ? { card: cardKey } : {}),
       };
       await this.writeStore(store);
@@ -462,18 +482,24 @@ export class ZapLedger {
     });
   }
 
-  async markPaid(key: string, paymentHash: string): Promise<void> {
+  // True when this call recorded the payment; false when the entry was
+  // already `paid` with this hash (a re-ask of an adopted record got there
+  // first), so the caller reports nothing new.
+  async markPaid(key: string, paymentHash: string): Promise<boolean> {
     this.validateKey(key);
     if (!IDENTIFIER_PATTERN.test(paymentHash)) {
       throw new ZapLedgerError('Zap ledger payment hash is invalid');
     }
-    await this.withStoreLock(async () => {
+    return this.withStoreLock(async () => {
       const store = readStore(this.storePath);
       const existing = store.records[key];
       if (existing?.state === 'paid' && existing.paymentHash === paymentHash) {
-        return;
+        return false;
       }
-      if (existing?.state !== 'processing') {
+      // `unknown` too: a turn slower than ORPHANED_PROCESSING_AGE_MS whose
+      // record another turn adopted as an orphan meanwhile. The portal paid
+      // this key, so the payment is recorded rather than lost.
+      if (existing?.state !== 'processing' && existing?.state !== 'unknown') {
         throw new ZapLedgerError(
           'Zap ledger entry is not processing and cannot be marked paid',
         );
@@ -488,6 +514,7 @@ export class ZapLedger {
       // The payment is already settled at LNbits, so this transition waits far
       // longer than a submit: abandoning it would leave the recipient
       // `processing` forever, and no retry may clear that.
+      return true;
     }, this.settleLockTimeoutMs);
   }
 
@@ -524,6 +551,36 @@ export class ZapLedger {
       // Same reasoning as markPaid: the payment may have settled, so this
       // record is not optional.
     }, this.settleLockTimeoutMs);
+  }
+
+  // A `processing` record older than ORPHANED_PROCESSING_AGE_MS that kept its
+  // request was left by a process that stopped mid-payment. It becomes
+  // `unknown` with that request, its first attempt time and its card, so the
+  // sender's resubmit asks the portal again with the same key, exactly as for
+  // a payment whose answer was lost. Resolves true only when this call moved
+  // it; anything else (no record, a younger or request-less `processing`, any
+  // other state) is left alone.
+  async adoptOrphanedProcessing(key: string): Promise<boolean> {
+    this.validateKey(key);
+    return this.withStoreLock(async () => {
+      const store = readStore(this.storePath);
+      const existing = store.records[key];
+      if (
+        existing?.state !== 'processing' ||
+        existing.request === undefined ||
+        this.timestamp() - existing.at < ORPHANED_PROCESSING_AGE_MS
+      ) {
+        return false;
+      }
+      store.records[key] = {
+        state: 'unknown',
+        at: existing.at,
+        request: existing.request,
+        ...(existing.card ? { card: existing.card } : {}),
+      };
+      await this.writeStore(store);
+      return true;
+    });
   }
 
   // Claims the re-ask of an `unknown` zap for this caller, across every bot

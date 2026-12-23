@@ -114,12 +114,13 @@ describe('ZapLedger re-ask claim', () => {
     const storePath = newStorePath();
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
     const ledger = new ZapLedger({ storePath, now: () => at });
-    // r1: unknown with its request; r2: unknown without one; r3: processing;
-    // r4: paid; r5: no record at all.
+    // r1: unknown with its request; r2: unknown without one; r3: processing,
+    // with its request (only adoption makes it re-askable); r4: paid; r5: no
+    // record at all.
     await unknownZap(storePath, at);
     await ledger.tryAcquire(key('r2'));
     await ledger.markUnknown(key('r2'));
-    await ledger.tryAcquire(key('r3'));
+    await ledger.tryAcquire(key('r3'), undefined, request);
     await ledger.tryAcquire(key('r4'));
     await ledger.markPaid(key('r4'), 'hash-4');
 

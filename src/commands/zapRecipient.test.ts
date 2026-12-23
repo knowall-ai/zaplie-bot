@@ -71,6 +71,38 @@ describe('processZapRecipient', () => {
     });
   });
 
+  test('a slow turn whose zap a re-ask already recorded as paid reports nothing new', async () => {
+    // The turn outlasted ORPHANED_PROCESSING_AGE_MS: a resubmit adopted its
+    // record and the re-ask recorded the portal's answer (the same payment,
+    // same key) before this turn got its own answer back.
+    const request = {
+      amountSats: 10,
+      memo: 'thanks',
+      senderDigest: 'a'.repeat(64),
+    };
+    const onPaid = jest.fn(async () => undefined);
+    const outcome = await run(ledger, {
+      request,
+      onPaid,
+      pay: async () => {
+        const adopter = new ZapLedger({
+          storePath,
+          now: () => Date.now() + 60 * 60 * 1000,
+        });
+        await adopter.adoptOrphanedProcessing(ENTRY_KEY);
+        await adopter.resolveUnknownPaid(ENTRY_KEY, 'hash-1');
+        return { paymentHash: 'hash-1' };
+      },
+    });
+
+    expect(outcome).toEqual({ status: 'skipped' });
+    expect(onPaid).not.toHaveBeenCalled();
+    await expect(ledger.get(ENTRY_KEY)).resolves.toMatchObject({
+      state: 'paid',
+      paymentHash: 'hash-1',
+    });
+  });
+
   test('a getReceiver failure frees the slot so a retry can pay', async () => {
     await expect(
       run(ledger, {
