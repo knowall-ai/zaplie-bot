@@ -171,7 +171,11 @@ export async function processZapRecipient({
 
   // Recorded as soon as the hash is confirmed and before any card update, so a
   // UI failure cannot make a settled payment retryable.
-  await ledger.markPaid(entryKey, paid.paymentHash);
+  if (!(await ledger.markPaid(entryKey, paid.paymentHash))) {
+    // A re-ask of this record (adopted while this turn was slow) already
+    // recorded and reported the same payment: nothing new to say or do.
+    return { status: 'skipped' };
+  }
   if (onPaid) {
     try {
       await onPaid(receiver);

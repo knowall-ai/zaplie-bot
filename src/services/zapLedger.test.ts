@@ -532,9 +532,9 @@ describe('ZapLedger durability and concurrency', () => {
     const held = setTimeout(() => fs.unlinkSync(ledger.lockPath), 200);
 
     // A settled payment must be recorded, so markPaid keeps waiting...
-    await expect(
-      ledger.markPaid(key('alice'), 'hash-alice'),
-    ).resolves.toBeUndefined();
+    await expect(ledger.markPaid(key('alice'), 'hash-alice')).resolves.toBe(
+      true,
+    );
     clearTimeout(held);
 
     await expect(ledger.get(key('alice'))).resolves.toMatchObject({

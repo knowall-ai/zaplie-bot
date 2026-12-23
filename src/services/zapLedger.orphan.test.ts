@@ -9,6 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import {
+  DEFAULT_SETTLE_LOCK_TIMEOUT_MS,
   ORPHANED_PROCESSING_AGE_MS,
   ZapLedger,
   zapCardKey,
@@ -133,7 +134,11 @@ describe('a processing record a crash left behind (issue 571)', () => {
     );
   });
 
-  test('the orphan age outlasts the settle lock wait', () => {
-    expect(ORPHANED_PROCESSING_AGE_MS).toBeGreaterThan(10 * 60 * 1000);
+  test('the orphan age outlasts everything a live turn can spend on its record', () => {
+    // The directory lookup (10 s), the payment request (25 s, counted twice
+    // for margin) and the settle lock wait: about 11 minutes at worst.
+    expect(ORPHANED_PROCESSING_AGE_MS).toBeGreaterThan(
+      10_000 + 2 * 25_000 + DEFAULT_SETTLE_LOCK_TIMEOUT_MS,
+    );
   });
 });
