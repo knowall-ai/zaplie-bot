@@ -276,12 +276,20 @@ confirmed payment becomes `paid`; a failure after the outgoing payment request
 becomes `unknown`. A failure known to occur before that request removes the
 `processing` record so the recipient can be tried again. `processing`,
 `unknown`, and `paid` records have no time-to-live: all survive restart, and a
-duplicate submit is blocked without another LNbits payment. An `unknown` zap
-that kept its request can be asked about again by the sender resubmitting the
-card, for 24 hours after the first attempt, with the same idempotency key, so
-the portal replays what happened; after that, or without a stored request, an
-operator reconciles it. Operators may repair an uncertain record only after
-reconciling it against the LNbits ledger.
+duplicate submit is blocked without another LNbits payment. A record keeps
+the request it makes (amount, memo, a digest of the sender) from the moment it
+is written. An `unknown` zap that kept its request can be asked about again by
+the sender resubmitting the card, for 24 hours after the first attempt, with
+the same idempotency key, so the portal replays what happened. So can a
+`processing` one, once it is `ORPHANED_PROCESSING_AGE_MS` (15 minutes) old,
+longer than a live turn can hold it: the bot stopped mid-payment, and the
+resubmit adopts the record as `unknown` (keeping its first attempt time) and
+re-asks it; `markPaid` accepts the adopted record, so a slow turn that comes
+back still records its payment, and reports nothing if a re-ask already did.
+A `processing` record is never adopted on an expired card, since the portal
+may never have seen its request. After the 24 hours, or without a stored
+request, an operator reconciles it. Operators may repair an uncertain record
+only after reconciling it against the LNbits ledger.
 
 Every state transition takes the exclusive `bot-zap-ledger.json.lock` lock,
 with an owner token and a five-second timeout, so processes sharing the same
@@ -942,9 +950,10 @@ and manifest packaging across local/dev environments.
   Service instance but are not a multi-instance transactional datastore.
 - The bot's durable ledger depends on a shared, durable filesystem within its
   App Service; it is not a cross-App-Service or cross-region database.
-- An `unknown` bot Zap that kept its request can be asked about again by the
-  sender resubmitting the card, for 24 hours after the first attempt, with the
-  same idempotency key. After that, or without a stored request, recovery of a
+- An `unknown` bot Zap that kept its request, or a `processing` one at least
+  15 minutes old on a card that has not expired, can be asked about again by
+  the sender resubmitting the card, for 24 hours after the first attempt, with
+  the same idempotency key. After that, or without a stored request, recovery of a
   bot Zap left `processing` or `unknown`, or of an automation reward left
   `processing` or `uncertain`, requires manual reconciliation with the LNbits
   payment ledger (and, for a reward to an unlinked recipient, the portal's

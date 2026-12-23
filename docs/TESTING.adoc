@@ -36,8 +36,18 @@ closing the gaps.
   timeout. `src/services/rewardLedger.test.ts` and
   `src/services/rewardBudget.test.ts` each pin the same startup recovery.
 - `src/commands/zapRecipient.test.ts` exercises the production transition path,
-  including safe pre-payment release, persisted unknown outcomes, and a paid
-  duplicate after restart that never invokes the payment dependency.
+  including safe pre-payment release, persisted unknown outcomes, a paid
+  duplicate after restart that never invokes the payment dependency, and a
+  slow turn whose payment a re-ask already recorded reporting nothing new.
+- `src/services/zapLedger.orphan.test.ts` pins adoption of a crash-left
+  `processing` record: only one that kept its request and is at least
+  `ORPHANED_PROCESSING_AGE_MS` old becomes `unknown` (same `at`, request and
+  card), `markPaid` accepts the adopted record, the startup log counts it as
+  re-askable, and the orphan age outlasts everything a live turn can spend.
+- `src/teamsBot.crashLeft.test.ts` drives the bot: a crash-left record is
+  re-asked with its stored request and key (paid, released, or kept
+  `unknown`); a younger one, one without a request, past the window, of
+  another sender, or on an expired card is never re-asked.
 - `src/services/recipientNotifier.test.ts` drives the notifier through a
   stand-in adapter that mimics the real pipeline (an error leaving the callback,
   or thrown by a middleware before it, goes to `onTurnError`), so a refused
@@ -263,7 +273,10 @@ Requirements live in the GitHub issues; there is no separate catalogue.
   data directory. Submit one card twice and confirm only one LNbits payment.
   Restart the bot and submit the same card again; it must remain blocked. For a
   crash exercise, stop after `processing` is durable and confirm the restarted
-  bot does not call LNbits for that recipient. Reconcile LNbits before any
+  bot does not call LNbits for that recipient at startup, nor on a resubmit
+  within 15 minutes; a resubmit after 15 minutes (within 24 hours, on a card
+  that has not expired) re-asks the portal with the same key, and the portal
+  replays its answer rather than paying again. Reconcile LNbits before any
   record or orphan-lock repair; do not delete a barrier merely to retry.
 - *Bot recipient cap:* the `send zap` card says "Select up to 3 recipients"
   ("Selecciona hasta 3 destinatarios" in a Spanish client). Pick four people
