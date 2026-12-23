@@ -19,7 +19,7 @@ interface MsalContextStub {
 }
 
 const mockUseMsal = jest.fn<MsalContextStub, []>();
-const mockAcquireIdToken = jest.fn<Promise<string>, []>();
+const mockAcquireIdToken = jest.fn<Promise<string>, [unknown?]>();
 const mockToastError = jest.fn<void, unknown[]>();
 const mockToastSuccess = jest.fn<void, unknown[]>();
 const mockGetGithubConnection = jest.fn<
@@ -43,7 +43,9 @@ jest.mock('@azure/msal-react', () => ({
 }));
 
 jest.mock('../services/adminRole', () => ({
-  acquireIdToken: () => mockAcquireIdToken(),
+  ...require('@jest/globals').jest.requireActual('../services/adminRole'),
+  acquireIdToken: (_instance: unknown, account: unknown) =>
+    mockAcquireIdToken(account),
   isZaplieAdmin: () => mockIsAdmin(),
 }));
 
@@ -424,6 +426,23 @@ describe('AutomationsComponent panel independence', () => {
     expect(container.textContent).toContain(
       'Recipient activity is unavailable right now.',
     );
+  });
+
+  test('acts as the active account, not the first cached one', async () => {
+    const first = { homeAccountId: 'account-1' };
+    const active = { homeAccountId: 'account-2' };
+    mockUseMsal.mockReturnValue({
+      instance: { getActiveAccount: () => active },
+      accounts: [first, active],
+    });
+    mockGetAutomationsStats.mockResolvedValue(emptyStats);
+
+    await renderAutomations();
+
+    expect(mockAcquireIdToken).toHaveBeenCalled();
+    for (const [account] of mockAcquireIdToken.mock.calls) {
+      expect(account).toBe(active);
+    }
   });
 
   test('drops the previous account state before the new loads settle', async () => {

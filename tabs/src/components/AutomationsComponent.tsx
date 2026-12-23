@@ -6,6 +6,10 @@ import React, {
   useState,
 } from 'react';
 import { useMsal } from '@azure/msal-react';
+import type {
+  AccountInfo,
+  IPublicClientApplication,
+} from '@azure/msal-browser';
 import styles from './AutomationsComponent.module.css';
 import {
   getAutomations,
@@ -27,7 +31,11 @@ import {
 import RewardPolicyPanel from './RewardPolicyPanel';
 import AllowancePanel from './AllowancePanel';
 import { loginRequest } from '../services/authConfig';
-import { acquireIdToken, isZaplieAdmin } from '../services/adminRole';
+import {
+  acquireIdToken,
+  isZaplieAdmin,
+  signedInAccount,
+} from '../services/adminRole';
 import {
   getGithubInstallUrl,
   getGithubConnection,
@@ -169,6 +177,14 @@ const EngagementPanel: FunctionComponent<{
   );
 };
 
+// The active account, the one the API gateway acts as (the first cached one
+// only when none is set). Typed as present, as `accounts[0]` was: MSAL refuses
+// a token for no account, and every caller handles that refusal.
+const activeAccountOf = (
+  instance: IPublicClientApplication,
+  accounts: AccountInfo[],
+): AccountInfo => signedInAccount(instance, accounts) as AccountInfo;
+
 const AutomationsComponent: FunctionComponent = () => {
   const { instance, accounts } = useMsal();
   const [repos, setRepos] = useState<string[]>([]);
@@ -204,7 +220,7 @@ const AutomationsComponent: FunctionComponent = () => {
 
   useGithubSetupReturnStatus();
 
-  const accountId = accounts[0]?.homeAccountId;
+  const accountId = activeAccountOf(instance, accounts)?.homeAccountId;
   // Read after an await to tell whether the account changed mid-flight. A ref,
   // not the closed-over `accountId`, so a handler started under the previous
   // account sees the current value rather than the one it captured.
@@ -251,7 +267,7 @@ const AutomationsComponent: FunctionComponent = () => {
   }, [accountId]);
 
   useEffect(() => {
-    const account = accounts[0];
+    const account = activeAccountOf(instance, accounts);
     if (!account) {
       return;
     }
@@ -287,7 +303,7 @@ const AutomationsComponent: FunctionComponent = () => {
     let cancelled = false;
     const load = async () => {
       try {
-        const account = accounts[0];
+        const account = activeAccountOf(instance, accounts);
         if (!account) {
           throw new Error('You need to be signed in to view automations.');
         }
@@ -323,10 +339,10 @@ const AutomationsComponent: FunctionComponent = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accounts, instance]);
 
-  const isAdmin = isZaplieAdmin(accounts[0]);
+  const isAdmin = isZaplieAdmin(activeAccountOf(instance, accounts));
 
   useEffect(() => {
-    if (!accounts[0]) {
+    if (!activeAccountOf(instance, accounts)) {
       setStatsLoading(false);
       return;
     }
@@ -341,7 +357,10 @@ const AutomationsComponent: FunctionComponent = () => {
     const loadConnections = async () => {
       let idToken: string;
       try {
-        idToken = await acquireIdToken(instance, accounts[0]);
+        idToken = await acquireIdToken(
+          instance,
+          activeAccountOf(instance, accounts),
+        );
       } catch (err) {
         if (cancelled) {
           return;
@@ -449,7 +468,10 @@ const AutomationsComponent: FunctionComponent = () => {
     const startedAs = accountId;
     setCreatingKey(true);
     try {
-      const idToken = await acquireIdToken(instance, accounts[0]);
+      const idToken = await acquireIdToken(
+        instance,
+        activeAccountOf(instance, accounts),
+      );
       const created = await createWebhookKey(idToken, label);
       // The account changed while this was in flight: putting the plaintext
       // key on screen now would show it to whoever is signed in instead.
@@ -490,7 +512,10 @@ const AutomationsComponent: FunctionComponent = () => {
   const handleRevokeKey = async (id: string) => {
     const startedAs = accountId;
     try {
-      const idToken = await acquireIdToken(instance, accounts[0]);
+      const idToken = await acquireIdToken(
+        instance,
+        activeAccountOf(instance, accounts),
+      );
       await revokeWebhookKey(idToken, id);
       const keys = await getWebhookKeys(idToken);
       if (!stillSameAccount(startedAs)) {
@@ -510,7 +535,10 @@ const AutomationsComponent: FunctionComponent = () => {
     const startedAs = accountId;
     setSaving(true);
     try {
-      const idToken = await acquireIdToken(instance, accounts[0]);
+      const idToken = await acquireIdToken(
+        instance,
+        activeAccountOf(instance, accounts),
+      );
       const data = await updateAutomations(idToken, next);
       if (!stillSameAccount(startedAs)) {
         return;
@@ -546,7 +574,7 @@ const AutomationsComponent: FunctionComponent = () => {
   };
 
   const handleInstallApp = async () => {
-    const account = accounts[0];
+    const account = activeAccountOf(instance, accounts);
     if (!account) {
       return;
     }
@@ -595,7 +623,10 @@ const AutomationsComponent: FunctionComponent = () => {
     }
     const startedAs = accountId;
     try {
-      const idToken = await acquireIdToken(instance, accounts[0]);
+      const idToken = await acquireIdToken(
+        instance,
+        activeAccountOf(instance, accounts),
+      );
       // Only the rule being edited: the server keeps the others as stored, and
       // a rule nobody saved stays unset (it pays nothing).
       const data = await updateRewardAmounts(idToken, { [key]: nextAmount });
@@ -619,7 +650,10 @@ const AutomationsComponent: FunctionComponent = () => {
     const startedAs = accountId;
     let data: RewardPolicyResponse;
     try {
-      const idToken = await acquireIdToken(instance, accounts[0]);
+      const idToken = await acquireIdToken(
+        instance,
+        activeAccountOf(instance, accounts),
+      );
       data = await updateRewardPolicy(idToken, patch);
     } catch (err) {
       throw new Error(serverMessage(err, 'Could not save the reward policy.'));
@@ -638,7 +672,10 @@ const AutomationsComponent: FunctionComponent = () => {
     const startedAs = accountId;
     let status: AllowanceStatus;
     try {
-      const idToken = await acquireIdToken(instance, accounts[0]);
+      const idToken = await acquireIdToken(
+        instance,
+        activeAccountOf(instance, accounts),
+      );
       status = await updateAllowancePolicy(idToken, patch);
     } catch (err) {
       throw new Error(
@@ -658,7 +695,10 @@ const AutomationsComponent: FunctionComponent = () => {
     overwriteDrift: boolean;
   }): Promise<AllowanceSyncResult> => {
     try {
-      const idToken = await acquireIdToken(instance, accounts[0]);
+      const idToken = await acquireIdToken(
+        instance,
+        activeAccountOf(instance, accounts),
+      );
       return await previewAllowanceSync(idToken, options);
     } catch (err) {
       throw new Error(serverMessage(err, 'Could not preview the sync.'));
@@ -675,7 +715,10 @@ const AutomationsComponent: FunctionComponent = () => {
     let result: AllowanceSyncResult;
     let idToken: string;
     try {
-      idToken = await acquireIdToken(instance, accounts[0]);
+      idToken = await acquireIdToken(
+        instance,
+        activeAccountOf(instance, accounts),
+      );
       result = await applyAllowanceSync(idToken, options);
     } catch (err) {
       throw new Error(serverMessage(err, 'Could not apply the sync.'));
@@ -691,7 +734,7 @@ const AutomationsComponent: FunctionComponent = () => {
   };
 
   const loadPeople = useCallback(async () => {
-    const account = accounts[0];
+    const account = activeAccountOf(instance, accounts);
     if (!account) {
       return [];
     }

@@ -7,6 +7,7 @@ import { clearApiCache } from '../services/wallet/cache';
 import { markSilentSignInAttempted } from '../services/silentSignIn';
 import { teamsContextQueryOptions } from '../services/teamsContextService';
 import { appUrl } from '../services/appLocation';
+import { signedInAccount } from '../services/adminRole';
 
 interface UseTeamsAuthReturn {
   isInTeams: boolean;
@@ -57,7 +58,7 @@ export const useTeamsAuth = (): UseTeamsAuthReturn => {
 
       const request = {
         postLogoutRedirectUri: appUrl('/login'),
-        account: accounts[0] || null,
+        account: signedInAccount(instance, accounts) || null,
       };
       if (isInTeams) {
         // The tab is an iframe that cannot redirect, so Teams signs out in a

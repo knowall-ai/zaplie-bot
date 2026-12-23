@@ -1,7 +1,7 @@
 import React, { FunctionComponent, useEffect, useState } from 'react';
 import { useMsal } from '@azure/msal-react';
 import styles from './ReportsComponent.module.css';
-import { acquireIdToken } from '../services/adminRole';
+import { acquireIdToken, signedInAccount } from '../services/adminRole';
 import { getReports, ReportsData } from '../services/reportsService';
 import { ToastContainer, toast } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
@@ -82,13 +82,16 @@ const ReportsComponent: FunctionComponent = () => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!accounts[0]) {
+    // The active account, the one the API gateway acts as; the first cached
+    // one only when none is set.
+    const account = signedInAccount(instance, accounts);
+    if (!account) {
       setLoading(false);
       return;
     }
     const load = async () => {
       try {
-        const idToken = await acquireIdToken(instance, accounts[0]);
+        const idToken = await acquireIdToken(instance, account);
         setData(await getReports(idToken));
       } catch (error) {
         console.error('Error fetching reports:', error);

@@ -17,11 +17,14 @@ const mockAcquireTokenSilent = jest.fn<Promise<unknown>, [unknown]>();
 // The account list must be the same object every render: RequireAuth keys its
 // effects on `accounts`, so a fresh array each call would re-run them forever.
 const accounts: unknown[] = [];
+// MSAL's active account; null leaves the first cached one as the fallback.
+let mockActiveAccount: unknown = null;
 
 jest.mock('@azure/msal-react', () => ({
   useMsal: () => ({
     instance: {
       acquireTokenSilent: (request: unknown) => mockAcquireTokenSilent(request),
+      getActiveAccount: () => mockActiveAccount,
     },
     accounts,
     inProgress: 'none',
@@ -59,6 +62,7 @@ describe('RequireAuth', () => {
     jest.clearAllMocks();
     resetCallerReadyForTests();
     accounts.length = 0;
+    mockActiveAccount = null;
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -108,6 +112,28 @@ describe('RequireAuth', () => {
     expect(container.querySelector('[data-testid="page"]')?.textContent).toBe(
       'Feed',
     );
+  });
+
+  test('provisions the active account, not the first cached one, and again when it changes', async () => {
+    const first = { localAccountId: 'first-oid' };
+    const active = { localAccountId: 'active-oid' };
+    accounts.push(first, active);
+    mockActiveAccount = active;
+    mockEnsureCurrentUser.mockResolvedValue({
+      user: { id: 'user-1' },
+      created: false,
+      createdWallets: [],
+    });
+
+    await render();
+    expect(mockEnsureCurrentUser).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="page"]')).not.toBeNull();
+
+    // Same cached accounts, another active one: that person gets their own
+    // provisioning call.
+    mockActiveAccount = first;
+    await render();
+    expect(mockEnsureCurrentUser).toHaveBeenCalledTimes(2);
   });
 
   test('provisions once per page, however many guarded routes mount', async () => {
