@@ -263,6 +263,21 @@ describe('TeamsBot re-asks a zap a crash left processing', () => {
     });
   });
 
+  test('a crash-left record on a card past its lifetime is never re-asked: the portal may never have seen it', async () => {
+    // Written a minute before the card expired, then the bot stopped before
+    // it reached the portal: a re-ask now could be the first payment, on a
+    // card that pays nobody new.
+    await crashLeft('card-571-expired', crashAge);
+    const again = submit('card-571-expired', {
+      issuedAt: Date.now() - REASK_WINDOW_MS - 60 * 1000,
+    });
+    await new TeamsBot().run(again.context);
+    expect(payZap).not.toHaveBeenCalled();
+    await expect(ledgerEntry('card-571-expired')).resolves.toMatchObject({
+      state: 'processing',
+    });
+  });
+
   test('a crash-left record without a request, or past the window, or of another sender, stays for an admin', async () => {
     await crashLeft('card-571-norequest', crashAge, null);
     await crashLeft('card-571-old', REASK_WINDOW_MS + HOUR_MS);

@@ -250,6 +250,10 @@ Never commit secrets. Every variable is in one table, `docs/DEPLOYMENT.adoc`
   `src/services/ledgerFile.ts`. A record left `processing`, `unknown` or
   `uncertain` blocks that payment until an operator reconciles it with LNbits
   (`docs/DEPLOYMENT.adoc`); never clear one just to let a retry through.
+  The exception is the sender's own resubmit of the card within 24 hours: an
+  `unknown` zap record that kept its request, or a `processing` one at least
+  15 minutes old, is asked again with the same key (see
+  `docs/SOLUTION_DESIGN.adoc`).
   At startup only, each ledger removes its own `.lock` once it is older than
   `ZAPLIE_LEDGER_STALE_LOCK_MS` (default 30 s, `0` off) and never touches a
   record; at runtime a held lock is never evicted.

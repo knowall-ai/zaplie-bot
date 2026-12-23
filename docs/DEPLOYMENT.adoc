@@ -571,7 +571,7 @@ ids), so a card stays in place while any of its records is unsettled. A
 `processing` record keeps `request` too, from the moment it is written: if the
 bot stops before it records the portal's answer, the sender's resubmit asks
 the portal again with the same key once the record is 15 minutes old, within
-24 hours of the first attempt. An
+24 hours of the first attempt, on a card that has not expired. An
 older bot build does not know these fields and refuses to start on such a
 file (`Zap ledger unsettled entry is invalid`, or `paid entry is invalid`).
 Nothing is paid while it refuses.
