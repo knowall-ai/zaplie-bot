@@ -265,8 +265,11 @@ Every change to the Zap ledger, and the claim that lets one re-ask of an
 `unknown` zap run at a time, is made under `bot-zap-ledger.json.lock`, so the
 old and new bot process of a restart or deploy never re-ask the same zap
 twice. A re-ask claim older than 15 minutes was left by a process that stopped
-mid-re-ask and is taken over; the claims file holds only ledger key digests
-and times, and need not be backed up. Still run one bot instance (no
+mid-re-ask and is taken over; the claims file
+(`bot-zap-ledger.json.reask-claims`) holds only ledger key digests and times,
+and need not be backed up. It is safe to delete with every bot process
+stopped: the next re-ask starts a new one, and the ledger itself is
+untouched. Still run one bot instance (no
 scale-out): the bot keeps conversation and user state in memory. The bot creates the data directory with mode `0700` and ledger,
 lock, and temporary files with mode `0600` on supporting filesystems.
 

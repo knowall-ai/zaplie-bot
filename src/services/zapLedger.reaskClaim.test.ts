@@ -76,8 +76,11 @@ describe('ZapLedger re-ask claim', () => {
     const storePath = newStorePath();
     await unknownZap(storePath, at);
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
-    const first = new ZapLedger({ storePath });
-    const second = new ZapLedger({ storePath });
+    // Both clocks at the claim's time: the release's write prunes expired
+    // claims, so on the real clock it would drop this one whether or not
+    // the release removed it.
+    const first = new ZapLedger({ storePath, now: () => at + 2 });
+    const second = new ZapLedger({ storePath, now: () => at + 2 });
 
     await expect(first.claimReask(key('r1'), sender, at + 1)).resolves.toEqual(
       request,
