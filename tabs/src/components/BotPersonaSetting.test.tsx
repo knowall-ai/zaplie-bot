@@ -15,8 +15,10 @@ jest.mock('@azure/msal-react', () => ({
 }));
 
 jest.mock('../services/adminRole', () => ({
-  acquireIdToken: () => mockAcquireIdToken(),
-  isZaplieAdmin: () => mockIsZaplieAdmin(),
+  ...jest.requireActual('../services/adminRole'),
+  acquireIdToken: (_instance: unknown, account: unknown) =>
+    mockAcquireIdToken(account),
+  isZaplieAdmin: (account: unknown) => mockIsZaplieAdmin(account),
 }));
 
 jest.mock('../apiService', () => ({
@@ -133,6 +135,42 @@ describe('BotPersonaSetting', () => {
     expect(container.textContent).toContain(
       'Only Zaplie admins can change the assistant persona.',
     );
+  });
+
+  test('reads the role of, and loads as, the active account', async () => {
+    // Two accounts in the MSAL cache: the active one is the second.
+    const active = { localAccountId: 'aad-2' };
+    mockUseMsal.mockReturnValue({
+      instance: { getActiveAccount: () => active },
+      accounts: [{ localAccountId: 'aad-1' }, active],
+    });
+
+    await renderSetting();
+    await eventually(() => {
+      expect(getTextArea().value).toBe('Warm and specific.');
+    });
+    expect(mockIsZaplieAdmin).toHaveBeenCalledWith(active);
+    expect(mockAcquireIdToken).toHaveBeenCalledWith(active);
+    expect(mockAcquireIdToken).not.toHaveBeenCalledWith({
+      localAccountId: 'aad-1',
+    });
+  });
+
+  test('loads once, though MSAL builds a fresh active account object on every read', async () => {
+    const instance = {
+      getActiveAccount: () => ({ localAccountId: 'aad-2' }),
+    };
+    const accounts = [{ localAccountId: 'aad-1' }, { localAccountId: 'aad-2' }];
+    mockUseMsal.mockReturnValue({ instance, accounts });
+
+    await renderSetting();
+    await eventually(() => {
+      expect(getTextArea().value).toBe('Warm and specific.');
+    });
+    for (let i = 0; i < 5; i += 1) {
+      await settle();
+    }
+    expect(mockGetBotPersona).toHaveBeenCalledTimes(1);
   });
 
   test('normalizes and saves an admin edit', async () => {

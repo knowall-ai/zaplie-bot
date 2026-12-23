@@ -13,6 +13,7 @@ import { sendZap, newIdempotencyKey } from '../services/wallet/payments';
 import { getUsers } from '../services/wallet/users';
 import { getUserWallets } from '../services/wallet/wallets';
 import { useMsal } from '@azure/msal-react';
+import { signedInAccount } from '../services/adminRole';
 import loaderGif from '../images/Loader.gif';
 import ZapIcon from '../images/ZapIcon.svg';
 import checkmarkIcon from '../images/CheckmarkCircleGreen.svg';
@@ -97,14 +98,16 @@ const SendZapsPopup: React.FC<SendZapsPopupProps> = ({ onClose }) => {
   const [paymentHash, setPaymentHash] = useState<string | null>(null);
 
   const { cache, setCache } = useCache();
-  const { accounts } = useMsal();
+  const { instance, accounts } = useMsal();
   const rewardNameContext = useContext(RewardNameContext);
   const rewardsName = rewardNameContext.rewardNameLabel;
 
   const loadUsers = useCallback(async () => {
     setIsLoadingUsers(true);
     try {
-      const account = accounts[0];
+      // The active account, the one the gateway pays from; read here, not
+      // per render, since MSAL builds a fresh object on every read.
+      const account = signedInAccount(instance, accounts);
       if (!account?.localAccountId) {
         setIsLoadingUsers(false);
         return;
@@ -162,7 +165,7 @@ const SendZapsPopup: React.FC<SendZapsPopupProps> = ({ onClose }) => {
       setIsLoadingUsers(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accounts]); // cache and setCache are from context and are stable, intentionally excluded
+  }, [instance, accounts]); // cache and setCache are from context and are stable, intentionally excluded
 
   useEffect(() => {
     void loadUsers();

@@ -2,6 +2,7 @@ import React, {
   FunctionComponent,
   useCallback,
   useEffect,
+  useMemo,
   useState,
 } from 'react';
 import { useMsal } from '@azure/msal-react';
@@ -12,7 +13,11 @@ import {
   getBotPersona,
   updateBotPersona,
 } from '../apiService';
-import { acquireIdToken, isZaplieAdmin } from '../services/adminRole';
+import {
+  acquireIdToken,
+  isZaplieAdmin,
+  signedInAccount,
+} from '../services/adminRole';
 
 // Mirrors validateBotPersona in tabs/backend/botPersona.js. The backend is
 // still the enforcement point — this only means a rule the admin can see
@@ -89,7 +94,12 @@ const serverErrorMessage = (error: unknown): string | null => {
 // the bot and are not editable here.
 const BotPersonaSetting: FunctionComponent = () => {
   const { instance, accounts } = useMsal();
-  const account = accounts[0];
+  // Memoised: MSAL builds a fresh active account object on every read, and
+  // loadPersona depends on it, so a new one each render would reload forever.
+  const account = useMemo(
+    () => signedInAccount(instance, accounts),
+    [instance, accounts],
+  );
   const isAdmin = isZaplieAdmin(account);
 
   const [persona, setPersona] = useState<string | null>(null);

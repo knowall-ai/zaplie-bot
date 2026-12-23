@@ -8,6 +8,7 @@ import { getAllowance, getUsers } from '../services/wallet/users';
 import { getUserWallets } from '../services/wallet/wallets';
 import { isFunded } from '../services/wallet/walletSelection';
 import { useMsal } from '@azure/msal-react';
+import { signedInAccount } from '../services/adminRole';
 import { RewardNameContext } from './RewardNameContext';
 import SendZapsPopup from './SendZapsPopup';
 
@@ -30,10 +31,10 @@ const WalletAllowanceCard: React.FC<AllowanceCardProps> = () => {
   const [spentSats, setSpentSats] = useState(0);
   const [showSendZapsPopup, setShowSendZapsPopup] = useState(false);
   // calculate battery
-  const { accounts } = useMsal();
+  const { instance, accounts } = useMsal();
 
   useEffect(() => {
-    const account = accounts[0];
+    const account = signedInAccount(instance, accounts);
 
     if (!account?.localAccountId) {
       return;
@@ -97,7 +98,7 @@ const WalletAllowanceCard: React.FC<AllowanceCardProps> = () => {
     };
 
     fetchAmountReceived();
-  }, [accounts]);
+  }, [instance, accounts]);
   const rewardNameContext = useContext(RewardNameContext);
   if (!rewardNameContext) {
     return null; // or handle the case where the context is not available

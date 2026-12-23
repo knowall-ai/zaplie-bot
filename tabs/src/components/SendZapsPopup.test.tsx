@@ -23,13 +23,15 @@ const mockGetUsers = jest.fn<Promise<unknown[]>, [unknown]>();
 const mockGetUserWallets = jest.fn<Promise<unknown[]>, [string]>();
 let mockKeyCounter = 0;
 
-// The account list must be the same object every render: SendZapsPopup keys
-// its load effect on `accounts`, so a fresh array each call re-runs the effect
-// forever.
-jest.mock('@azure/msal-react', () => {
-  const accounts = [{ localAccountId: 'caller-oid' }];
-  return { useMsal: () => ({ accounts }) };
-});
+// The account list and instance must be the same objects every render:
+// SendZapsPopup keys its load on them, so fresh ones each call re-run it
+// forever. MSAL's active account; null leaves the first cached one.
+const mockAccounts: unknown[] = [{ localAccountId: 'caller-oid' }];
+let mockActiveAccount: () => unknown = () => null;
+const mockInstance = { getActiveAccount: () => mockActiveAccount() };
+jest.mock('@azure/msal-react', () => ({
+  useMsal: () => ({ instance: mockInstance, accounts: mockAccounts }),
+}));
 
 jest.mock('../services/wallet/payments', () => ({
   sendZap: (...args: [string, number, string, string]) => mockSendZap(...args),
@@ -93,6 +95,8 @@ describe('SendZapsPopup idempotency key', () => {
       globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
     ).IS_REACT_ACT_ENVIRONMENT = true;
     mockKeyCounter = 0;
+    mockAccounts.splice(1);
+    mockActiveAccount = () => null;
     mockSendZap.mockReset();
     mockGetUsers.mockReset().mockResolvedValue(USERS);
     mockGetUserWallets
@@ -151,6 +155,40 @@ describe('SendZapsPopup idempotency key', () => {
   };
 
   const keysSent = () => mockSendZap.mock.calls.map(call => call[3]);
+
+  test('shows the active account balance and leaves that account out of the recipients, loading once', async () => {
+    // The second cached account is active; MSAL builds a fresh object for it
+    // on every read.
+    mockAccounts.push({ localAccountId: 'other-oid' });
+    mockActiveAccount = () => ({ localAccountId: 'other-oid' });
+    // Not a Testing Library render; the rule misfires on react-dom/client.
+    // eslint-disable-next-line testing-library/no-unnecessary-act
+    await act(async () => {
+      root.render(
+        <RewardNameContext.Provider
+          value={{
+            rewardName: 'Sats',
+            rewardNameLabel: 'Sats',
+            setRewardName: jest.fn(),
+          }}
+        >
+          <SendZapsPopup onClose={jest.fn()} />
+        </RewardNameContext.Provider>,
+      );
+    });
+    for (let i = 0; i < 5; i += 1) {
+      await flush();
+    }
+
+    expect(mockGetUserWallets).toHaveBeenCalledWith('user-2');
+    expect(mockGetUserWallets).not.toHaveBeenCalledWith('user-1');
+    const options = Array.from(container.querySelectorAll('option')).map(
+      option => option.textContent,
+    );
+    expect(options.join('|')).toContain('Caller One');
+    expect(options.join('|')).not.toContain('Recipient Two');
+    expect(mockGetUsers).toHaveBeenCalledTimes(1);
+  });
 
   test('replays the same key when the user retries after a timeout', async () => {
     mockSendZap.mockRejectedValueOnce(new Error('Request timed out'));

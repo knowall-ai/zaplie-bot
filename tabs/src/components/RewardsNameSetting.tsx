@@ -15,7 +15,11 @@ import { toast } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import { RewardNameContext } from './RewardNameContext';
 import { useMsal } from '@azure/msal-react';
-import { acquireIdToken, isZaplieAdmin } from '../services/adminRole';
+import {
+  acquireIdToken,
+  isZaplieAdmin,
+  signedInAccount,
+} from '../services/adminRole';
 
 const RewardsNameSetting: FunctionComponent = () => {
   const [isEditing, setIsEditing] = useState(false);
@@ -36,7 +40,8 @@ const RewardsNameSetting: FunctionComponent = () => {
     retry,
   } = useContext(RewardNameContext);
   const { instance, accounts } = useMsal();
-  const isAdmin = isZaplieAdmin(accounts[0]);
+  const account = signedInAccount(instance, accounts);
+  const isAdmin = isZaplieAdmin(account);
 
   // Only mirror the shared value into the field while it is untouched: a
   // provider retry resolving mid-edit would otherwise wipe the admin's typing.
@@ -64,7 +69,6 @@ const RewardsNameSetting: FunctionComponent = () => {
     setSaveError(null);
     setJustSaved(false);
     try {
-      const account = accounts[0];
       if (!account) {
         throw new Error('You need to be signed in to change the reward name.');
       }
