@@ -21,6 +21,7 @@ tsconfig.json
 /.zaplie-data/
 bot-zap-ledger.json
 bot-zap-ledger.json.lock
+bot-zap-ledger.json.reask-claims
 bot-zap-ledger.json.*.tmp
 bot-reward-ledger.json
 bot-reward-ledger.json.lock

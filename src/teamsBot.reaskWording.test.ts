@@ -329,7 +329,7 @@ describe('TeamsBot: wording and notification after a re-ask', () => {
     await bot.run(submit('card-588-ledger').context);
 
     jest
-      .spyOn(ZapLedger.prototype, 'get')
+      .spyOn(ZapLedger.prototype, 'claimReask')
       .mockRejectedValueOnce(new ZapLedgerError('Zap ledger read failed'));
     const again = submit('card-588-ledger');
     await bot.run(again.context);
