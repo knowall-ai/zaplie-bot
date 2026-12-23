@@ -299,6 +299,13 @@ transition closed after the five-second timeout until an operator follows the
 recovery procedure in `docs/DEPLOYMENT.adoc`. Recovery frees the lock, never a
 record: a `processing` or `unknown` entry left by the crash still blocks its
 recipient, and the startup log counts them for reconciliation.
+A re-ask of an `unknown` zap first claims it in
+`bot-zap-ledger.json.reask-claims`, under the same lock, so only one turn in
+any bot process asks the portal about it at a time; the claim is released in
+every outcome, and one older than `REASK_CLAIM_TTL_MS` (15 minutes), left by
+a process that stopped mid-re-ask, is taken over. The file holds only ledger
+key digests and times: it is not backed up, and it is safe to delete with the
+bot stopped.
 At startup each ledger also sweeps its own temporary files once they are older
 than an hour, so a crash between write and rename cannot accumulate snapshots. Lock,
 schema, startup-read, and persistence failures all fail closed. Writes use a

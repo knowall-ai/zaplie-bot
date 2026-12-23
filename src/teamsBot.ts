@@ -156,11 +156,6 @@ export class TeamsBot extends TeamsActivityHandler {
   // can wait for it and so a shutdown hook could drain it; never awaited on
   // the request path.
   private backgroundWork = new Set<Promise<unknown>>();
-  // Ledger keys of the `unknown` zaps a re-ask is asking about right now.
-  // While a key is claimed no other turn of this process can change that
-  // entry: a new submit cannot acquire an existing record, and only the claim
-  // holder releases or resolves it. The bot runs as one process
-  // (infra/azure.bicep); a second process would need the claim in the ledger.
 
   constructor() {
     super();

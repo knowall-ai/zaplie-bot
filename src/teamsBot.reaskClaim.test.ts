@@ -171,4 +171,26 @@ describe('TeamsBot re-ask claim across processes', () => {
       expect.stringContaining('Awesome! You sent 10'),
     );
   });
+
+  test('a re-ask that ends still unknown releases its claim, so the next resubmit asks again', async () => {
+    // The first submit and the first re-ask both leave the zap unknown.
+    jest
+      .mocked(payZap)
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'))
+      .mockRejectedValueOnce(new PaymentOutcomeUncertainError('no answer'))
+      .mockResolvedValue('hash-1');
+    const bot = new TeamsBot();
+    await bot.run(submit('card-623-twice').context);
+    await bot.run(submit('card-623-twice').context);
+    expect(payZap).toHaveBeenCalledTimes(2);
+
+    // Straight after, within the claim TTL: a claim left behind would
+    // refuse this one.
+    const again = submit('card-623-twice');
+    await bot.run(again.context);
+    expect(payZap).toHaveBeenCalledTimes(3);
+    expect(again.sendActivity).toHaveBeenCalledWith(
+      expect.stringContaining('Awesome! You sent 10'),
+    );
+  });
 });
