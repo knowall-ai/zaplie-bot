@@ -156,6 +156,23 @@ describe('BotPersonaSetting', () => {
     });
   });
 
+  test('loads once, though MSAL builds a fresh active account object on every read', async () => {
+    const instance = {
+      getActiveAccount: () => ({ localAccountId: 'aad-2' }),
+    };
+    const accounts = [{ localAccountId: 'aad-1' }, { localAccountId: 'aad-2' }];
+    mockUseMsal.mockReturnValue({ instance, accounts });
+
+    await renderSetting();
+    await eventually(() => {
+      expect(getTextArea().value).toBe('Warm and specific.');
+    });
+    for (let i = 0; i < 5; i += 1) {
+      await settle();
+    }
+    expect(mockGetBotPersona).toHaveBeenCalledTimes(1);
+  });
+
   test('normalizes and saves an admin edit', async () => {
     mockUpdateBotPersona.mockResolvedValue({ botPersona: 'Upbeat and brief.' });
 
