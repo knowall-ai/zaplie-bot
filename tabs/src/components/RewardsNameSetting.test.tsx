@@ -6,6 +6,7 @@ import { RewardNameError } from '../apiService';
 
 const mockUseMsal = jest.fn();
 const mockAcquireIdToken = jest.fn();
+const mockIsZaplieAdmin = jest.fn();
 const mockUpdateRewardName = jest.fn();
 const mockToastSuccess = jest.fn();
 const mockToastError = jest.fn();
@@ -15,8 +16,10 @@ jest.mock('@azure/msal-react', () => ({
 }));
 
 jest.mock('../services/adminRole', () => ({
-  acquireIdToken: () => mockAcquireIdToken(),
-  isZaplieAdmin: () => true,
+  ...jest.requireActual('../services/adminRole'),
+  acquireIdToken: (_instance: unknown, account: unknown) =>
+    mockAcquireIdToken(account),
+  isZaplieAdmin: (account: unknown) => mockIsZaplieAdmin(account),
 }));
 
 jest.mock('../apiService', () => ({
@@ -96,6 +99,7 @@ describe('RewardsNameSetting', () => {
     ).IS_REACT_ACT_ENVIRONMENT = true;
     jest.clearAllMocks();
     mockAcquireIdToken.mockResolvedValue('id-token');
+    mockIsZaplieAdmin.mockReturnValue(true);
     mockUseMsal.mockReturnValue({
       instance: {},
       accounts: [{ localAccountId: 'aad-1' }],
@@ -168,6 +172,46 @@ describe('RewardsNameSetting', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
       'Reward name saved.',
     );
+  });
+
+  test('checks the admin role of, and saves as, the active account', async () => {
+    // Two accounts in the MSAL cache: the active one is the second.
+    const active = { localAccountId: 'aad-2' };
+    mockUseMsal.mockReturnValue({
+      instance: { getActiveAccount: () => active },
+      accounts: [{ localAccountId: 'aad-1' }, active],
+    });
+    mockUpdateRewardName.mockResolvedValue({ rewardName: 'Points' });
+
+    await renderSetting({
+      rewardName: 'Sats',
+      rewardNameLabel: 'Sats',
+      setRewardName: jest.fn(),
+      isLoading: false,
+      error: null,
+      retry: jest.fn(),
+    });
+    expect(mockIsZaplieAdmin).toHaveBeenCalledWith(active);
+    expect(mockIsZaplieAdmin).not.toHaveBeenCalledWith({
+      localAccountId: 'aad-1',
+    });
+
+    await act(async () => {
+      getButton('Edit').click();
+    });
+    const input = container.querySelector('input');
+    if (!input) throw new Error('Reward name input was not rendered.');
+    await act(async () => {
+      setInputValue(input, 'Points');
+    });
+    await act(async () => {
+      getButton('Save').click();
+    });
+
+    await eventually(() => {
+      expect(mockUpdateRewardName).toHaveBeenCalled();
+    });
+    expect(mockAcquireIdToken).toHaveBeenCalledWith(active);
   });
 
   test('keeps a failed save visible and editable', async () => {
