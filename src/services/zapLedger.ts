@@ -44,6 +44,12 @@ export const REASK_WINDOW_MS = 24 * 60 * 60 * 1000;
 // never mistaken for an orphan. Only such a record that kept its request can
 // be re-asked from the card, like an `unknown` one.
 export const ORPHANED_PROCESSING_AGE_MS = 15 * 60 * 1000;
+// How long a re-ask claim holds (claimReask). Longer than a re-ask can take:
+// the payment request (25 s) and the settle lock wait of recording its answer
+// (10 min). A claim older than this was left by a process that stopped
+// mid-re-ask and is taken over.
+export const REASK_CLAIM_TTL_MS = 15 * 60 * 1000;
+const CLAIMS_VERSION = 1;
 const IDENTIFIER_PATTERN = /^\S{1,256}$/;
 const KEY_PART_MAX_LENGTH = 1_024;
 
@@ -321,9 +327,48 @@ const readStore = (storePath: string): ZapStore => {
   }
 };
 
+// The re-asks in flight, by ledger key: when each was claimed. Kept in a file
+// of its own beside the ledger (written under the ledger's lock), so the
+// records keep their shape and an older build ignores it.
+interface ReaskClaims {
+  version: typeof CLAIMS_VERSION;
+  claims: Record<string, number>;
+}
+
+const readClaims = (claimsPath: string): ReaskClaims => {
+  let value: unknown;
+  try {
+    value = JSON.parse(fs.readFileSync(claimsPath, 'utf8')) as unknown;
+  } catch (error) {
+    if (isErrnoException(error) && error.code === 'ENOENT') {
+      return { version: CLAIMS_VERSION, claims: {} };
+    }
+    throw new ZapLedgerError('Zap re-ask claims could not be read', error);
+  }
+  if (
+    !isRecord(value) ||
+    value.version !== CLAIMS_VERSION ||
+    !isRecord(value.claims) ||
+    Object.entries(value.claims).some(
+      ([claimKey, at]) =>
+        !HASH_PATTERN.test(claimKey) ||
+        typeof at !== 'number' ||
+        !Number.isSafeInteger(at) ||
+        at < 0,
+    )
+  ) {
+    throw new ZapLedgerError('Zap re-ask claims are invalid');
+  }
+  return {
+    version: CLAIMS_VERSION,
+    claims: { ...(value.claims as Record<string, number>) },
+  };
+};
+
 export class ZapLedger {
   readonly storePath: string;
   readonly lockPath: string;
+  readonly claimsPath: string;
   private readonly lockTimeoutMs: number;
   private readonly settleLockTimeoutMs: number;
   private readonly retentionMs: number;
@@ -333,6 +378,7 @@ export class ZapLedger {
   constructor(options: ZapLedgerOptions = {}) {
     this.storePath = options.storePath ?? resolveZapLedgerStorePath();
     this.lockPath = `${this.storePath}.lock`;
+    this.claimsPath = `${this.storePath}.reask-claims`;
     const lockRetryMs = validateDuration(
       ZapLedgerError,
       'Zap ledger lock retry duration',
@@ -530,6 +576,53 @@ export class ZapLedger {
     });
   }
 
+  // Claims the re-ask of an `unknown` zap for this caller, across every bot
+  // process sharing the ledger: resolves its stored request when the entry is
+  // `unknown`, kept its request, belongs to this sender, is inside the re-ask
+  // window at `now`, and no live claim (younger than REASK_CLAIM_TTL_MS) holds
+  // it; otherwise undefined, and nothing is claimed. Decided under the ledger
+  // lock, on the store as it is then. The caller releases the claim
+  // (releaseReaskClaim) once the re-ask is over.
+  async claimReask(
+    key: string,
+    senderDigest: string,
+    now: number = this.timestamp(),
+  ): Promise<ZapRequest | undefined> {
+    this.validateKey(key);
+    return this.withStoreLock(async () => {
+      const entry = readStore(this.storePath).records[key];
+      if (
+        entry?.state !== 'unknown' ||
+        entry.request === undefined ||
+        entry.request.senderDigest !== senderDigest ||
+        now - entry.at > REASK_WINDOW_MS
+      ) {
+        return undefined;
+      }
+      const store = readClaims(this.claimsPath);
+      const claimedAt = store.claims[key];
+      if (claimedAt !== undefined && now - claimedAt <= REASK_CLAIM_TTL_MS) {
+        return undefined;
+      }
+      store.claims[key] = now;
+      await this.writeClaims(store, now);
+      return { ...entry.request };
+    });
+  }
+
+  // Ends this caller's re-ask claim, whatever the re-ask's outcome.
+  async releaseReaskClaim(key: string): Promise<void> {
+    this.validateKey(key);
+    await this.withStoreLock(async () => {
+      const store = readClaims(this.claimsPath);
+      if (store.claims[key] === undefined) {
+        return;
+      }
+      delete store.claims[key];
+      await this.writeClaims(store, this.timestamp());
+    });
+  }
+
   // The portal, asked again with the same key, confirmed an `unknown` zap was
   // paid. Resolves true only when this call wrote the record, so only that
   // turn reports the payment and notifies the recipient:
@@ -673,6 +766,19 @@ export class ZapLedger {
       }
     }
     return store;
+  }
+
+  // Expired claims are dropped on every write, so the file stays small.
+  private async writeClaims(store: ReaskClaims, now: number): Promise<void> {
+    for (const [claimKey, at] of Object.entries(store.claims)) {
+      if (now - at > REASK_CLAIM_TTL_MS) {
+        delete store.claims[claimKey];
+      }
+    }
+    await writeAtomically(
+      { ...this.file, storePath: this.claimsPath },
+      `${JSON.stringify(store, null, 2)}\n`,
+    );
   }
 
   private async writeStore(store: ZapStore): Promise<void> {

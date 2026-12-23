@@ -162,7 +162,6 @@ export class TeamsBot extends TeamsActivityHandler {
   // entry: a new submit cannot acquire an existing record, and only the claim
   // holder releases or resolves it. The bot runs as one process
   // (infra/azure.bicep); a second process would need the claim in the ledger.
-  private readonly reasksInFlight = new Set<string>();
 
   constructor() {
     super();
@@ -999,10 +998,11 @@ export class TeamsBot extends TeamsActivityHandler {
    * Asks the portal again about a zap an earlier submit left `unknown`: the
    * request the ledger holds and the same idempotency key, so the portal
    * replays what happened and never pays twice. One re-ask per entry at a
-   * time (reasksInFlight), deciding on a fresh ledger read taken right before
-   * the request: an entry that was settled, released or replaced meanwhile,
-   * belongs to another sender or has left the window is `already`, and the
-   * portal is not asked. Paid moves the entry to paid (`already` when another
+   * time across every bot process sharing the ledger (the ledger's re-ask
+   * claim, decided under its lock right before the request): an entry that is
+   * being re-asked, was settled, released or replaced meanwhile, belongs to
+   * another sender or has left the window is `already`, and the portal is not
+   * asked. Paid moves the entry to paid (`already` when another
    * turn recorded it first: only one turn reports a payment); not paid
    * releases it for a new submit; anything else leaves it unknown. A local
    * refusal before the request (a plain error or PaymentNotAttemptedError,
@@ -1023,32 +1023,25 @@ export class TeamsBot extends TeamsActivityHandler {
       console.error(`Could not look up ${recipientId} for a re-ask.`, error);
     }
     const label = receiver?.displayName || `User ID: ${recipientId}`;
-    if (this.reasksInFlight.has(entryKey)) {
+    let request: ZapRequest | undefined;
+    try {
+      request = await this.zapLedger.claimReask(
+        entryKey,
+        senderDigest,
+        Date.now(),
+      );
+    } catch (error) {
+      // The portal is not asked: the entry stays as the ledger has it.
+      console.error(
+        `Re-ask for ${recipientId} could not read the ledger.`,
+        error,
+      );
+      return { status: 'unknown', label, reached: false };
+    }
+    if (request === undefined) {
       return { status: 'already', label };
     }
-    this.reasksInFlight.add(entryKey);
     try {
-      let entry: Awaited<ReturnType<ZapLedger['get']>>;
-      try {
-        entry = await this.zapLedger.get(entryKey);
-      } catch (error) {
-        // The portal is not asked: the entry stays as the ledger has it.
-        console.error(
-          `Re-ask for ${recipientId} could not read the ledger.`,
-          error,
-        );
-        return { status: 'unknown', label, reached: false };
-      }
-      if (
-        entry?.state !== 'unknown' ||
-        entry.request === undefined ||
-        entry.request.senderDigest !== senderDigest ||
-        Date.now() - entry.at > REASK_WINDOW_MS
-      ) {
-        return { status: 'already', label };
-      }
-      // No await between the read above and this request.
-      const { request } = entry;
       let paymentHash: string;
       try {
         paymentHash = await payZap({
@@ -1078,7 +1071,14 @@ export class TeamsBot extends TeamsActivityHandler {
         ? { status: 'paid', label, receiver, request }
         : { status: 'already', label };
     } finally {
-      this.reasksInFlight.delete(entryKey);
+      // A claim left behind (this write failing) expires on its own after
+      // REASK_CLAIM_TTL_MS; the outcome above stands either way.
+      await this.zapLedger.releaseReaskClaim(entryKey).catch(error => {
+        console.error(
+          `Re-ask claim for ${recipientId} could not be released.`,
+          error,
+        );
+      });
     }
   }
 
