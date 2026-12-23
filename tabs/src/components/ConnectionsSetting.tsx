@@ -2,6 +2,7 @@ import React, {
   FunctionComponent,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -10,6 +11,7 @@ import connectionStyles from './connections.module.css';
 import GithubIcon from '../images/GitHub.svg';
 import CheckmarkIcon from '../images/CheckmarkCircleGreen.svg';
 import { loginRequest } from '../services/authConfig';
+import { signedInAccount } from '../services/adminRole';
 import {
   getMyIdentities,
   getGithubAuthorizeUrl,
@@ -55,7 +57,13 @@ const useGithubReturnStatus = () => {
 
 const ConnectionsSetting: FunctionComponent = () => {
   const { instance, accounts } = useMsal();
-  const account = accounts[0];
+  // The active account, the one the API gateway acts as (the first cached one
+  // only when none is set). Memoised on what useMsal returns, as
+  // `accounts[0]` was, so the effects below do not re-run on every render.
+  const account = useMemo(
+    () => signedInAccount(instance, accounts),
+    [instance, accounts],
+  );
   const [identities, setIdentities] = useState<LinkedIdentity[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);

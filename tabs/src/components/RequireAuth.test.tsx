@@ -17,11 +17,24 @@ const mockAcquireTokenSilent = jest.fn<Promise<unknown>, [unknown]>();
 // The account list must be the same object every render: RequireAuth keys its
 // effects on `accounts`, so a fresh array each call would re-run them forever.
 const accounts: unknown[] = [];
+// MSAL's active account; null leaves the first cached one as the fallback.
+let mockActiveAccount: unknown = null;
+// The callback RequireAuth registers for MSAL events, if any.
+let mockEventCallback: ((message: { eventType: string }) => void) | null = null;
+const mockRemoveEventCallback = jest.fn();
 
 jest.mock('@azure/msal-react', () => ({
   useMsal: () => ({
     instance: {
       acquireTokenSilent: (request: unknown) => mockAcquireTokenSilent(request),
+      getActiveAccount: () => mockActiveAccount,
+      addEventCallback: (
+        callback: (message: { eventType: string }) => void,
+      ) => {
+        mockEventCallback = callback;
+        return 'callback-1';
+      },
+      removeEventCallback: (id: string) => mockRemoveEventCallback(id),
     },
     accounts,
     inProgress: 'none',
@@ -59,6 +72,8 @@ describe('RequireAuth', () => {
     jest.clearAllMocks();
     resetCallerReadyForTests();
     accounts.length = 0;
+    mockActiveAccount = null;
+    mockEventCallback = null;
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -108,6 +123,72 @@ describe('RequireAuth', () => {
     expect(container.querySelector('[data-testid="page"]')?.textContent).toBe(
       'Feed',
     );
+  });
+
+  test('provisions the active account, not the first cached one, and again when it changes', async () => {
+    const first = { localAccountId: 'first-oid' };
+    const active = { localAccountId: 'active-oid' };
+    accounts.push(first, active);
+    mockActiveAccount = active;
+    mockEnsureCurrentUser.mockResolvedValue({
+      user: { id: 'user-1' },
+      created: false,
+      createdWallets: [],
+    });
+
+    await render();
+    expect(mockEnsureCurrentUser).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="page"]')).not.toBeNull();
+
+    // Same cached accounts, another active one: that person gets their own
+    // provisioning call.
+    mockActiveAccount = first;
+    await render();
+    expect(mockEnsureCurrentUser).toHaveBeenCalledTimes(2);
+  });
+
+  test('an active-account switch in another tab unmounts the page and provisions the new account, with no other render', async () => {
+    const first = { localAccountId: 'first-oid' };
+    const second = { localAccountId: 'second-oid' };
+    accounts.push(first, second);
+    mockActiveAccount = second;
+    let settle: (value: unknown) => void = () => undefined;
+    mockEnsureCurrentUser
+      .mockResolvedValueOnce({
+        user: { id: 'user-2' },
+        created: false,
+        createdWallets: [],
+      })
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          settle = resolve;
+        }),
+      );
+
+    await render();
+    expect(container.querySelector('[data-testid="page"]')).not.toBeNull();
+
+    // Another tab makes `first` active: MSAL announces it, and useMsal itself
+    // does not re-render for it.
+    mockActiveAccount = first;
+    await act(async () => {
+      mockEventCallback?.({ eventType: 'msal:activeAccountChanged' });
+    });
+    await flush();
+    expect(mockEnsureCurrentUser).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-testid="page"]')).toBeNull();
+
+    await act(async () => {
+      settle({ user: { id: 'user-1' }, created: false, createdWallets: [] });
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="page"]')).not.toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+    expect(mockRemoveEventCallback).toHaveBeenCalledWith('callback-1');
+    root = createRoot(container);
   });
 
   test('provisions once per page, however many guarded routes mount', async () => {

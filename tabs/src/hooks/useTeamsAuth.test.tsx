@@ -234,6 +234,30 @@ describe('useTeamsAuth', () => {
     }
   });
 
+  test('signs out the active account, not the first cached one', async () => {
+    const first = { homeAccountId: 'first' };
+    const active = { homeAccountId: 'active' };
+    mockUseMsal.mockReturnValue({
+      instance: {
+        logoutPopup: mockLogoutPopup,
+        logoutRedirect: mockLogoutRedirect,
+        getActiveAccount: () => active,
+      },
+      accounts: [first, active],
+      inProgress: InteractionStatus.None,
+    } as unknown as ReturnType<typeof useMsal>);
+    const button = await mountHost('web');
+
+    await act(async () => {
+      button.click();
+    });
+
+    expect(mockLogoutRedirect).toHaveBeenCalledWith({
+      postLogoutRedirectUri: `${window.location.origin}/login`,
+      account: active,
+    });
+  });
+
   test('Teams signs out in a popup, because the tab is an iframe', async () => {
     const button = await mountHost('teams');
 

@@ -3,6 +3,7 @@ import { useMsal } from '@azure/msal-react';
 import { loginRequest } from '../services/authConfig';
 import { useNavigate } from 'react-router-dom';
 import { ensureCurrentUser } from '../services/wallet/users';
+import { useActiveAccount } from '../hooks/useActiveAccount';
 import { logger } from '../utils/logger';
 
 // One provisioning call per signed-in account per page load, shared by every
@@ -38,7 +39,10 @@ const RequireAuth = ({ children }: { children: ReactElement }) => {
   const navigate = useNavigate();
   const [readyFor, setReadyFor] = useState<string | null>(null);
   // MSAL's homeAccountId is stable across tokens; localAccountId is the oid.
-  const account = accounts[0];
+  // The active account, the one the API gateway acts as; the first cached
+  // one only when none is set. Kept current when another tab switches it, so
+  // the previous account's page unmounts and the new one is provisioned.
+  const account = useActiveAccount();
   const accountKey = account
     ? account.homeAccountId || account.localAccountId || ''
     : '';

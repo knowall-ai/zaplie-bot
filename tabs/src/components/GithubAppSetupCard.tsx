@@ -3,7 +3,7 @@ import { useMsal } from '@azure/msal-react';
 import axios from 'axios';
 import { toast } from 'react-toastify';
 import styles from './AutomationsComponent.module.css';
-import { acquireIdToken } from '../services/adminRole';
+import { acquireIdToken, signedInAccount } from '../services/adminRole';
 import {
   getGithubSetupStatus,
   GithubSetupStatus,
@@ -67,7 +67,7 @@ const GithubAppSetupCard: FunctionComponent<{
     }, STATUS_TIMEOUT_MS);
     const load = async () => {
       try {
-        const account = accounts[0];
+        const account = signedInAccount(instance, accounts);
         if (!account) {
           return;
         }
@@ -104,7 +104,7 @@ const GithubAppSetupCard: FunctionComponent<{
   }, []);
 
   const handleCreate = async () => {
-    const account = accounts[0];
+    const account = signedInAccount(instance, accounts);
     if (!account) {
       return;
     }
