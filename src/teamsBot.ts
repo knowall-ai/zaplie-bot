@@ -19,6 +19,7 @@ import {
   buildZapReceiptCard,
 } from './commands/sendZapCommand';
 import {
+  ORPHANED_PROCESSING_AGE_MS,
   REASK_WINDOW_MS,
   ZapLedger,
   zapCardKey,
@@ -309,10 +310,57 @@ export class TeamsBot extends TeamsActivityHandler {
           // with that request and key. The amount and memo on this card are
           // never used for them. An older unknown record is neither: it stays
           // for an admin.
-          const earlier = await this.zapLedger.getMany(
+          let earlier = await this.zapLedger.getMany(
             receiverIds.map(id => keyFor(id)),
           );
           const now = Date.now();
+          // The card's age, from the first record the bot itself wrote for it
+          // and from the time the bot stamped on the card when it built it. A
+          // card kept in place after a partial payment can be pressed much
+          // later; once it is older than the re-ask window it pays nobody new,
+          // because a `paid` record does not live for ever and the portal
+          // forgets its keys too. The stamp covers a card whose records were
+          // pruned. It comes back through the client, so it is not proof:
+          // forging it only lets a sender pay again from their own wallet,
+          // which a new card does anyway. A card without the stamp (built
+          // before it existed) keeps the ledger rule alone. Re-asks of
+          // `unknown` records do not depend on it. Read before adoption, which
+          // keeps each record's `at`, so the answer is the same after it.
+          const firstRecordedAt = Math.min(
+            ...Array.from(earlier.values(), entry => entry.at),
+          );
+          const issuedAt: unknown = context.activity.value.issuedAt;
+          const cardExpired =
+            (earlier.size > 0 && now - firstRecordedAt > REASK_WINDOW_MS) ||
+            (typeof issuedAt === 'number' &&
+              Number.isFinite(issuedAt) &&
+              now - issuedAt > REASK_WINDOW_MS);
+          // A `processing` record of this sender, inside the re-ask window,
+          // that no live turn can still hold: the bot stopped mid-payment. It
+          // kept its request, so it becomes `unknown` and is re-asked below
+          // like one (https://github.com/knowall-ai/zaplie-bot/issues/571).
+          // Not on an expired card: the portal may never have seen that
+          // request, so its re-ask could be a first payment, and an expired
+          // card pays nobody new.
+          const orphans = receiverIds.filter(id => {
+            const entry = earlier.get(keyFor(id));
+            const age = now - (entry?.at ?? 0);
+            return (
+              entry?.state === 'processing' &&
+              entry.request?.senderDigest === senderDigest &&
+              age >= ORPHANED_PROCESSING_AGE_MS &&
+              age <= REASK_WINDOW_MS &&
+              !cardExpired
+            );
+          });
+          if (orphans.length > 0) {
+            for (const id of orphans) {
+              await this.zapLedger.adoptOrphanedProcessing(keyFor(id));
+            }
+            earlier = await this.zapLedger.getMany(
+              receiverIds.map(id => keyFor(id)),
+            );
+          }
           const pendingReceiverIds = receiverIds.filter(
             id => !earlier.has(keyFor(id)),
           );
@@ -325,26 +373,6 @@ export class TeamsBot extends TeamsActivityHandler {
               ? [{ id, request: entry.request, at: entry.at }]
               : [];
           });
-          // The card's age, from the first record the bot itself wrote for it
-          // and from the time the bot stamped on the card when it built it. A
-          // card kept in place after a partial payment can be pressed much
-          // later; once it is older than the re-ask window it pays nobody new,
-          // because a `paid` record does not live for ever and the portal
-          // forgets its keys too. The stamp covers a card whose records were
-          // pruned. It comes back through the client, so it is not proof:
-          // forging it only lets a sender pay again from their own wallet,
-          // which a new card does anyway. A card without the stamp (built
-          // before it existed) keeps the ledger rule alone. Re-asks do not
-          // depend on it.
-          const firstRecordedAt = Math.min(
-            ...Array.from(earlier.values(), entry => entry.at),
-          );
-          const issuedAt: unknown = context.activity.value.issuedAt;
-          const cardExpired =
-            (earlier.size > 0 && now - firstRecordedAt > REASK_WINDOW_MS) ||
-            (typeof issuedAt === 'number' &&
-              Number.isFinite(issuedAt) &&
-              now - issuedAt > REASK_WINDOW_MS);
           const handledSubmitMessage = async () =>
             (await hasUncertainRecipientOutcome(
               this.zapLedger,
