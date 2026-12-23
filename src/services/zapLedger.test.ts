@@ -857,7 +857,7 @@ describe('ZapLedger startup lock recovery', () => {
       'holds 2 `processing` or `unknown` record(s) to reconcile by hand with LNbits',
     );
     expect(line).toContain(
-      '1 `unknown` record(s) with a stored request, which the sender can resubmit within 24 hours',
+      '1 `unknown` or crash-left `processing` record(s) with a stored request, which the sender can resubmit within 24 hours',
     );
     expect(line).toContain('docs/DEPLOYMENT.adoc');
     // One line, no keys: the record keys are digests of Teams identifiers.
@@ -884,7 +884,9 @@ describe('ZapLedger startup lock recovery', () => {
     expect(line).toContain(
       'holds 1 `processing` or `unknown` record(s) to reconcile by hand with LNbits',
     );
-    expect(line).toContain('0 `unknown` record(s) with a stored request');
+    expect(line).toContain(
+      '0 `unknown` or crash-left `processing` record(s) with a stored request',
+    );
   });
 
   test('a store with only paid records logs nothing at startup', async () => {

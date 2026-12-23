@@ -19,8 +19,9 @@ export interface RecipientDeps {
   getReceiver: () => Promise<ZapRecipient | null>;
   validateReceiver?: (receiver: ZapRecipient) => RecipientFailure | null;
   pay: (receiver: ZapRecipient) => Promise<{ paymentHash: string }>;
-  // What was asked (amount, memo, sender digest), kept with an `unknown`
-  // entry so a resubmit can ask the portal again with exactly that request.
+  // What was asked (amount, memo, sender digest), kept with the entry from
+  // the start, so a resubmit can ask the portal again with exactly that
+  // request after an unknown answer or a crash mid-payment.
   request?: ZapRequest;
   // The card's key (zapCardKey), kept on the record.
   card?: string;
@@ -121,7 +122,7 @@ export async function processZapRecipient({
   request,
   card,
 }: RecipientDeps): Promise<RecipientOutcome> {
-  if (!(await ledger.tryAcquire(entryKey, card))) {
+  if (!(await ledger.tryAcquire(entryKey, card, request))) {
     return { status: 'skipped' };
   }
 

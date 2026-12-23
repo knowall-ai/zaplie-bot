@@ -19,6 +19,7 @@ import {
   buildZapReceiptCard,
 } from './commands/sendZapCommand';
 import {
+  ORPHANED_PROCESSING_AGE_MS,
   REASK_WINDOW_MS,
   ZapLedger,
   zapCardKey,
@@ -310,9 +311,31 @@ export class TeamsBot extends TeamsActivityHandler {
           // with that request and key. The amount and memo on this card are
           // never used for them. An older unknown record is neither: it stays
           // for an admin.
-          const earlier = await this.zapLedger.getMany(
+          let earlier = await this.zapLedger.getMany(
             receiverIds.map(id => keyFor(id)),
           );
+          // A `processing` record of this sender, inside the re-ask window,
+          // that no live turn can still hold: the bot stopped mid-payment. It
+          // kept its request, so it becomes `unknown` and is re-asked below
+          // like one (https://github.com/knowall-ai/zaplie-bot/issues/571).
+          const orphans = receiverIds.filter(id => {
+            const entry = earlier.get(keyFor(id));
+            const age = Date.now() - (entry?.at ?? 0);
+            return (
+              entry?.state === 'processing' &&
+              entry.request?.senderDigest === senderDigest &&
+              age >= ORPHANED_PROCESSING_AGE_MS &&
+              age <= REASK_WINDOW_MS
+            );
+          });
+          if (orphans.length > 0) {
+            for (const id of orphans) {
+              await this.zapLedger.adoptOrphanedProcessing(keyFor(id));
+            }
+            earlier = await this.zapLedger.getMany(
+              receiverIds.map(id => keyFor(id)),
+            );
+          }
           const now = Date.now();
           const pendingReceiverIds = receiverIds.filter(
             id => !earlier.has(keyFor(id)),
