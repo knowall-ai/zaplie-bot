@@ -4,12 +4,14 @@ import { InteractionStatus } from '@azure/msal-browser';
 import { Link } from 'react-router-dom';
 import styles from './HeaderComponent.module.css';
 import { useTeamsAuth } from '../hooks/useTeamsAuth';
+import { useActiveAccount } from '../hooks/useActiveAccount';
 import NavigationLinks from './NavigationLinks';
 import SiteLink from './SiteLink';
 
 const HeaderComponent: React.FC = () => {
-  const { accounts, inProgress } = useMsal();
-  const account = useAccount(accounts[0] || {});
+  const { inProgress } = useMsal();
+  // The active account: the one useTeamsAuth signs out, so the menu names it.
+  const account = useAccount(useActiveAccount() || {});
   const isAuthenticated = useIsAuthenticated();
   const [userName, setUserName] = useState<string>('');
   const [userEmail, setUserEmail] = useState<string>('');

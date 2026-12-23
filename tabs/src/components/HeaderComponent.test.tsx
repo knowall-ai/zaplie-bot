@@ -110,6 +110,33 @@ describe('HeaderComponent', () => {
   const siteLink = () =>
     container.querySelector<HTMLAnchorElement>('a[href="https://getzapl.ie"]');
 
+  test('the user menu names the active account, the one Sign Out acts on', async () => {
+    const first = { name: 'First Person', username: 'first@example.test' };
+    mockUseMsal.mockReturnValue({
+      instance: { getActiveAccount: () => account },
+      accounts: [first, account],
+      inProgress: InteractionStatus.None,
+    } as unknown as ReturnType<typeof useMsal>);
+    mockUseAccount.mockImplementation(
+      identifiers => identifiers as ReturnType<typeof useAccount>,
+    );
+    mockUseIsAuthenticated.mockReturnValue(true);
+    mockUseTeamsAuth.mockReturnValue({
+      isInTeams: false,
+      isTeamsInitializing: false,
+      handleLogout: jest.fn(async () => undefined),
+      isLoggingOut: false,
+    });
+    await act(async () => {
+      mountHeader();
+    });
+
+    expect(
+      container.querySelector('[aria-label="User menu for Alice Example"]'),
+    ).not.toBeNull();
+    expect(container.textContent).not.toContain('First Person');
+  });
+
   test('signed in, the link back to the website sits beside the wordmark', async () => {
     await renderHeader({ signedIn: true });
 
