@@ -634,7 +634,11 @@ per-request via HTTP Basic auth plus `siteURL`/`adminkey` query parameters.
   own Allowance wallet history for its rows. Each zap carries an
   `extra` object `{ tag: 'zap', from, to }` where `from`/`to` are
   `{ id, name, user, displayName }` projections, never wallet objects or
-  credentials
+  credentials. `/payments` (`tabs/backend/walletRoutes.js`) serves every zap
+  record in the tenant, memos included, to anyone signed in who is in the
+  people directory (`assertCaller`), not only to the two people in a zap.
+  That is intended: the Feed shows the whole team's zaps. A memo is therefore
+  visible to everyone in Zaplie
 
 | Reward label ("Sats")
 | `data.json` under `ZAPLIE_DATA_DIR`
