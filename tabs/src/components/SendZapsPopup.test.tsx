@@ -8,7 +8,7 @@ import {
   jest,
   test,
 } from '@jest/globals';
-import SendZapsPopup from './SendZapsPopup';
+import SendZapsPopup, { RECIPIENT_SELECT_TEST_ID } from './SendZapsPopup';
 import { RewardNameContext } from './RewardNameContext';
 
 interface PaymentResult {
@@ -87,7 +87,7 @@ const byText = (container: HTMLElement, text: string) =>
   );
 
 // The recipient select by its test id: the value select has options too (CodeRabbit on PR 644).
-const RECIPIENT_SELECT = '[data-testid="zap-recipient-select"]';
+const RECIPIENT_SELECT = `[data-testid="${RECIPIENT_SELECT_TEST_ID}"]`;
 
 describe('SendZapsPopup idempotency key', () => {
   let container: HTMLElement;
