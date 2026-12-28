@@ -47,6 +47,9 @@ const TERMINAL_ZAP_ERRORS = [
   /already used for another zap/i,
 ];
 
+// The recipient select's test id, shared with the tests.
+export const RECIPIENT_SELECT_TEST_ID = 'zap-recipient-select';
+
 export const BALANCE_UNAVAILABLE_ERROR =
   'Your allowance balance is unavailable, so zaps cannot be sent right now.';
 
@@ -341,7 +344,7 @@ const SendZapsPopup: React.FC<SendZapsPopupProps> = ({ onClose }) => {
               <div className={styles.formColumn}>
                 <div className={styles.formGroup}>
                   <select
-                    data-testid="zap-recipient-select"
+                    data-testid={RECIPIENT_SELECT_TEST_ID}
                     value={selectedUser}
                     onChange={e => handleUserSelect(e.target.value)}
                     className={styles.select}
