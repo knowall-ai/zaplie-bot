@@ -7,6 +7,8 @@ import { RewardNameError } from '../apiService';
 const mockUseMsal = jest.fn();
 const mockAcquireIdToken = jest.fn();
 const mockIsZaplieAdmin = jest.fn();
+// The reward-name field by its test id, not DOM order (CodeRabbit on PR 644).
+const REWARD_NAME_INPUT = '[data-testid="reward-name-input"]';
 const mockUpdateRewardName = jest.fn();
 const mockToastSuccess = jest.fn();
 const mockToastError = jest.fn();
@@ -153,7 +155,7 @@ describe('RewardsNameSetting', () => {
     await act(async () => {
       getButton('Edit').click();
     });
-    const input = container.querySelector('input');
+    const input = container.querySelector<HTMLInputElement>(REWARD_NAME_INPUT);
     if (!input) throw new Error('Reward name input was not rendered.');
     await act(async () => {
       setInputValue(input, '  Points  ');
@@ -199,7 +201,7 @@ describe('RewardsNameSetting', () => {
     await act(async () => {
       getButton('Edit').click();
     });
-    const input = container.querySelector('input');
+    const input = container.querySelector<HTMLInputElement>(REWARD_NAME_INPUT);
     if (!input) throw new Error('Reward name input was not rendered.');
     await act(async () => {
       setInputValue(input, 'Points');
@@ -209,7 +211,10 @@ describe('RewardsNameSetting', () => {
     });
 
     await eventually(() => {
-      expect(mockUpdateRewardName).toHaveBeenCalled();
+      expect(mockUpdateRewardName).toHaveBeenCalledWith(
+        expect.anything(),
+        'Points',
+      );
     });
     expect(mockAcquireIdToken).toHaveBeenCalledWith(active);
   });
@@ -238,12 +243,18 @@ describe('RewardsNameSetting', () => {
       );
     });
     expect(
-      (container.querySelector('input') as HTMLInputElement).disabled,
+      (
+        container.querySelector<HTMLInputElement>(
+          REWARD_NAME_INPUT,
+        ) as HTMLInputElement
+      ).disabled,
     ).toBe(false);
     expect(mockToastError).toHaveBeenCalledWith('Error updating reward name.');
     // A failed request is not an invalid name, so the field is not flagged.
     expect(
-      container.querySelector('input')?.getAttribute('aria-invalid'),
+      container
+        .querySelector<HTMLInputElement>(REWARD_NAME_INPUT)
+        ?.getAttribute('aria-invalid'),
     ).toBeNull();
   });
 
@@ -262,7 +273,7 @@ describe('RewardsNameSetting', () => {
     await act(async () => {
       getButton('Edit').click();
     });
-    const input = container.querySelector('input');
+    const input = container.querySelector<HTMLInputElement>(REWARD_NAME_INPUT);
     if (!input) throw new Error('Reward name input was not rendered.');
     await act(async () => {
       setInputValue(input, '\tZaps');
@@ -293,7 +304,7 @@ describe('RewardsNameSetting', () => {
     await act(async () => {
       getButton('Edit').click();
     });
-    const input = container.querySelector('input');
+    const input = container.querySelector<HTMLInputElement>(REWARD_NAME_INPUT);
     if (!input) throw new Error('Reward name input was not rendered.');
     await act(async () => {
       setInputValue(input, '   ');
@@ -322,7 +333,7 @@ describe('RewardsNameSetting', () => {
     await act(async () => {
       getButton('Edit').click();
     });
-    const input = container.querySelector('input');
+    const input = container.querySelector<HTMLInputElement>(REWARD_NAME_INPUT);
     if (!input) throw new Error('Reward name input was not rendered.');
     await act(async () => {
       setInputValue(input, 'Karma');
@@ -338,7 +349,9 @@ describe('RewardsNameSetting', () => {
       retry: jest.fn(),
     });
 
-    expect(container.querySelector('input')?.value).toBe('Karma');
+    expect(
+      container.querySelector<HTMLInputElement>(REWARD_NAME_INPUT)?.value,
+    ).toBe('Karma');
   });
 
   test('shows why a reward name was refused instead of the generic retry', async () => {
@@ -369,11 +382,17 @@ describe('RewardsNameSetting', () => {
     });
     expect(setRewardName).not.toHaveBeenCalled();
     expect(
-      (container.querySelector('input') as HTMLInputElement).disabled,
+      (
+        container.querySelector<HTMLInputElement>(
+          REWARD_NAME_INPUT,
+        ) as HTMLInputElement
+      ).disabled,
     ).toBe(false);
-    expect(container.querySelector('input')?.getAttribute('aria-invalid')).toBe(
-      'true',
-    );
+    expect(
+      container
+        .querySelector<HTMLInputElement>(REWARD_NAME_INPUT)
+        ?.getAttribute('aria-invalid'),
+    ).toBe('true');
   });
 
   test('counts the characters left while editing, past the limit too', async () => {
@@ -393,7 +412,7 @@ describe('RewardsNameSetting', () => {
       container.querySelector('#reward-name-count')?.textContent;
     expect(count()).toBe('28 characters left');
 
-    const input = container.querySelector('input');
+    const input = container.querySelector<HTMLInputElement>(REWARD_NAME_INPUT);
     if (!input) throw new Error('Reward name input was not rendered.');
     // An emoji is one character, as the backend counts it.
     await act(async () => {
