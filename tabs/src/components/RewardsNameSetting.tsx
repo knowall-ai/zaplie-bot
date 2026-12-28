@@ -21,6 +21,9 @@ import {
   signedInAccount,
 } from '../services/adminRole';
 
+// The reward-name input's test id, shared with the tests.
+export const REWARD_NAME_INPUT_TEST_ID = 'reward-name-input';
+
 const RewardsNameSetting: FunctionComponent = () => {
   const [isEditing, setIsEditing] = useState(false);
   const [currency, setCurrency] = useState('');
@@ -134,7 +137,7 @@ const RewardsNameSetting: FunctionComponent = () => {
             <div className={styles.inputRow}>
               <input
                 id="reward-name-input"
-                data-testid="reward-name-input"
+                data-testid={REWARD_NAME_INPUT_TEST_ID}
                 type="text"
                 value={currency}
                 onChange={event => {

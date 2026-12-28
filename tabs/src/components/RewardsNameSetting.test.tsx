@@ -1,6 +1,8 @@
 import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
-import RewardsNameSetting from './RewardsNameSetting';
+import RewardsNameSetting, {
+  REWARD_NAME_INPUT_TEST_ID,
+} from './RewardsNameSetting';
 import { RewardNameContext } from './RewardNameContext';
 import { RewardNameError } from '../apiService';
 
@@ -8,7 +10,7 @@ const mockUseMsal = jest.fn();
 const mockAcquireIdToken = jest.fn();
 const mockIsZaplieAdmin = jest.fn();
 // The reward-name field by its test id, not DOM order (CodeRabbit on PR 644).
-const REWARD_NAME_INPUT = '[data-testid="reward-name-input"]';
+const REWARD_NAME_INPUT = `[data-testid="${REWARD_NAME_INPUT_TEST_ID}"]`;
 const mockUpdateRewardName = jest.fn();
 const mockToastSuccess = jest.fn();
 const mockToastError = jest.fn();
