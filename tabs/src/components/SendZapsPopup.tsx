@@ -341,6 +341,7 @@ const SendZapsPopup: React.FC<SendZapsPopupProps> = ({ onClose }) => {
               <div className={styles.formColumn}>
                 <div className={styles.formGroup}>
                   <select
+                    data-testid="zap-recipient-select"
                     value={selectedUser}
                     onChange={e => handleUserSelect(e.target.value)}
                     className={styles.select}

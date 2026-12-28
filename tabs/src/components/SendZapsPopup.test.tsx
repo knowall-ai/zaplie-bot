@@ -86,6 +86,9 @@ const byText = (container: HTMLElement, text: string) =>
     button => button.textContent?.trim() === text,
   );
 
+// The recipient select by its test id: the value select has options too (CodeRabbit on PR 644).
+const RECIPIENT_SELECT = '[data-testid="zap-recipient-select"]';
+
 describe('SendZapsPopup idempotency key', () => {
   let container: HTMLElement;
   let root: Root;
@@ -136,7 +139,7 @@ describe('SendZapsPopup idempotency key', () => {
     });
     await flush();
 
-    const select = container.querySelector('select');
+    const select = container.querySelector(RECIPIENT_SELECT);
     await act(async () => {
       setValue(select as HTMLElement, 'user-2');
     });
@@ -182,7 +185,9 @@ describe('SendZapsPopup idempotency key', () => {
 
     expect(mockGetUserWallets).toHaveBeenCalledWith('user-2');
     expect(mockGetUserWallets).not.toHaveBeenCalledWith('user-1');
-    const options = Array.from(container.querySelectorAll('option')).map(
+    const recipients = container.querySelector(RECIPIENT_SELECT);
+    if (!recipients) throw new Error('Recipient select was not rendered.');
+    const options = Array.from(recipients.querySelectorAll('option')).map(
       option => option.textContent,
     );
     expect(options.join('|')).toContain('Caller One');

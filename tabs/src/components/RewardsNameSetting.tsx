@@ -134,6 +134,7 @@ const RewardsNameSetting: FunctionComponent = () => {
             <div className={styles.inputRow}>
               <input
                 id="reward-name-input"
+                data-testid="reward-name-input"
                 type="text"
                 value={currency}
                 onChange={event => {
