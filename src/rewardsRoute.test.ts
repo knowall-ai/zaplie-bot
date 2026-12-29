@@ -17,6 +17,7 @@ import {
   createRewardsRouter,
   isAuthorizedRewardKey,
   RewardsRouteDeps,
+  weakRewardsApiKeyWarning,
 } from './rewardsRoute';
 import { getWebhookKeyHashes } from './services/fetchWebhookKeys';
 import { RewardLedger, rewardKey } from './services/rewardLedger';
@@ -805,5 +806,27 @@ describe('POST /api/v1/rewards: budget cap', () => {
       200, 402,
     ]);
     expect(mockedPayInvoice).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('weakRewardsApiKeyWarning', () => {
+  test('says nothing when the key is unset or empty', () => {
+    expect(weakRewardsApiKeyWarning(undefined)).toBeNull();
+    expect(weakRewardsApiKeyWarning('')).toBeNull();
+  });
+
+  test('says nothing for a generated key (openssl rand -hex 32)', () => {
+    expect(weakRewardsApiKeyWarning('ab'.repeat(32))).toBeNull();
+    expect(weakRewardsApiKeyWarning('x'.repeat(32))).toBeNull();
+  });
+
+  test('warns about a key shorter than 32 characters, without its value', () => {
+    const key = 'hunter2-short-key';
+    const warning = weakRewardsApiKeyWarning(key);
+
+    expect(warning).toContain('REWARDS_API_KEY');
+    expect(warning).toContain('openssl rand -hex 32');
+    expect(warning).not.toContain(key);
+    expect(weakRewardsApiKeyWarning('x'.repeat(31))).not.toBeNull();
   });
 });

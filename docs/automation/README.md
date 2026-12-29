@@ -35,7 +35,8 @@ repository's webhook on GitHub, never in this repository.
   `REWARDS_MAX_AMOUNT_SATS`, and optionally `REWARDS_BUDGET_PERIOD`,
   `REWARDS_BUDGET_CAP_SATS` and `REWARDS_BUDGET_TIMEZONE`. `REWARDS_API_KEY` is
   only for other callers of `POST /api/v1/rewards` (section 5); GitHub does not
-  use it.
+  use it. Generate it with `openssl rand -hex 32`: start-up warns about a key
+  shorter than 32 characters.
 - On the portal backend: `ZAPLIE_TREASURY_NWC`, and the same
   `TAB_BACKEND_TOKEN` and `REWARDS_MAX_AMOUNT_SATS` as the bot.
 
