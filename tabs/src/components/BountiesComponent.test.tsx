@@ -25,7 +25,7 @@ jest.mock('../services/adminRole', () => ({
 jest.mock('../services/bounties', () => ({
   ...jest.requireActual('../services/bounties'),
   listBounties: () => mockListBounties(),
-  awardBounty: (id: string, oid: string) => mockAwardBounty(id, oid),
+  awardBounty: (...args: unknown[]) => mockAwardBounty(...args),
   cancelBounty: (id: string) => mockCancelBounty(id),
   createBounty: (input: unknown) => mockCreateBounty(input),
 }));
@@ -374,7 +374,9 @@ describe('BountiesComponent', () => {
         expect(container.textContent).toContain('No open bounties right now.');
       });
       expect(mockAwardBounty).toHaveBeenCalledTimes(1);
-      expect(mockAwardBounty).toHaveBeenCalledWith('b1', POPPIE);
+      expect(mockAwardBounty).toHaveBeenCalledWith('b1', POPPIE, {
+        checkOnly: true,
+      });
       // It never starts a new payment, so there is nothing to confirm.
       expect(confirmSpy).not.toHaveBeenCalled();
     } finally {

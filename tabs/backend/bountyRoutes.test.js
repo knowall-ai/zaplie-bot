@@ -734,3 +734,33 @@ test('an unreadable bounty file is an error, never an empty list', async () => {
   assert.equal(response.status, 500);
   assert.equal(response.body.error, 'bounties are unavailable');
 });
+
+test('a check-only award never starts a payment: 409 unless the bounty is awarding for that winner', async () => {
+  // The Check payment button was drawn while the bounty was awarding; by the
+  // click it may be open again (another admin's attempt was refused).
+  const bounty = await createBounty();
+  const open = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid, checkOnly: true });
+  assert.equal(open.status, 409, JSON.stringify(open.body));
+  assert.equal(open.body.code, 'NOT_AWARDING');
+  assert.equal(open.body.bounty.status, 'open');
+  assert.equal(store.get(bounty.id).status, 'open');
+  assert.equal(store.get(bounty.id).award, null);
+  assert.equal(payments.length, 0);
+
+  assert.equal((await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid, checkOnly: 'yes' })).status, 400);
+
+  payBehavior = () => {
+    throw new NwcPaymentUnknown('no answer from the wallet');
+  };
+  assert.equal((await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid })).status, 503);
+  assert.equal(payments.length, 1);
+  const other = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: RUNNER_UP.oid, checkOnly: true });
+  assert.equal(other.status, 409);
+  assert.equal(other.body.code, 'NOT_AWARDING');
+
+  // Awarding for this winner: the check replays the stored result, nothing new is sent.
+  payBehavior = () => ({ paymentHash: 'ee'.repeat(32) });
+  const checked = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid, checkOnly: true });
+  assert.notEqual(checked.body?.code, 'NOT_AWARDING', JSON.stringify(checked.body));
+  assert.equal(payments.length, 1, 'a check never sends a payment');
+});

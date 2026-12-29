@@ -75,14 +75,23 @@ export const createBounty = async (
   });
 };
 
+// checkOnly: only resume an award already pending for this winner. The
+// backend answers 409 NOT_AWARDING, and pays nothing, if the bounty is open
+// again or pending for someone else.
 export const awardBounty = (
   id: string,
   winnerOid: string,
+  options: { checkOnly?: boolean } = {},
 ): Promise<{ bounty: Bounty }> =>
   apiRequestAt(
     BOUNTIES_BASE,
     `/${encodeURIComponent(id)}/award`,
-    { method: 'POST', body: JSON.stringify({ winnerOid }) },
+    {
+      method: 'POST',
+      body: JSON.stringify(
+        options.checkOnly ? { winnerOid, checkOnly: true } : { winnerOid },
+      ),
+    },
     AWARD_TIMEOUT_MS,
   );
 

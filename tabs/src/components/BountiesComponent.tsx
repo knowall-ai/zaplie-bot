@@ -275,9 +275,10 @@ const BountyCard: React.FC<BountyCardProps> = ({
     }
   };
 
-  // A pending award is resumed by repeating it for the winner on file. The
-  // backend only replays that payment's stored result and never pays again,
-  // so there is nothing to confirm. A bounty locked with no known winner
+  // A pending award is resumed by repeating it for the winner on file, sent
+  // as check-only: the backend refuses (409, nothing paid) unless the bounty
+  // is still awarding for that winner, and otherwise only replays that
+  // payment's stored result, so there is nothing to confirm. A bounty locked with no known winner
   // gets no check: it waits for an operator (docs/DEPLOYMENT.adoc).
   const pendingWinnerOid =
     bounty.status === 'awarding' ? bounty.award?.winnerOid || null : null;
@@ -289,6 +290,7 @@ const BountyCard: React.FC<BountyCardProps> = ({
       const { bounty: updated } = await awardBounty(
         bounty.id,
         pendingWinnerOid,
+        { checkOnly: true },
       );
       onChanged(updated);
     } catch (checkError) {
