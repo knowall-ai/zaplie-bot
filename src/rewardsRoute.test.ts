@@ -829,4 +829,19 @@ describe('weakRewardsApiKeyWarning', () => {
     expect(warning).not.toContain(key);
     expect(weakRewardsApiKeyWarning('x'.repeat(31))).not.toBeNull();
   });
+
+  test('never shows the first characters of the key or its length, whatever its length', () => {
+    // Characters the warning itself never uses, so any of them in it came from the key.
+    for (let length = 1; length < 32; length++) {
+      const key = '%~#@'.repeat(8).slice(0, length);
+      const warning = weakRewardsApiKeyWarning(key) ?? '';
+
+      expect(warning).not.toBe('');
+      expect(warning).not.toContain(key.slice(0, 4));
+      expect(warning).not.toMatch(/[%~#@]/);
+      // The only number in it is the 32-character minimum.
+      expect(warning.match(/\d+/g)).toEqual(['32', '32']);
+      expect(warning).not.toMatch(new RegExp(`\\b${length}\\b`));
+    }
+  });
 });
