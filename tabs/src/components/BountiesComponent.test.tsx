@@ -331,6 +331,119 @@ describe('BountiesComponent', () => {
     }
   });
 
+  const pendingBounty: Bounty = {
+    ...openBounty,
+    status: 'awarding',
+    award: {
+      winnerOid: POPPIE,
+      winnerName: 'Poppie',
+      awardedAt: null,
+      amountSats: 2100,
+    },
+  };
+
+  test('an admin checks a pending award: it repeats the award for the recorded winner, with no prompt', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockListBounties.mockResolvedValue({
+      bounties: [pendingBounty],
+      maxPrizeSats: 10000,
+    });
+    const confirmSpy = jest.spyOn(window, 'confirm');
+    mockAwardBounty.mockResolvedValue({
+      bounty: {
+        ...pendingBounty,
+        status: 'awarded',
+        award: {
+          ...pendingBounty.award!,
+          awardedAt: '2026-12-11T12:30:00.000Z',
+        },
+      },
+    });
+    try {
+      await renderBounties();
+      await eventually(() => {
+        expect(button('Check payment', card('b1'))).toBeDefined();
+      });
+      // Only the payment check: no winner picker, no second award.
+      expect(card('b1').querySelector('select')).toBeNull();
+      expect(button('Award', card('b1'))).toBeUndefined();
+      await act(async () => {
+        button('Check payment', card('b1'))?.click();
+      });
+      await eventually(() => {
+        expect(container.textContent).toContain('No open bounties right now.');
+      });
+      expect(mockAwardBounty).toHaveBeenCalledTimes(1);
+      expect(mockAwardBounty).toHaveBeenCalledWith('b1', POPPIE);
+      // It never starts a new payment, so there is nothing to confirm.
+      expect(confirmSpy).not.toHaveBeenCalled();
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  test('a check that is still pending says why and keeps the button', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockListBounties.mockResolvedValue({
+      bounties: [pendingBounty],
+      maxPrizeSats: 10000,
+    });
+    mockAwardBounty.mockRejectedValue(
+      rejection(
+        'The prize may have been paid but this could not be confirmed.',
+        {
+          outcome: 'unknown',
+          bounty: {
+            ...pendingBounty,
+            note: 'Waiting for the Treasury payment',
+          },
+        },
+      ),
+    );
+    await renderBounties();
+    await eventually(() => {
+      expect(button('Check payment', card('b1'))).toBeDefined();
+    });
+    await act(async () => {
+      button('Check payment', card('b1'))?.click();
+    });
+    await eventually(() => {
+      expect(card('b1').querySelector('[role="alert"]')?.textContent).toContain(
+        'could not be confirmed',
+      );
+    });
+    expect(card('b1').textContent).toContain('Payment pending');
+    expect(card('b1').textContent).toContain(
+      'Waiting for the Treasury payment',
+    );
+    expect(button('Check payment', card('b1'))).toBeDefined();
+    expect(mockAwardBounty).toHaveBeenCalledTimes(1);
+  });
+
+  test('no Check payment for people without the admin role, or for a pending bounty with no known winner', async () => {
+    mockListBounties.mockResolvedValue({
+      bounties: [pendingBounty, { ...pendingBounty, id: 'b3', award: null }],
+      maxPrizeSats: 10000,
+    });
+    await renderBounties();
+    await eventually(() => {
+      expect(card('b1').textContent).toContain('Payment pending');
+    });
+    expect(button('Check payment')).toBeUndefined();
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    mockIsZaplieAdmin.mockReturnValue(true);
+    await renderBounties();
+    await eventually(() => {
+      expect(button('Check payment', card('b1'))).toBeDefined();
+    });
+    expect(card('b3').textContent).toContain('Payment pending');
+    expect(button('Check payment', card('b3'))).toBeUndefined();
+  });
+
   test('a failed award without a state (a timeout) reloads the list instead of retrying', async () => {
     mockIsZaplieAdmin.mockReturnValue(true);
     const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true);
