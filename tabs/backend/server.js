@@ -46,6 +46,13 @@ const apiRateLimiter = rateLimit({
 });
 
 app.use(cors());
+// Built files (scripts, styles, images) are served before the limiter: one
+// page load fetches many of them, and counting them let a few people behind
+// one office NAT spend the budget and lock each other out of the API
+// (issue 442). index: false keeps "/" on the index.html catch-all below,
+// which stays limited.
+const buildDir = path.join(__dirname, '../build');
+app.use(express.static(buildDir, { index: false }));
 // Mounted app-wide, not on /api: CodeQL also flags the sendFile catch-all
 // below (js/missing-rate-limiting), and every route does file or network work.
 app.use(apiRateLimiter);
@@ -421,13 +428,12 @@ app.post('/api/pending-rewards', (req, res) => {
   res.status(201).send({ message: 'Pending reward recorded' });
 });
 
-// Serve the React app
-app.use(express.static(path.join(__dirname, '../build')));
+// The React app's built files are served above, before the limiter.
 
 // A regular expression works with both Express 4 and path-to-regexp v8 in
 // Express 5. Bare wildcard strings such as '*' throw during Express 5 startup.
 app.get(/.*/, (req, res) => {
-  res.sendFile(path.join(__dirname, '../build', 'index.html'));
+  res.sendFile(path.join(buildDir, 'index.html'));
 });
 
 // Only listen when run directly, so tests can bind an ephemeral port.
