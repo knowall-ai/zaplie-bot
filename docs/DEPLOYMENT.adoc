@@ -37,7 +37,7 @@
 
 `teamsapp.yml` defines the lifecycle. `teamsapp provision --env dev` performs:
 
-. `aadApp/create` — AAD app registration ("Zapp.ie", single-tenant sign-in
+. `aadApp/create` — AAD app registration ("Zaplie", single-tenant sign-in
   audience, generates a client secret)
 . `cli/runNpmCommand` — `npm run write-env` (copies `TAB_BACKEND_TOKEN`,
   `WEBSITE_API_URL`, `LNBITS_POINTS_LABEL`, the LEADERBOARD_* values and the
@@ -1340,5 +1340,5 @@ while the bot already answers in Spanish.
 into `manifest.template.json`, takes the version from `APP_VERSION` when set
 (otherwise the template version, with the patch auto-incremented for
 Test/Prod), and writes `appPackage/manifest.json` (gitignored). The manifest
-declares the bot (personal/team/groupchat scopes with the four commands) and
+declares the bot (personal/team/groupchat scopes with the three commands) and
 five static tabs (Feed, Users, Rewards, Wallet, Settings).
