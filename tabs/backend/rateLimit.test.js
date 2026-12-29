@@ -72,3 +72,11 @@ test('returns 429 once the request budget is spent', async () => {
   assert.equal(limited.status, 429);
   assert.match(limited.headers['ratelimit-policy'], /3;w=900/);
 });
+
+// "/" is not a built file (index: false), so it reaches the index.html
+// catch-all behind the limiter and carries its policy, whether or not the
+// budget is spent by now.
+test('GET / is behind the limiter', async () => {
+  const response = await get('/');
+  assert.match(response.headers['ratelimit-policy'] || '', /3;w=900/);
+});

@@ -50,7 +50,9 @@ app.use(cors());
 // page load fetches many of them, and counting them let a few people behind
 // one office NAT spend the budget and lock each other out of the API
 // (issue 442). index: false keeps "/" on the index.html catch-all below,
-// which stays limited.
+// which stays limited. A request for /index.html itself is a built file and
+// is served here, unlimited: harmless, it is the same static read as any
+// other asset.
 const buildDir = path.join(__dirname, '../build');
 app.use(express.static(buildDir, { index: false }));
 // Mounted app-wide, not on /api: CodeQL also flags the sendFile catch-all
