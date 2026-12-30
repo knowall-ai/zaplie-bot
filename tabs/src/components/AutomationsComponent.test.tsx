@@ -797,6 +797,42 @@ describe('API keys that were never shown', () => {
     expect(container.textContent).not.toContain('zpl_x');
   });
 
+  test('an account switch right after the key appears leaves it unconfirmed', async () => {
+    await renderAutomations();
+    let finishToken: (token: string) => void = () => undefined;
+    // The create call takes the first token; the confirmation waits for this one.
+    mockAcquireIdToken.mockResolvedValueOnce('id-token').mockReturnValueOnce(
+      new Promise(resolve => {
+        finishToken = resolve;
+      }),
+    );
+    await startCreating();
+    expect(container.textContent).toContain('zpl_x');
+
+    mockUseMsal.mockReturnValue({
+      instance: {},
+      accounts: [{ homeAccountId: 'account-2' }],
+    });
+    await renderAutomations();
+    expect(container.textContent).not.toContain('zpl_x');
+    await act(async () => {
+      finishToken('id-token');
+    });
+
+    expect(mockConfirmWebhookKeyShown).not.toHaveBeenCalled();
+  });
+
+  test('a revoked key that was never shown leaves no hint', async () => {
+    mockGetWebhookKeys.mockResolvedValue([
+      webhookKey,
+      { ...webhookKey, id: 'lost', shownAt: null, revokedAt: '2026-08-02' },
+    ]);
+    await renderAutomations();
+
+    expect(container.textContent).toContain(webhookKey.label);
+    expect(container.textContent).not.toContain(NOT_SHOWN);
+  });
+
   test('the list marks a key that was never shown, next to its Revoke button', async () => {
     mockGetWebhookKeys.mockResolvedValue([
       { ...webhookKey, id: 'older', label: 'Older key' },

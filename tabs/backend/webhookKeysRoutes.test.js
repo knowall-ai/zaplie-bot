@@ -65,6 +65,7 @@ test('a new key is listed as not shown until the page confirms it', async () => 
   const confirmed = await call('POST', `/${id}/shown`);
   assert.equal(confirmed.status, 200);
   assert.ok(Date.parse(confirmed.body.shownAt));
+  assert.deepEqual(Object.keys(confirmed.body).sort(), ['id', 'shownAt']);
   assert.equal((await listed(id)).shownAt, confirmed.body.shownAt);
 
   // Confirming again keeps the first time, and no answer carries the secret.

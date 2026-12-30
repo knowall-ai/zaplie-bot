@@ -499,18 +499,22 @@ const AutomationsComponent: FunctionComponent = () => {
 
   // An effect, not part of handleCreateKey: it runs only once the plaintext is
   // on screen. A page that unmounted during the create never gets here, and its
-  // key stays marked as not shown.
+  // key stays marked as not shown. Cancelled as soon as the key leaves the
+  // screen (unmount, another account, a newer key).
   useEffect(() => {
     if (!createdKey) {
       return;
     }
-    const startedAs = accountId;
+    let cancelled = false;
     const confirmAndRefresh = async () => {
       try {
         const idToken = await acquireIdToken(
           instance,
           activeAccountOf(instance, accounts),
         );
+        if (cancelled) {
+          return;
+        }
         try {
           await confirmWebhookKeyShown(idToken, createdKey.id);
         } catch (confirmErr) {
@@ -518,7 +522,7 @@ const AutomationsComponent: FunctionComponent = () => {
           console.error('Error confirming the webhook key:', confirmErr);
         }
         const keys = await getWebhookKeys(idToken);
-        if (stillSameAccount(startedAs)) {
+        if (!cancelled) {
           setWebhookKeys(keys);
         }
       } catch (refreshErr) {
@@ -526,12 +530,15 @@ const AutomationsComponent: FunctionComponent = () => {
           'Error refreshing webhook keys after create:',
           refreshErr,
         );
-        if (stillSameAccount(startedAs)) {
+        if (!cancelled) {
           toast.error('Key created, but the list could not be refreshed.');
         }
       }
     };
     void confirmAndRefresh();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [createdKey]);
 
