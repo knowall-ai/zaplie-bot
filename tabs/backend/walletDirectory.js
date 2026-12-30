@@ -137,8 +137,8 @@ const createWalletDirectory = ({
     return current !== null && current !== atStart;
   };
 
-  // Refuses a link over an existing one. The store refuses the same way on the
-  // write itself, for a link another process made in between.
+  // Refuses a link over an existing one before anything is asked of the new
+  // wallet. The store refuses the same way on the write itself.
   const refuseIfLinked = (oid) => {
     const allowance = store().get(oid)?.allowance;
     if (allowance) throw alreadyLinkedError(allowance);
@@ -203,10 +203,20 @@ const createWalletDirectory = ({
       }
     }
 
-    // After the last await: a removal made while this waited on the connection
-    // or the address stands, even for a person who was already removed when it
-    // started (a newer tombstone is a newer removal).
-    if (removedSince(oid, removalBefore)) {
+    // An admin linking a wallet is an admin adding the person (again). One
+    // write: a failure leaves the removal, the profile and the link as they were.
+    // The store checks in that same write, also against another process, that
+    // nobody linked or removed them while this waited on the connection or the
+    // address. A newer removal stands even for a person who was already removed.
+    try {
+      const person = store().linkAllowance(
+        oid,
+        { displayName, walletId: verified.connectionId, nwc: nwcUrl.trim(), lightningAddress: address, source: 'operator' },
+        { onlyIfUnset, removalAtStart: removalBefore },
+      );
+      return { person, balanceSats: verified.balanceSats };
+    } catch (error) {
+      if (error?.code !== 'REMOVED_MEANWHILE') throw error;
       throw fail(
         ownLink
           ? 'this person was removed while the wallet was being checked; nothing was linked'
@@ -214,16 +224,6 @@ const createWalletDirectory = ({
         409,
       );
     }
-    if (onlyIfUnset) refuseIfLinked(oid);
-
-    // An admin linking a wallet is an admin adding the person (again). One
-    // write: a failure leaves the removal, the profile and the link as they were.
-    const person = store().linkAllowance(
-      oid,
-      { displayName, walletId: verified.connectionId, nwc: nwcUrl.trim(), lightningAddress: address, source: 'operator' },
-      { onlyIfUnset },
-    );
-    return { person, balanceSats: verified.balanceSats };
   };
 
   /**

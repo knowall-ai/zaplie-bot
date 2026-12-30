@@ -47,6 +47,9 @@ const alreadyLinkedError = (allowance) =>
     { code: 'ALREADY_LINKED' },
   );
 
+/** Which removal a tombstone is: its id, or its time for one written before ids. Null without a tombstone. */
+const tombstoneId = (tombstone) => (tombstone ? tombstone.id ?? tombstone.at ?? true : null);
+
 /** The canonical (lower-case) form of an Entra object id, or null. */
 const normalizeOid = (value) => {
   const oid = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -217,17 +220,23 @@ const createPeopleStore = ({
   /**
    * An admin's (or the provisioner's) link in one write: the profile, the
    * sealed Allowance wallet and the end of a removal commit together or not
-   * at all. `onlyIfUnset` as in setAllowanceWallet, checked before anything
-   * changes.
+   * at all. `onlyIfUnset` as in setAllowanceWallet. `removalAtStart` is the
+   * removal in force when the caller began (removalId; null for none): any
+   * other one is newer and stands, with a 409 REMOVED_MEANWHILE. Both are
+   * checked under the lock, before anything changes.
    */
   const linkAllowance = locked((oidInput, { displayName, walletId, nwc, lightningAddress, source }, options = {}) => {
-    const unknown = Object.keys(options).filter((key) => key !== 'onlyIfUnset');
+    const unknown = Object.keys(options).filter((key) => key !== 'onlyIfUnset' && key !== 'removalAtStart');
     if (unknown.length > 0 || (options.onlyIfUnset !== undefined && typeof options.onlyIfUnset !== 'boolean')) {
       throw new PeopleStoreError('unknown wallet-link option', 400);
     }
     const oid = normalizeOid(oidInput);
     if (!oid) throw new PeopleStoreError('invalid Entra object id', 400);
     const store = readRaw();
+    const removal = tombstoneId(store.removed?.[oid]);
+    if (options.removalAtStart !== undefined && removal !== null && removal !== options.removalAtStart) {
+      throw Object.assign(new PeopleStoreError('this person was removed meanwhile', 409), { code: 'REMOVED_MEANWHILE' });
+    }
     const current = store.people[oid] ? open(store.people[oid]) : null;
     if (options.onlyIfUnset === true && current?.allowance) throw alreadyLinkedError(current.allowance);
     const stamp = now();
@@ -279,12 +288,11 @@ const createPeopleStore = ({
     return readRaw().removed?.[oid]?.at ?? null;
   };
 
-  /** Which removal is in force: the tombstone's id (its time for one written before ids), or null. */
+  /** Which removal is in force: the tombstone's id (tombstoneId), or null. */
   const removalId = (oidInput) => {
     const oid = normalizeOid(oidInput);
     if (!oid || !exists()) return null;
-    const tombstone = readRaw().removed?.[oid];
-    return tombstone ? tombstone.id ?? tombstone.at ?? null : null;
+    return tombstoneId(readRaw().removed?.[oid]);
   };
 
   const removedOids = () => {

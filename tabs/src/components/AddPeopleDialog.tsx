@@ -509,18 +509,20 @@ const AddPeopleDialog: FunctionComponent<{
                 />
               </div>
               {linkedPerson(oid) ? (
-                <label className={styles.helperText}>
+                <label className={styles.replaceTick}>
                   <input
                     type="checkbox"
                     checked={manual[oid]?.replace ?? false}
                     onChange={event =>
                       setLink(oid, { replace: event.target.checked })
                     }
-                  />{' '}
-                  Replace the wallet {displayName} already has (
-                  {linkedPerson(oid)?.allowanceLightningAddress ||
-                    'no address recorded'}
-                  ). Sats left in it stay there.
+                  />
+                  <span>
+                    Replace the wallet {displayName} already has (
+                    {linkedPerson(oid)?.allowanceLightningAddress ||
+                      'no address recorded'}
+                    ). Sats left in it stay there.
+                  </span>
                 </label>
               ) : null}
             </div>
