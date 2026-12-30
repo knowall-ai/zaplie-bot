@@ -84,6 +84,7 @@ const createAllowanceTimer = ({
         {
           mode: 'apply',
           confirmTotalSats: preview.summary.totalPerPeriodSats,
+          confirmDestinations: preview.destinationsDigest,
           by: TIMER_ACTOR,
         },
         { readData, store, env },

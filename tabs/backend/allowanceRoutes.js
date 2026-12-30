@@ -23,7 +23,7 @@ const { createAllowanceSyncStore } = require('./allowanceSyncStore');
 const { timerSettings } = require('./allowanceTimer');
 
 const SYNC_FLAGS = ['overwriteDrift', 'allowUnderfunded', 'allowMassDelete'];
-const SYNC_BODY_KEYS = new Set(['confirmTotalSats', ...SYNC_FLAGS]);
+const SYNC_BODY_KEYS = new Set(['confirmTotalSats', 'confirmDestinations', ...SYNC_FLAGS]);
 const RECENT_RUNS = 50;
 
 const isPlainObject = (value) =>
@@ -179,7 +179,7 @@ const createAllowanceRouter = ({
     const body = req.body ?? {};
     if (!isPlainObject(body) || !Object.keys(body).every((key) => SYNC_BODY_KEYS.has(key))) {
       res.status(400).send({
-        message: 'only confirmTotalSats, overwriteDrift, allowUnderfunded and allowMassDelete are accepted',
+        message: 'only confirmTotalSats, confirmDestinations, overwriteDrift, allowUnderfunded and allowMassDelete are accepted',
       });
       return;
     }
@@ -193,10 +193,18 @@ const createAllowanceRouter = ({
       res.status(400).send({ message: 'apply needs confirmTotalSats from a preview' });
       return;
     }
+    if (
+      (mode === 'apply' || body.confirmDestinations !== undefined) &&
+      (typeof body.confirmDestinations !== 'string' || !/^[0-9a-f]{64}$/.test(body.confirmDestinations))
+    ) {
+      res.status(400).send({ message: 'apply needs confirmDestinations, the destinationsDigest from a preview' });
+      return;
+    }
     try {
       const result = await runSync({
         mode,
         confirmTotalSats: body.confirmTotalSats,
+        confirmDestinations: body.confirmDestinations,
         overwriteDrift: body.overwriteDrift === true,
         allowUnderfunded: body.allowUnderfunded === true,
         allowMassDelete: body.allowMassDelete === true,

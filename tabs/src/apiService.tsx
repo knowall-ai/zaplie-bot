@@ -551,6 +551,8 @@ export interface AllowanceSyncResult {
   warnings: AllowanceNotice[];
   blockers: AllowanceNotice[];
   destinations: AllowanceDestination[];
+  // Echoed on apply, so a changed address cannot be applied unseen.
+  destinationsDigest: string;
   actions: AllowanceSyncAction[];
   result?: AllowanceRunSummary;
   errors?: AllowanceSyncAction[];
@@ -592,6 +594,7 @@ export const parseAllowanceSyncResult = (
     !isNonNegativeInteger(data.summary.changes) ||
     !Array.isArray(data.actions) ||
     !Array.isArray(data.destinations) ||
+    typeof data.destinationsDigest !== 'string' ||
     !Array.isArray(data.warnings) ||
     !Array.isArray(data.blockers)
   ) {
@@ -631,12 +634,13 @@ export const previewAllowanceSync = async (
   return parseAllowanceSyncResult(response.data);
 };
 
-// Apply echoes the preview's total per period: the server refuses (409) if
-// the plan it computes now has a different total.
+// Apply echoes the preview's total per period and its destinations: the server
+// refuses (409) if the plan it computes now pays another total or address.
 export const applyAllowanceSync = async (
   idToken: string,
   options: {
     confirmTotalSats: number;
+    confirmDestinations: string;
     overwriteDrift: boolean;
     allowUnderfunded: boolean;
     allowMassDelete: boolean;

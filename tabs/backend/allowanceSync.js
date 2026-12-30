@@ -16,6 +16,7 @@
 // - apply must echo the preview's total per period, and is refused while a
 //   Fund wallet holds less than one period unless explicitly overridden;
 // - Zaplie never pays: the Fund key only reaches the extension APIs.
+const { createHash } = require('crypto');
 const { listDirectoryUsers, listPersonWallets } = require('./walletGateway');
 
 // Zaplie holds no Allowance wallet key since the move to NWC: each wallet's
@@ -973,6 +974,19 @@ const gatherSnapshot = async ({
 };
 
 /** The planner's view of an action, for previews, logs and the audit: no keys, no bodies. */
+// Who is paid, where and how much, as one value an apply can echo. Names and
+// the order of the list do not count: neither changes a payment.
+const destinationsDigest = (destinations) =>
+  createHash('sha256')
+    .update(
+      JSON.stringify(
+        destinations
+          .map(({ oid, lightningAddress, amountSats }) => JSON.stringify([oid, lightningAddress, amountSats]))
+          .sort(),
+      ),
+    )
+    .digest('hex');
+
 const publicAction = (action) => {
   const view = {
     kind: action.kind,
@@ -998,12 +1012,15 @@ const isSyncRunning = () => running;
 /**
  * One sync. `mode` 'dry' only plans. 'apply' also changes LNbits, after the
  * checks: the Fund is configured, nothing blocks, and `confirmTotalSats`
- * equals the plan's total per period.
+ * equals the plan's total per period. `confirmDestinations`, when given, must
+ * be the preview's `destinationsDigest`: the same total can pay another address.
+ * Only the CLI, which has no preview to echo, leaves it out.
  */
 const runAllowanceSync = async (
   {
     mode = 'dry',
     confirmTotalSats,
+    confirmDestinations,
     overwriteDrift = false,
     allowUnderfunded = false,
     allowMassDelete = false,
@@ -1088,6 +1105,7 @@ const runAllowanceSync = async (
         balanceSats,
       })),
       destinations: plan.destinations,
+      destinationsDigest: destinationsDigest(plan.destinations),
       actions: plan.actions.map(publicAction),
     };
     if (mode === 'dry') {
@@ -1110,6 +1128,13 @@ const runAllowanceSync = async (
     ) {
       throw new AllowanceSyncError(
         'confirmTotalSats does not match the plan: preview again and confirm its total per period',
+        409,
+        'confirm-mismatch',
+      );
+    }
+    if (confirmDestinations !== undefined && confirmDestinations !== preview.destinationsDigest) {
+      throw new AllowanceSyncError(
+        'who gets paid changed since the preview: preview again and check the list',
         409,
         'confirm-mismatch',
       );

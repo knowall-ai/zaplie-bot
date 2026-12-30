@@ -693,6 +693,29 @@ test('run: apply needs the preview total echoed back', async () => {
   assert.equal(world.calls.length, 0);
 });
 
+test('run: an address that changed since the preview is refused, although the total is the same', async () => {
+  const store = tempStore();
+  const data = { allowancePolicy: POLICY };
+  const before = createWorld({ users: USERS });
+  const preview = await runAllowanceSync({ mode: 'dry' }, before.deps(data, store));
+  const again = await runAllowanceSync({ mode: 'dry' }, before.deps(data, store));
+  assert.match(preview.destinationsDigest, /^[0-9a-f]{64}$/);
+  assert.equal(again.destinationsDigest, preview.destinationsDigest);
+
+  const confirmed = { mode: 'apply', confirmTotalSats: 50000, confirmDestinations: preview.destinationsDigest };
+  // The same people and total, paid on another host.
+  const moved = createWorld({ users: USERS });
+  const deps = moved.deps(data, store);
+  await assert.rejects(
+    () => runAllowanceSync(confirmed, { ...deps, env: { ...deps.env, LNBITS_PUBLIC_HOST: 'other.example.test' } }),
+    (error) => error.status === 409 && error.code === 'confirm-mismatch' && /who gets paid changed/.test(error.message),
+  );
+  assert.equal(moved.calls.length, 0);
+
+  const applied = await runAllowanceSync(confirmed, before.deps(data, store));
+  assert.equal(applied.result.errors, 0);
+});
+
 test('run: apply is refused while the Fund holds less than one period, unless overridden', async () => {
   const world = createWorld({
     users: USERS,

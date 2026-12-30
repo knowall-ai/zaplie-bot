@@ -26,6 +26,7 @@ const memoryStore = (state = {}) => ({
 const preview = (summary = {}, blockers = []) => ({
   mode: 'dry',
   summary: { changes: 1, totalPerPeriodSats: 50000, ...summary },
+  destinationsDigest: 'digest-of-the-preview',
   blockers,
 });
 
@@ -105,7 +106,7 @@ test('after an admin apply, the timer applies with the preview total and no over
   assert.equal(outcome.applied.created, 1);
   assert.deepEqual(calls, [
     { mode: 'dry', by: 'timer' },
-    { mode: 'apply', confirmTotalSats: 50000, by: 'timer' },
+    { mode: 'apply', confirmTotalSats: 50000, confirmDestinations: 'digest-of-the-preview', by: 'timer' },
   ]);
 });
 

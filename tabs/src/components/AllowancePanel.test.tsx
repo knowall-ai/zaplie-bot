@@ -81,6 +81,7 @@ const preview = (
   },
   warnings: [],
   blockers: [],
+  destinationsDigest: 'd'.repeat(64),
   destinations: [
     {
       oid: 'aaaaaaaa-0000-4000-8000-000000000001',
@@ -264,6 +265,7 @@ describe('AllowancePanel', () => {
     await click('Apply 4 changes');
     expect(onApply).toHaveBeenCalledWith({
       confirmTotalSats: 50000,
+      confirmDestinations: 'd'.repeat(64),
       overwriteDrift: false,
       allowUnderfunded: false,
       allowMassDelete: false,

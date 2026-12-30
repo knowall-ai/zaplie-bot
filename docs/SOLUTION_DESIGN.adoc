@@ -859,7 +859,10 @@ one period unless explicitly overridden. One run at a time across processes:
 host and time inside, taken over after 30 minutes); a second run gets 409
 `busy`.
 The preview lists every schedule in that total with its person, Lightning
-address and amount, whether or not the plan changes it.
+address and amount, whether or not the plan changes it. Apply from the portal
+and the timer echo that list too (`destinationsDigest`), so an address that
+changed since the preview is a 409, even with the same total. The command line
+confirms the total only.
 
 Admins preview and apply from *Automations → Weekly allowances*
 (`/api/allowances`: `GET /policy` for any signed-in user or the bot,
