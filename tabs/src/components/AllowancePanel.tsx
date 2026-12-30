@@ -656,7 +656,32 @@ const AllowancePanel: FunctionComponent<AllowancePanelProps> = ({
                   </span>
                 </label>
               ) : null}
+              {preview.destinations.length > 0 ? (
+                <table
+                  className={own.table}
+                  data-testid="allowance-destinations"
+                >
+                  <caption>Who gets paid each period after applying</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Person</th>
+                      <th scope="col">Lightning address</th>
+                      <th scope="col">Sats</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.destinations.map((entry, index) => (
+                      <tr key={`${entry.oid ?? ''}-${index}`}>
+                        <td>{entry.displayName ?? entry.oid ?? '—'}</td>
+                        <td>{entry.lightningAddress ?? 'not recorded'}</td>
+                        <td>{NUMBER_FORMATTER.format(entry.amountSats)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : null}
               <table className={own.table}>
+                <caption>What applying changes</caption>
                 <thead>
                   <tr>
                     <th>Action</th>

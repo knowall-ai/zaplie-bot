@@ -337,7 +337,49 @@ test('planner table: create, update, recreate, delete, dedupe, drift, paused, le
     });
     assert.deepEqual(kinds(result), testCase.expect, testCase.name);
     assert.equal(result.summary.totalPerPeriodSats, testCase.total, `${testCase.name}: total`);
+    // The list an admin confirms and the total they confirm are the same money.
+    assert.equal(
+      result.destinations.reduce((sum, entry) => sum + entry.amountSats, 0),
+      testCase.total,
+      `${testCase.name}: destinations`,
+    );
     if (testCase.check) testCase.check(result);
+  }
+});
+
+test('planner: destinations name who is paid, where and how much, unchanged schedules included', () => {
+  const kept = rowFor(OID_A);
+  const result = plan({
+    people: [
+      person(OID_A),
+      { ...person(OID_B), lightningAddress: `team-b@${HOST}` },
+      person(OID_C, { walletId: null }),
+    ],
+    allowances: [
+      kept,
+      // Edited by hand: left alone, so it pays what the row says, not the policy.
+      rowFor(OID_C, { amount: 700, lightning_address: `other@${HOST}` }),
+    ],
+    state: { byPerson: { [OID_A]: written(kept) } },
+  });
+  assert.deepEqual(kinds(result), ['noop:', 'create:', 'skip:missing-wallet']);
+  assert.deepEqual(result.destinations, [
+    { oid: OID_A, displayName: 'P aaaa', lightningAddress: `zaplie-aaaaaaaa0000@${HOST}`, amountSats: 25000 },
+    { oid: OID_B, displayName: 'P bbbb', lightningAddress: `team-b@${HOST}`, amountSats: 25000 },
+    { oid: OID_C, displayName: 'P cccc', lightningAddress: `other@${HOST}`, amountSats: 700 },
+  ]);
+  assert.equal(result.summary.totalPerPeriodSats, 50700);
+});
+
+test('planner: a changed or recreated schedule lists the new address, not the old one', () => {
+  for (const [kind, moved] of [
+    ['update', {}],
+    ['recreate', { start_datetime: '2026-10-29T09:00:00+00:00' }],
+  ]) {
+    const old = rowFor(OID_A, { lightning_address: `old@${HOST}`, ...moved });
+    const result = plan({ allowances: [old], state: { byPerson: { [OID_A]: written(old) } } });
+    assert.deepEqual(result.actions.map((action) => action.kind), [kind]);
+    assert.deepEqual(result.destinations.map((entry) => entry.lightningAddress), [`zaplie-aaaaaaaa0000@${HOST}`], kind);
   }
 });
 
@@ -604,6 +646,7 @@ test('run: preview, apply with the echoed total, then a second run is all noop',
 
   const preview = await runAllowanceSync({ mode: 'dry', by: 'test' }, world.deps(data, store));
   assert.equal(preview.summary.totalPerPeriodSats, 50000);
+  assert.equal(preview.destinations.length, 2);
   assert.equal(preview.summary.changes, 4);
   assert.equal(world.calls.length, 0, 'a preview changes nothing');
 

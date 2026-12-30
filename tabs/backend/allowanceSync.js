@@ -196,13 +196,25 @@ const planAllowanceSync = ({
 
   let activeLoad = 0;
   const loadByWallet = new Map();
-  const addLoad = (walletId, sats) => {
+  // Who each period pays once the plan is applied: every schedule in the total,
+  // changed or not, with the address it will pay. Filled only by addLoad, so
+  // the list always sums to totalPerPeriodSats.
+  const destinations = [];
+  const addLoad = (walletId, sats, oid, lightningAddress) => {
     if (!sats) return;
     activeLoad += sats;
     loadByWallet.set(walletId, (loadByWallet.get(walletId) || 0) + sats);
+    destinations.push({
+      oid,
+      displayName: peopleByOid.get(oid)?.displayName || null,
+      lightningAddress: lightningAddress || null,
+      amountSats: sats,
+    });
   };
   const keepLoad = (row) => {
-    if (row.active !== false) addLoad(row.wallet, Number(row.amount) || 0);
+    if (row.active !== false) {
+      addLoad(row.wallet, Number(row.amount) || 0, oidFromName(row.name), row.lightning_address);
+    }
   };
   const rowRef = (row) => ({
     allowanceId: row.id,
@@ -462,7 +474,7 @@ const planAllowanceSync = ({
         anchor,
         amountSats: policy.amountSats,
       });
-      addLoad(fundWalletId, policy.amountSats);
+      addLoad(fundWalletId, policy.amountSats, oid, desired.lightning_address);
       continue;
     }
 
@@ -533,7 +545,7 @@ const planAllowanceSync = ({
         amountSats: policy.amountSats,
         ...rowRef(row),
       });
-      addLoad(row.wallet, policy.amountSats);
+      addLoad(row.wallet, policy.amountSats, oid, desired.lightning_address);
       continue;
     }
 
@@ -548,7 +560,7 @@ const planAllowanceSync = ({
       patch,
       ...rowRef(row),
     });
-    addLoad(row.wallet, policy.amountSats);
+    addLoad(row.wallet, policy.amountSats, oid, desired.lightning_address);
   }
 
   if (enabled && fund?.configured) {
@@ -606,7 +618,7 @@ const planAllowanceSync = ({
     ),
     nextStart: startIso,
   };
-  return { actions, summary, warnings, blockers };
+  return { actions, destinations, summary, warnings, blockers };
 };
 
 const mapLimit = async (items, limit, fn) => {
@@ -1075,6 +1087,7 @@ const runAllowanceSync = async (
         name,
         balanceSats,
       })),
+      destinations: plan.destinations,
       actions: plan.actions.map(publicAction),
     };
     if (mode === 'dry') {
