@@ -191,6 +191,33 @@ test('admins link an Allowance wallet by NWC connection; it is never returned', 
   assert.deepEqual(listed.body.provisioners, ['lnbits']);
 });
 
+test('an existing Allowance wallet is replaced only when the admin says so', async () => {
+  const target = `/admin/people/${PEER}/allowance-wallet`;
+  fake.add(nwcUrlFor(3), { balanceSats: 7 });
+  const link = { nwcUrl: nwcUrlFor(3), lightningAddress: 'zaplie-peer-new@bank.example' };
+  const refused = await call('PUT', target, 'Bearer admin', link);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, 'ALREADY_LINKED');
+  assert.match(refused.body.error, /zaplie-peer@bank\.example/);
+  noSecret(refused.text);
+  assert.equal(store.get(PEER).allowance.lightningAddress, 'zaplie-peer@bank.example');
+
+  assert.equal((await call('PUT', target, 'Bearer admin', { ...link, replace: 'yes' })).status, 400);
+  assert.equal((await call('PUT', target, 'Bearer admin', { ...link, replace: false })).status, 409);
+
+  const replaced = await call('PUT', target, 'Bearer admin', { ...link, replace: true });
+  assert.equal(replaced.status, 200);
+  assert.equal(replaced.body.person.allowanceLightningAddress, 'zaplie-peer-new@bank.example');
+
+  // Back to the first wallet: the tests below expect it.
+  const back = await call('PUT', target, 'Bearer admin', {
+    nwcUrl: nwcUrlFor(2),
+    lightningAddress: 'zaplie-peer@bank.example',
+    replace: true,
+  });
+  assert.equal(back.status, 200);
+});
+
 test('internal routes take only the shared token and return no credential', async () => {
   assert.equal((await call('GET', '/internal/people', `Bearer ${ME}`)).status, 401);
   const listed = await call('GET', '/internal/people', 'internal-test-token');
