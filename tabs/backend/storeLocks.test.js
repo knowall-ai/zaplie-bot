@@ -2,7 +2,8 @@
 // backend processes on one ZAPLIE_DATA_DIR (a restart or deploy overlap) do
 // not lose each other's writes (issue 570).
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -217,46 +218,85 @@ test('a crash-left provisioning reservation raced by six processes goes to exact
   }
 });
 
-test('a live lock that reuses the stale lock\'s inode number is never moved away', (t) => {
-  // Deterministic: another process breaks the stale lock and takes the path between this
-  // writer's stat and its rename. ext4 hands the new file the freed inode number, so only
-  // the mtime tells them apart.
-  const filePath = path.join(tempDir(t), 'zap-records.json');
-  const lockPath = `${filePath}.lock`;
-  plantStale(lockPath, 60_000);
-  const realOpen = fs.openSync;
-  let live = null;
-  t.after(() => {
-    fs.openSync = realOpen;
-  });
-  fs.openSync = (target, flags, mode) => {
-    if (!live && target === `${lockPath}.breaking`) {
-      // The other process got there first and is writing under its lock.
-      fs.unlinkSync(lockPath);
-      fs.closeSync(realOpen(lockPath, 'wx', 0o600));
-      live = fs.statSync(lockPath);
-    }
-    return realOpen(target, flags, mode);
-  };
-  assert.throws(
-    () => createZapRecordStore({ filePath }).record({ paymentHash: 'ab'.repeat(32), amountSats: 1, from: { oid: 'a' }, to: { oid: 'b' } }),
-    (error) => error.status === 503,
+// A holder that overruns while still alive: while it holds the lock, `script`
+// runs to the end in another process, whose clock is two minutes ahead. That
+// process judges the lock stale, breaks it and writes the file itself.
+const runWhileHeld = (script, args) => {
+  const child = spawnSync(
+    process.execPath,
+    ['-e', `const realNow = Date.now; Date.now = () => realNow() + 120_000;${script}`, ...args],
+    { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' },
   );
-  const now = fs.statSync(lockPath);
-  assert.equal(now.ino === live.ino && now.mtimeMs === live.mtimeMs, true, "the other process's lock is still in place");
-  assert.equal(fs.existsSync(filePath), false, 'nothing was written past it');
+  assert.equal(child.error, undefined);
+  assert.equal(child.status, 0, child.stderr);
+};
+
+const recordInAnotherProcess = (filePath) =>
+  runWhileHeld(
+    `require(${JSON.stringify(path.join(__dirname, 'zapRecordStore'))})
+      .createZapRecordStore({ filePath: process.argv[1] })
+      .record({ paymentHash: 'cd'.repeat(32), amountSats: 2, from: { oid: 'a' }, to: { oid: 'b' } });`,
+    [filePath],
+  );
+
+const lockLost = (error) => error.status === 503 && /lost before the write/.test(error.message);
+
+test('a live writer whose lock was broken cannot erase the zap record of its successor', (t) => {
+  const filePath = path.join(tempDir(t), 'zap-records.json');
+  // now() runs under the lock, after the file was read and before the write.
+  const store = createZapRecordStore({
+    filePath,
+    now: () => {
+      recordInAnotherProcess(filePath);
+      return Date.now();
+    },
+  });
+  assert.throws(
+    () => store.record({ paymentHash: 'ab'.repeat(32), amountSats: 1, from: { oid: 'a' }, to: { oid: 'b' } }),
+    lockLost,
+  );
+  assert.deepEqual(store.list().map((entry) => entry.paymentHash), ['cd'.repeat(32)]);
 });
 
-test('a breaker\'s marker keeps others out; one left by a crash is dropped after 30 s', (t) => {
+test('a live writer whose lock was broken cannot erase the person its successor added', (t) => {
+  const filePath = path.join(tempDir(t), 'people.json');
+  let overrun = true;
+  const store = createPeopleStore({
+    filePath,
+    cipher: cipher(),
+    now: () => {
+      if (overrun) {
+        overrun = false;
+        runWhileHeld(
+          `const { createKeyCipher } = require(${JSON.stringify(path.join(__dirname, 'keyCipher'))});
+           require(${JSON.stringify(path.join(__dirname, 'peopleStore'))})
+             .createPeopleStore({ filePath: process.argv[1], cipher: createKeyCipher({ keyProvider: () => Buffer.alloc(32, 7) }) })
+             .upsertProfile({ oid: process.argv[2], displayName: 'Ada' });`,
+          [filePath, OID],
+        );
+      }
+      return new Date().toISOString();
+    },
+  });
+  assert.throws(() => store.upsertProfile({ oid: crypto.randomUUID(), displayName: 'Grace' }), lockLost);
+  assert.deepEqual(store.list().map((person) => person.displayName), ['Ada']);
+});
+
+test('a writer that stalls just before the final rename cannot finish it once its lock is broken', (t) => {
   const filePath = path.join(tempDir(t), 'zap-records.json');
-  const record = (hash) =>
-    createZapRecordStore({ filePath }).record({ paymentHash: hash, amountSats: 1, from: { oid: 'a' }, to: { oid: 'b' } });
-  plantStale(`${filePath}.lock`, 60_000);
-  fs.writeFileSync(`${filePath}.lock.breaking`, '');
-  assert.throws(() => record('ab'.repeat(32)), (error) => error.status === 503);
-  assert.equal(fs.existsSync(`${filePath}.lock`), true, 'not broken while another breaker is at it');
-  plantStale(`${filePath}.lock.breaking`, 31_000);
-  record('cd'.repeat(32));
-  assert.equal(createZapRecordStore({ filePath }).list().length, 1);
-  assert.deepEqual(fs.readdirSync(path.dirname(filePath)), ['zap-records.json']);
+  const realRename = fs.renameSync;
+  t.after(() => {
+    fs.renameSync = realRename;
+  });
+  fs.renameSync = (from, to) => {
+    fs.renameSync = realRename;
+    recordInAnotherProcess(filePath);
+    return realRename(from, to);
+  };
+  const store = createZapRecordStore({ filePath });
+  assert.throws(
+    () => store.record({ paymentHash: 'ab'.repeat(32), amountSats: 1, from: { oid: 'a' }, to: { oid: 'b' } }),
+    lockLost,
+  );
+  assert.deepEqual(store.list().map((entry) => entry.paymentHash), ['cd'.repeat(32)]);
 });

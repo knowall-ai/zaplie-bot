@@ -1,4 +1,4 @@
-// The lock under zapIdempotencyStore.js. The property that matters: a holder
+// The lock under zapIdempotencyStore.js and secureJsonStore.js. The property that matters: a holder
 // whose lock was broken never writes the store and never reports success,
 // wherever the breaker died, and the store path is always a file or absent.
 const assert = require('node:assert/strict');
@@ -161,9 +161,9 @@ test('a holder whose lock was broken after its first write cannot write a second
   ageHolder(lockPath);
   assert.equal(breakStaleLock(lockPath, STALE_MS), true);
   const next = tryTakeLock(lockPath);
-  assert.throws(() => writeJsonSecure(storePath, { write: 2 }, lock.commitPath), isLockLost);
+  assert.throws(() => writeJsonSecure(storePath, { write: 2 }, lock.commitPath), /lost before the write/);
   writeJsonSecure(storePath, { write: 3 }, next.commitPath);
-  assert.throws(() => writeJsonSecure(storePath, { write: 4 }, lock.commitPath), isLockLost);
+  assert.throws(() => writeJsonSecure(storePath, { write: 4 }, lock.commitPath), /lost before the write/);
   next.release();
   assert.deepEqual(JSON.parse(fs.readFileSync(storePath, 'utf8')), { write: 3 });
   assert.deepEqual(fs.readdirSync(dir), ['zaps.json']);
