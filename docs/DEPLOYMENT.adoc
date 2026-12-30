@@ -935,7 +935,9 @@ az webapp config set -g <resource group> -n <portal App Service> \
 
 | `REWARDS_API_KEY`
 | Static API key accepted by the bot's rewards endpoint (in addition to
-  portal-managed keys created in Automations). GitHub does not use it
+  portal-managed keys created in Automations); generate with
+  `openssl rand -hex 32`. A key shorter than 32 characters still works, but
+  start-up logs a warning to replace it. GitHub does not use it
 | Bot
 
 | `ZAPLIE_REWARDS_STORE_INKEY`

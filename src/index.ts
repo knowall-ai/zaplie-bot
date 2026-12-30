@@ -23,7 +23,7 @@ import { UserService } from './services/userService';
 import { FetchUserMiddleware } from './services/fetchUserMiddleware';
 import { RewardLedger } from './services/rewardLedger';
 import { RewardBudgetLedger } from './services/rewardBudget';
-import { createRewardsRouter } from './rewardsRoute';
+import { createRewardsRouter, weakRewardsApiKeyWarning } from './rewardsRoute';
 import { createGithubWebhookRouter } from './githubWebhookRoute';
 
 // Create adapter.
@@ -113,6 +113,10 @@ server.post('/api/messages', async (req, res) => {
 });
 
 server.use(createRewardsRouter(rewardDeps));
+const rewardsKeyWarning = weakRewardsApiKeyWarning(process.env.REWARDS_API_KEY);
+if (rewardsKeyWarning) {
+  console.warn(rewardsKeyWarning);
+}
 
 const authStartPage = fs.readFileSync(
   path.join(__dirname, '../public/auth-start.html'),
