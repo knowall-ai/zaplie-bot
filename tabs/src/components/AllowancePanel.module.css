@@ -49,6 +49,12 @@
   color: #d6d6d6;
 }
 
+.table caption {
+  padding: 12px 6px 4px;
+  text-align: left;
+  font-weight: 600;
+}
+
 .table th,
 .table td {
   padding: 4px 6px;

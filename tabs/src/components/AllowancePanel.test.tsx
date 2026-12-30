@@ -81,6 +81,20 @@ const preview = (
   },
   warnings: [],
   blockers: [],
+  destinations: [
+    {
+      oid: 'aaaaaaaa-0000-4000-8000-000000000001',
+      displayName: 'Ada',
+      lightningAddress: 'zaplie-aaaaaaaa0000@bank.example.test',
+      amountSats: 25000,
+    },
+    {
+      oid: 'bbbbbbbb-0000-4000-8000-000000000002',
+      displayName: 'Bea',
+      lightningAddress: 'team-b@bank.example.test',
+      amountSats: 25000,
+    },
+  ],
   actions: [
     {
       kind: 'create',
@@ -259,6 +273,25 @@ describe('AllowancePanel', () => {
     ).toContain('created 2');
     // The preview is spent: applying again needs a new one.
     expect(buttonNamed('Apply')).toBeUndefined();
+  });
+
+  test('the preview lists every destination before Apply, changed or not', async () => {
+    await mount();
+    expect(
+      container.querySelector('[data-testid="allowance-destinations"]'),
+    ).toBeNull();
+    await click('Preview sync');
+    const rows = Array.from(
+      container.querySelectorAll(
+        '[data-testid="allowance-destinations"] tbody tr',
+      ),
+    ).map(row => row.textContent);
+    // Bea has no action in this preview, and is still paid.
+    expect(rows).toEqual([
+      'Adazaplie-aaaaaaaa0000@bank.example.test25,000',
+      'Beateam-b@bank.example.test25,000',
+    ]);
+    expect(buttonNamed('Apply 4 changes')).toBeDefined();
   });
 
   test('a blocker disables apply; underfunded needs an explicit tick', async () => {

@@ -858,6 +858,8 @@ one period unless explicitly overridden. One run at a time across processes:
 `allowance-sync.lock` in the data directory (created exclusively, holder pid,
 host and time inside, taken over after 30 minutes); a second run gets 409
 `busy`.
+The preview lists every schedule in that total with its person, Lightning
+address and amount, whether or not the plan changes it.
 
 Admins preview and apply from *Automations → Weekly allowances*
 (`/api/allowances`: `GET /policy` for any signed-in user or the bot,

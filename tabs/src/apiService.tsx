@@ -536,12 +536,21 @@ export interface AllowanceNotice {
   overridable?: boolean;
 }
 
+/** One schedule in the total: who it pays each period, where, how much. */
+export interface AllowanceDestination {
+  oid: string | null;
+  displayName: string | null;
+  lightningAddress: string | null;
+  amountSats: number;
+}
+
 export interface AllowanceSyncResult {
   mode: 'dry' | 'apply';
   at: string;
   summary: AllowanceSyncSummary;
   warnings: AllowanceNotice[];
   blockers: AllowanceNotice[];
+  destinations: AllowanceDestination[];
   actions: AllowanceSyncAction[];
   result?: AllowanceRunSummary;
   errors?: AllowanceSyncAction[];
@@ -582,6 +591,7 @@ export const parseAllowanceSyncResult = (
     !isNonNegativeInteger(data.summary.totalPerPeriodSats) ||
     !isNonNegativeInteger(data.summary.changes) ||
     !Array.isArray(data.actions) ||
+    !Array.isArray(data.destinations) ||
     !Array.isArray(data.warnings) ||
     !Array.isArray(data.blockers)
   ) {
