@@ -35,6 +35,7 @@ tabs/backend/connections.json
 tabs/backend/lnbits-zap-idempotency.json
 tabs/backend/lnbits-zap-idempotency.json.lock
 tabs/backend/lnbits-zap-idempotency.json.lock.stale.*
+tabs/backend/lnbits-zap-idempotency.json.lock.commit.*
 tabs/backend/lnbits-zap-idempotency.json.*.tmp
 tabs/backend/zap-records.json
 tabs/backend/*.json.*.tmp

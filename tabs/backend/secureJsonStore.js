@@ -55,14 +55,20 @@ const ensureSecureDir = (dir) => {
   }
 };
 
-const writeJsonSecure = (filePath, data) => {
+// `flag: 'wx'` refuses a temporary file that already exists instead of
+// overwriting it (zapIdempotencyStore.js fences a broken lock holder with it).
+const writeJsonSecure = (
+  filePath,
+  data,
+  { tempPath = `${filePath}.${process.pid}.tmp`, flag = 'w' } = {},
+) => {
   ensureSecureDir(path.dirname(filePath));
-  const tempPath = `${filePath}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), { mode: 0o600 });
+    fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), { mode: 0o600, flag });
     fs.renameSync(tempPath, filePath);
   } catch (error) {
-    if (fs.existsSync(tempPath)) {
+    // EEXIST: 'wx' refused a file that is not ours to remove.
+    if (error.code !== 'EEXIST' && fs.existsSync(tempPath)) {
       fs.unlinkSync(tempPath);
     }
     throw error;
