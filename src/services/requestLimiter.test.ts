@@ -67,18 +67,23 @@ describe('createRequestLimiter', () => {
     expect(limiter.hit('a')).toBeNull();
   });
 
-  test('forgets the oldest window when it tracks too many clients', () => {
+  test('when full, a new client waits and nobody gets a fresh allowance', () => {
+    let at = 0;
     const limiter = createRequestLimiter({
       limit: 1,
+      windowMs: 60_000,
       maxClients: 2,
-      now: () => 0,
+      now: () => at,
     });
     limiter.hit('a');
+    at = 20_000;
     limiter.hit('b');
-    limiter.hit('c');
-    expect(limiter.hit('b')).not.toBeNull();
-    expect(limiter.hit('c')).not.toBeNull();
-    expect(limiter.hit('a')).toBeNull();
+    expect(limiter.hit('c')).toBe(40);
+    expect(limiter.hit('a')).toBe(40);
+    at = 60_000;
+    expect(limiter.hit('c')).toBeNull();
+    expect(limiter.hit('b')).toBe(20);
+    expect(limiter.hit('a')).toBe(20);
   });
 
   test('refuses options that would leave clients without a limit', () => {

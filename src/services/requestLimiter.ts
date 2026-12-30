@@ -4,7 +4,7 @@ import { positiveIntFromEnv } from './envNumbers';
 export const DEFAULT_REWARDS_RATE_LIMIT = 120;
 /** The window, in milliseconds. */
 export const REWARDS_RATE_WINDOW_MS = 60_000;
-/** Clients remembered at once; the oldest window goes first. */
+/** Clients remembered at once; when full, a new client waits for a free place. */
 export const MAX_TRACKED_CLIENTS = 10_000;
 
 /**
@@ -86,10 +86,17 @@ export const createRequestLimiter = ({
       }
       windows.delete(client);
       if (windows.size >= maxClients) {
-        const oldest = windows.keys().next().value;
-        if (oldest !== undefined) {
-          windows.delete(oldest);
+        for (const [other, { start }] of windows) {
+          if (at - start >= windowMs || at < start) {
+            windows.delete(other);
+          }
         }
+      }
+      if (windows.size >= maxClients) {
+        // Every window still counts: dropping one would give its client a
+        // fresh allowance, so the new client waits for the oldest to end.
+        const [oldest] = windows.values();
+        return Math.max(1, Math.ceil((oldest.start + windowMs - at) / 1000));
       }
       windows.set(client, { start: at, count: 1 });
       return null;

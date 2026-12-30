@@ -86,7 +86,14 @@ closing the gaps.
   again; that a failure known to have taken no effect releases the key so a
   retry pays; that a reused key for a different reward is a `409`; and that a
   missing or malformed `Idempotency-Key` or a bad API key never reaches the
-  ledger.
+  ledger. For the rate limit it pins that a `429` comes before the API key
+  check and any payment, that the same key works after the window, the
+  `Retry-After` value, and that callers are counted by the address the proxy
+  adds.
+- `src/services/requestLimiter.test.ts` covers the limiter itself: the
+  configured limit, how addresses are grouped into clients, the wait it
+  answers, a clock set back, and that a full table makes new clients wait
+  instead of dropping a window that still counts.
 - The `payReward` blocks in `src/services/rewardsService.test.ts` and
   `src/services/identityService.test.ts`, with
   `src/services/pendingRewardsService.test.ts`, pin which failures are a
