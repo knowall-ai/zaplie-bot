@@ -371,6 +371,18 @@ test('planner: destinations name who is paid, where and how much, unchanged sche
   assert.equal(result.summary.totalPerPeriodSats, 50700);
 });
 
+test('planner: a changed or recreated schedule lists the new address, not the old one', () => {
+  for (const [kind, moved] of [
+    ['update', {}],
+    ['recreate', { start_datetime: '2026-10-29T09:00:00+00:00' }],
+  ]) {
+    const old = rowFor(OID_A, { lightning_address: `old@${HOST}`, ...moved });
+    const result = plan({ allowances: [old], state: { byPerson: { [OID_A]: written(old) } } });
+    assert.deepEqual(result.actions.map((action) => action.kind), [kind]);
+    assert.deepEqual(result.destinations.map((entry) => entry.lightningAddress), [`zaplie-aaaaaaaa0000@${HOST}`], kind);
+  }
+});
+
 test('planner: a disabled policy pauses every Zaplie schedule and creates nothing', () => {
   const disabled = { ...POLICY, enabled: false };
   const result = plan({
