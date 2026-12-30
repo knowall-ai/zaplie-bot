@@ -707,6 +707,7 @@ const AutomationsComponent: FunctionComponent = () => {
 
   const handleApplyAllowances = async (options: {
     confirmTotalSats: number;
+    confirmDestinations: string;
     overwriteDrift: boolean;
     allowUnderfunded: boolean;
     allowMassDelete: boolean;

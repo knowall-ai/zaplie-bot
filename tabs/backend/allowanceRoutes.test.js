@@ -202,6 +202,8 @@ test('POST /sync: 401/403, and 400 for a bad mode, unknown keys or a missing con
   assert.equal(syncCalls.length, 0);
 });
 
+const DIGEST = 'd'.repeat(64);
+
 test('POST /sync: a preview passes the admin through; apply errors keep their status', async () => {
   syncCalls = [];
   syncImpl = async () => ({ mode: 'dry', summary: { totalPerPeriodSats: 50000, changes: 2 } });
@@ -216,9 +218,17 @@ test('POST /sync: a preview passes the admin through; apply errors keep their st
 
   await call('POST', '/api/allowances/sync?mode=apply', admin, {
     confirmTotalSats: 50000,
+    confirmDestinations: DIGEST,
     allowMassDelete: true,
   });
   assert.equal(syncCalls[1].options.allowMassDelete, true);
+  assert.equal(syncCalls[1].options.confirmDestinations, DIGEST);
+  for (const confirmDestinations of [undefined, '', 'abc', 7]) {
+    const refused = await call('POST', '/api/allowances/sync?mode=apply', admin, { confirmTotalSats: 50000, confirmDestinations });
+    assert.equal(refused.status, 400);
+    assert.match(refused.body.message, /confirmDestinations/);
+  }
+  assert.equal(syncCalls.length, 2);
   assert.equal(
     (await call('POST', '/api/allowances/sync?mode=dry', admin, { allowMassDelete: 1 })).status,
     400,
@@ -227,14 +237,14 @@ test('POST /sync: a preview passes the admin through; apply errors keep their st
   syncImpl = async () => {
     throw new AllowanceSyncError('confirmTotalSats does not match the plan', 409, 'confirm-mismatch');
   };
-  const mismatch = await call('POST', '/api/allowances/sync?mode=apply', admin, { confirmTotalSats: 1 });
+  const mismatch = await call('POST', '/api/allowances/sync?mode=apply', admin, { confirmTotalSats: 1, confirmDestinations: DIGEST });
   assert.equal(mismatch.status, 409);
   assert.equal(mismatch.body.code, 'confirm-mismatch');
 
   syncImpl = async () => {
     throw new AllowanceSyncError('ALLOWANCE_FUND_ADMINKEY is not configured', 503, 'fund-not-configured');
   };
-  const unconfigured = await call('POST', '/api/allowances/sync?mode=apply', admin, { confirmTotalSats: 0 });
+  const unconfigured = await call('POST', '/api/allowances/sync?mode=apply', admin, { confirmTotalSats: 0, confirmDestinations: DIGEST });
   assert.equal(unconfigured.status, 503);
 
   syncImpl = async () => {
@@ -266,7 +276,7 @@ test('POST /sync with the real sync: apply without a Fund key is a 503', async (
   const previousBase = base;
   base = `http://127.0.0.1:${realServer.address().port}`;
   try {
-    const result = await call('POST', '/api/allowances/sync?mode=apply', admin, { confirmTotalSats: 0 });
+    const result = await call('POST', '/api/allowances/sync?mode=apply', admin, { confirmTotalSats: 0, confirmDestinations: DIGEST });
     assert.equal(result.status, 503);
     assert.equal(result.body.code, 'fund-not-configured');
   } finally {
@@ -304,7 +314,7 @@ test('POST /sync with the real sync: another process holding the lock is a 409 b
     const status = await call('GET', '/api/allowances/policy', user);
     assert.equal(status.body.running, true);
     for (const mode of ['dry', 'apply']) {
-      const result = await call('POST', `/api/allowances/sync?mode=${mode}`, admin, { confirmTotalSats: 0 });
+      const result = await call('POST', `/api/allowances/sync?mode=${mode}`, admin, { confirmTotalSats: 0, confirmDestinations: DIGEST });
       assert.equal(result.status, 409, mode);
       assert.equal(result.body.code, 'busy');
       assert.match(result.body.message, /pid 4242 on cli-host/);

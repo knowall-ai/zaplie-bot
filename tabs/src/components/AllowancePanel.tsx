@@ -49,6 +49,7 @@ export interface AllowancePanelProps {
   }) => Promise<AllowanceSyncResult>;
   onApply: (options: {
     confirmTotalSats: number;
+    confirmDestinations: string;
     overwriteDrift: boolean;
     allowUnderfunded: boolean;
     allowMassDelete: boolean;
@@ -284,6 +285,7 @@ const AllowancePanel: FunctionComponent<AllowancePanelProps> = ({
     try {
       const result = await onApply({
         confirmTotalSats: preview.summary.totalPerPeriodSats,
+        confirmDestinations: preview.destinationsDigest,
         overwriteDrift,
         allowUnderfunded,
         allowMassDelete,
