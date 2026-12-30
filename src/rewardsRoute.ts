@@ -41,6 +41,26 @@ export const isAuthorizedRewardKey = async (
   return hashes.includes(providedHash);
 };
 
+/** Shortest `REWARDS_API_KEY` that start-up accepts without a warning. */
+export const MIN_REWARDS_API_KEY_LENGTH = 32;
+
+/**
+ * The start-up warning for a `REWARDS_API_KEY` too short to be a generated
+ * key, or null when it is unset or long enough. Never includes the value. A
+ * short key still works: refusing it would stop callers already using it.
+ */
+export const weakRewardsApiKeyWarning = (
+  key: string | undefined,
+): string | null => {
+  if (!key || key.length >= MIN_REWARDS_API_KEY_LENGTH) {
+    return null;
+  }
+  return (
+    `REWARDS_API_KEY is shorter than ${MIN_REWARDS_API_KEY_LENGTH} characters: ` +
+    'replace it with a generated key (openssl rand -hex 32) and update every caller.'
+  );
+};
+
 export interface RewardsRouteDeps extends ProcessRewardDeps {
   isAuthorizedRewardKey?: (providedKey: string) => Promise<boolean>;
 }
