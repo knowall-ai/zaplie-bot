@@ -49,7 +49,9 @@ import {
 import {
   getWebhookKeys,
   createWebhookKey,
+  confirmWebhookKeyShown,
   revokeWebhookKey,
+  CreatedWebhookKey,
   WebhookKey,
 } from '../services/webhookKeysService';
 import GithubAppSetupCard, {
@@ -207,7 +209,7 @@ const AutomationsComponent: FunctionComponent = () => {
   const [webhookKeys, setWebhookKeys] = useState<WebhookKey[]>([]);
   const [newKeyLabel, setNewKeyLabel] = useState('');
   const [creatingKey, setCreatingKey] = useState(false);
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const [createdKey, setCreatedKey] = useState<CreatedWebhookKey | null>(null);
   const [ruleAudience, setRuleAudience] =
     useState<AutomationAudience>('teammates');
   // null until the setup status loads (or if it fails): the server still
@@ -481,9 +483,44 @@ const AutomationsComponent: FunctionComponent = () => {
       // Surface the secret before refreshing the list. The key already exists
       // server-side and its plaintext is returned exactly once, so a failed
       // refresh must not cost the admin the only copy.
-      setCreatedKey(created.key);
+      setCreatedKey(created);
       setNewKeyLabel('');
+    } catch (err) {
+      console.error('Error creating webhook key:', err);
+      if (stillSameAccount(startedAs)) {
+        toast.error('Could not create the API key.');
+      }
+    } finally {
+      if (stillSameAccount(startedAs)) {
+        setCreatingKey(false);
+      }
+    }
+  };
+
+  // An effect, not part of handleCreateKey: it runs only once the plaintext is
+  // on screen. A page that unmounted during the create never gets here, and its
+  // key stays marked as not shown. Pressing Done does not stop it: the admin
+  // has seen the key by then. Another account does: it took the key off screen.
+  useEffect(() => {
+    if (!createdKey) {
+      return;
+    }
+    const startedAs = accountId;
+    const confirmAndRefresh = async () => {
       try {
+        const idToken = await acquireIdToken(
+          instance,
+          activeAccountOf(instance, accounts),
+        );
+        if (!stillSameAccount(startedAs)) {
+          return;
+        }
+        try {
+          await confirmWebhookKeyShown(idToken, createdKey.id);
+        } catch (confirmErr) {
+          // The key works and is on screen; it only keeps its mark in the list.
+          console.error('Error confirming the webhook key:', confirmErr);
+        }
         const keys = await getWebhookKeys(idToken);
         if (stillSameAccount(startedAs)) {
           setWebhookKeys(keys);
@@ -497,17 +534,10 @@ const AutomationsComponent: FunctionComponent = () => {
           toast.error('Key created, but the list could not be refreshed.');
         }
       }
-    } catch (err) {
-      console.error('Error creating webhook key:', err);
-      if (stillSameAccount(startedAs)) {
-        toast.error('Could not create the API key.');
-      }
-    } finally {
-      if (stillSameAccount(startedAs)) {
-        setCreatingKey(false);
-      }
-    }
-  };
+    };
+    void confirmAndRefresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createdKey]);
 
   const handleRevokeKey = async (id: string) => {
     const startedAs = accountId;
@@ -758,6 +788,9 @@ const AutomationsComponent: FunctionComponent = () => {
     );
   }
 
+  const hasUnshownKey = webhookKeys.some(
+    key => !key.revokedAt && key.shownAt === null,
+  );
   const activeWebhookKeyCount = webhookKeys.filter(
     key => !key.revokedAt,
   ).length;
@@ -1050,6 +1083,9 @@ const AutomationsComponent: FunctionComponent = () => {
                       <div key={k.id} className={styles.keyRow}>
                         <span className={styles.keyLabel}>{k.label}</span>
                         <span className={styles.keyMeta}>····{k.last4}</span>
+                        {k.shownAt === null && (
+                          <span className={styles.keyUnshown}>Not shown</span>
+                        )}
                         <button
                           className={styles.keyRevoke}
                           onClick={() => handleRevokeKey(k.id)}
@@ -1060,17 +1096,26 @@ const AutomationsComponent: FunctionComponent = () => {
                     ))}
                 </div>
               )}
+              {hasUnshownKey && (
+                <p className={styles.keyUnshownHint}>
+                  A key marked &quot;Not shown&quot; works, but the page may
+                  have closed before it could be copied. If nobody has it,
+                  revoke it and create a new one.
+                </p>
+              )}
               {createdKey && (
                 <div className={styles.createdKeyBox}>
                   <span className={styles.createdKeyHint}>
                     Copy this key now. It is shown only once.
                   </span>
                   <div className={styles.createdKeyRow}>
-                    <code className={styles.createdKeyValue}>{createdKey}</code>
+                    <code className={styles.createdKeyValue}>
+                      {createdKey.key}
+                    </code>
                     <button
                       className={styles.addButton}
                       onClick={() => {
-                        navigator.clipboard.writeText(createdKey);
+                        navigator.clipboard.writeText(createdKey.key);
                         toast.success('Key copied.');
                       }}
                     >

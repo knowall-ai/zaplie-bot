@@ -49,11 +49,12 @@ router.get('/hashes', authMiddleware, (req, res) => {
 // GET /api/webhook-keys — admin: key metadata, never the secret.
 router.get('/', requireAdmin, (req, res) => {
   const keys = readStore().keys.map(
-    ({ id, label, last4, createdAt, revokedAt }) => ({
+    ({ id, label, last4, createdAt, shownAt, revokedAt }) => ({
       id,
       label,
       last4,
       createdAt,
+      shownAt,
       revokedAt,
     }),
   );
@@ -75,6 +76,8 @@ router.post('/', requireAdmin, (req, res) => {
     hash: sha256(key),
     last4: key.slice(-4),
     createdAt: new Date().toISOString(),
+    // null until the page confirms it. Keys from before this field have none.
+    shownAt: null,
     revokedAt: null,
   };
   store.keys.push(entry);
@@ -86,6 +89,23 @@ router.post('/', requireAdmin, (req, res) => {
     last4: entry.last4,
     createdAt: entry.createdAt,
   });
+});
+
+// POST /api/webhook-keys/:id/shown — admin: the page had the plaintext on
+// screen. A key whose page closed before that stays at null, so the list can
+// tell the admin to revoke it.
+router.post('/:id/shown', requireAdmin, (req, res) => {
+  const store = readStore();
+  const entry = store.keys.find(key => key.id === req.params.id);
+  if (!entry) {
+    res.status(404).json({ error: 'unknown key' });
+    return;
+  }
+  if (!entry.shownAt) {
+    entry.shownAt = new Date().toISOString();
+    writeStore(store);
+  }
+  res.json({ id: entry.id, shownAt: entry.shownAt });
 });
 
 // POST /api/webhook-keys/:id/revoke — admin: revoked keys stop working at once.

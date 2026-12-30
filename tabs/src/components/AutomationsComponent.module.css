@@ -625,6 +625,18 @@
   font-size: 11px;
 }
 
+.keyUnshown {
+  color: #ffc107;
+  font-size: 11px;
+  flex: none;
+}
+
+.keyUnshownHint {
+  color: #ffc107;
+  font-size: 12px;
+  margin: 0;
+}
+
 .keyRevoke {
   background: none;
   border: 1px solid #5a5856;
