@@ -302,6 +302,8 @@ test('a double click pays once', async () => {
     const third = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid });
     const other = call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: RUNNER_UP.oid });
     await waitFor(() => store.get(bounty.id).status === 'awarding', 'the intent was not recorded');
+    // Sent last and refused at once: by its answer the other clicks have arrived.
+    await other;
     releasePayment();
     results = await Promise.all([first, second, third, other]);
   } finally {
