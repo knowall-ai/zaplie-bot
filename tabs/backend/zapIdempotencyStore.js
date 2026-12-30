@@ -1,8 +1,8 @@
 const { createHash } = require('crypto');
 const fs = require('fs');
 const { dataPath } = require('./dataPaths');
-const { breakStaleLock, isLockLost, tryTakeLock } = require('./lockDirectory');
-const { writeJsonSecure } = require('./secureJsonStore');
+const { breakStaleLock, tryTakeLock } = require('./lockDirectory');
+const { StoreLockError, writeJsonSecure } = require('./secureJsonStore');
 
 const STORE_VERSION = 1;
 const LOCK_RETRY_MS = 20;
@@ -228,7 +228,7 @@ const createZapIdempotencyStore = ({
       try {
         writeJsonSecure(storePath, store, commitPath);
       } catch (error) {
-        if (isLockLost(error)) {
+        if (error instanceof StoreLockError) {
           throw new ZapIdempotencyError(
             'Zap idempotency lock was lost before the write',
             503,
