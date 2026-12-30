@@ -8,9 +8,6 @@ const os = require('os');
 const path = require('path');
 const test = require('node:test');
 const { withFileLockSync } = require('./secureJsonStore');
-const {
-  __testing: { breakStaleLock },
-} = require('./zapIdempotencyStore');
 
 const tempDir = t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-lock-break-'));
@@ -118,41 +115,4 @@ test('secureJsonStore: release compares the inode too, not only the mtime', t =>
     true,
     "the successor's lock survived the release",
   );
-});
-
-test('zapIdempotencyStore: a lock that changed since it was judged stale is never renamed', async t => {
-  // Staged: the stale lock was already replaced by a live one when the break
-  // starts. The re-check before the rename must leave it alone; renaming it,
-  // even with the put-back after, opens a gap in which a third payer takes the
-  // free path and two payers hold the lock.
-  const dir = tempDir(t);
-  const lockPath = path.join(dir, 'zap-idempotency.json.lock');
-  plantStale(lockPath, 600_000);
-  const observed = fs.statSync(lockPath);
-  const live = replaceWithLiveLock(lockPath);
-  const realRename = fs.promises.rename;
-  const realLink = fs.promises.link;
-  const renamed = [];
-  t.after(() => {
-    fs.promises.rename = realRename;
-    fs.promises.link = realLink;
-  });
-  fs.promises.rename = async (from, to) => {
-    renamed.push(from);
-    return realRename(from, to);
-  };
-  // If the live lock is ever moved, a third payer takes the free path before
-  // the put-back, as a racing process would.
-  fs.promises.link = async (from, to) => {
-    if (to === lockPath) fs.closeSync(fs.openSync(lockPath, 'wx', 0o600));
-    return realLink(from, to);
-  };
-  await breakStaleLock(lockPath, observed);
-  assert.deepEqual(renamed, [], 'the live lock was not moved');
-  assert.equal(
-    sameFile(fs.statSync(lockPath), live),
-    true,
-    "the live payer's lock is untouched",
-  );
-  assert.deepEqual(fs.readdirSync(dir), ['zap-idempotency.json.lock']);
 });

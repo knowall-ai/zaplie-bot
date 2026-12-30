@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -7,7 +8,6 @@ const {
   createZapIdempotencyStore,
   requestDigest,
   scopeDigest,
-  __testing: { breakStaleLock },
 } = require('./zapIdempotencyStore');
 
 const tempStore = (t, prefix) => {
@@ -214,83 +214,6 @@ test('markOutcomeUnknown leaves a succeeded record as it is', async (t) => {
   assert.deepEqual(await store.begin({ scope, requestHash }), { state: 'replay', result });
 });
 
-test('only one waiter breaks a stale lock', async (t) => {
-  const storePath = tempStore(t, 'zaplie-zap-lock-one-');
-  const lockPath = `${storePath}.lock`;
-  fs.writeFileSync(lockPath, '');
-  const observed = fs.statSync(lockPath);
-
-  // Both waiters judged the same lock stale, as two processes racing would.
-  await Promise.all([
-    breakStaleLock(lockPath, observed),
-    breakStaleLock(lockPath, observed),
-  ]);
-
-  assert.equal(fs.existsSync(lockPath), false);
-  const leftovers = fs
-    .readdirSync(path.dirname(lockPath))
-    .filter((name) => name.includes('.stale.'));
-  assert.deepEqual(leftovers, []);
-});
-
-test('a lock taken after the staleness check is not deleted', async (t) => {
-  const storePath = tempStore(t, 'zaplie-zap-lock-live-');
-  const lockPath = `${storePath}.lock`;
-  fs.writeFileSync(lockPath, 'stale');
-  const observed = fs.statSync(lockPath);
-
-  // The previous holder released and a new one acquired between our stat and
-  // our break. The unlink version of this code deleted the live lock and let a
-  // second payer through; the inode check has to refuse instead.
-  // The replacement is allocated while the stale file still holds its inode,
-  // so the filesystem cannot hand the same one back.
-  const incoming = `${lockPath}.incoming`;
-  fs.writeFileSync(incoming, 'live');
-  fs.unlinkSync(lockPath);
-  fs.renameSync(incoming, lockPath);
-  assert.notEqual(fs.statSync(lockPath).ino, observed.ino);
-
-  await breakStaleLock(lockPath, observed);
-
-  assert.equal(fs.existsSync(lockPath), true);
-  assert.equal(fs.readFileSync(lockPath, 'utf8'), 'live');
-});
-
-test('release leaves a lock that is no longer the one it took', async (t) => {
-  const storePath = tempStore(t, 'zaplie-zap-release-real-');
-  const lockPath = `${storePath}.lock`;
-  const store = createZapIdempotencyStore({ storePath });
-
-  // Wedge the real release path: hold the lock, swap the file underneath it,
-  // then let the store's own begin() finish and release.
-  let swappedIno = null;
-  const original = fs.promises.open;
-  t.after(() => {
-    fs.promises.open = original;
-  });
-  fs.promises.open = async (...args) => {
-    const handle = await original.apply(fs.promises, args);
-    if (args[0] === lockPath && swappedIno === null) {
-      // A waiter broke this lock and a new holder took the path.
-      const incoming = `${lockPath}.incoming`;
-      fs.writeFileSync(incoming, 'new-holder');
-      fs.unlinkSync(lockPath);
-      fs.renameSync(incoming, lockPath);
-      swappedIno = fs.statSync(lockPath).ino;
-    }
-    return handle;
-  };
-
-  await store.begin({
-    scope: scopeFor('swapped-lock-00001'),
-    requestHash: hashFor(2),
-  });
-
-  assert.notEqual(swappedIno, null);
-  assert.equal(fs.existsSync(lockPath), true);
-  assert.equal(fs.statSync(lockPath).ino, swappedIno);
-});
-
 test('a replay-only begin answers a stored key and refuses a missing one without writing or pruning', async (t) => {
   const storePath = tempStore(t, 'zaplie-replay-only-');
   let nowMs = Date.parse('2026-11-01T00:00:00Z');
@@ -314,50 +237,87 @@ test('a replay-only begin answers a stored key and refuses a missing one without
   assert.equal((await store.inspect({ scope })).state, 'succeeded');
 });
 
-// ext4 reuses a freed inode number at once: a lock taken after the staleness
-// check can carry the stale lock's number, and only its mtime differs.
-test('a live lock reusing the stale lock inode number is not moved away', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-idem-reuse-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const lockPath = path.join(dir, 'zap-idempotency.json.lock');
-  fs.writeFileSync(lockPath, '');
-  const old = new Date(Date.now() - 600_000);
-  fs.utimesSync(lockPath, old, old);
-  const observed = fs.statSync(lockPath);
-  const realRename = fs.promises.rename;
-  let live;
-  t.after(() => {
-    fs.promises.rename = realRename;
+// The holder overruns while still alive: while it holds the lock, another
+// process, whose clock is two minutes ahead, judges that lock stale, breaks it
+// and begins `key` for itself.
+const beginInAnotherProcess = (storePath, key) => {
+  const child = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      `const realNow = Date.now;
+       Date.now = () => realNow() + 120_000;
+       const [modulePath, storePath, scope, requestHash] = process.argv.slice(1);
+       require(modulePath).createZapIdempotencyStore({ storePath })
+         .begin({ scope, requestHash })
+         .then(({ state }) => process.stdout.write(state));`,
+      require.resolve('./zapIdempotencyStore'),
+      storePath,
+      scopeFor(key),
+      hashFor(5),
+    ],
+    { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' },
+  );
+  assert.equal(child.error, undefined);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout, 'started', child.stderr);
+};
+
+// `now()` runs under the lock, after the store was read and before the write.
+const overrunningStore = (storePath, whileHeld) => {
+  let overrun = true;
+  return createZapIdempotencyStore({
+    storePath,
+    now: () => {
+      if (overrun) {
+        overrun = false;
+        whileHeld();
+      }
+      return new Date().toISOString();
+    },
   });
-  fs.promises.rename = async (from, to) => {
-    if (!live && from === lockPath) {
-      // Another payer broke the stale lock and took the path, between this
-      // breaker's re-check and its rename.
-      fs.unlinkSync(lockPath);
-      fs.closeSync(fs.openSync(lockPath, 'wx', 0o600));
-      live = fs.statSync(lockPath);
-    }
-    return realRename(from, to);
-  };
-  await breakStaleLock(lockPath, observed);
-  const now = fs.statSync(lockPath);
-  assert.equal(now.ino === live.ino && now.mtimeMs === live.mtimeMs, true, "the other payer's lock is still in place");
-  assert.deepEqual(fs.readdirSync(dir), ['zap-idempotency.json.lock']);
+};
+
+test('a live holder whose lock was broken cannot start the same zap a second time', async (t) => {
+  const storePath = tempStore(t, 'zaplie-idem-fence-');
+  const key = 'overrun-same-key-01';
+  const store = overrunningStore(storePath, () => beginInAnotherProcess(storePath, key));
+  await assert.rejects(
+    store.begin({ scope: scopeFor(key), requestHash: hashFor(5) }),
+    (error) => error.status === 503 && /lock was lost/.test(error.message),
+  );
+  assert.equal(readRecords(storePath)[scopeFor(key)].state, 'pending');
+  assert.deepEqual(fs.readdirSync(path.dirname(storePath)), ['zaps.json']);
+  assert.equal((await store.begin({ scope: scopeFor(key), requestHash: hashFor(5) })).state, 'pending');
 });
 
-test('one breaker at a time: a fresh marker holds others off, a crash-left one is dropped after 30 s', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaplie-idem-marker-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const lockPath = path.join(dir, 'zap-idempotency.json.lock');
-  fs.writeFileSync(lockPath, '');
-  const old = new Date(Date.now() - 600_000);
-  fs.utimesSync(lockPath, old, old);
-  fs.writeFileSync(`${lockPath}.breaking`, '');
-  assert.equal(await breakStaleLock(lockPath, fs.statSync(lockPath)), false);
-  assert.equal(fs.existsSync(lockPath), true, 'not broken while another breaker is at it');
-  const crashed = new Date(Date.now() - 31_000);
-  fs.utimesSync(`${lockPath}.breaking`, crashed, crashed);
-  assert.equal(await breakStaleLock(lockPath, fs.statSync(lockPath)), false, 'the crash-left marker is dropped');
-  assert.equal(await breakStaleLock(lockPath, fs.statSync(lockPath)), true);
-  assert.deepEqual(fs.readdirSync(dir), []);
+test('a live holder whose lock was broken cannot erase the record of its successor', async (t) => {
+  const storePath = tempStore(t, 'zaplie-idem-fence-');
+  const store = overrunningStore(storePath, () => beginInAnotherProcess(storePath, 'overrun-other-key-1'));
+  await assert.rejects(
+    store.begin({ scope: scopeFor('overrun-own-key-01'), requestHash: hashFor(5) }),
+    (error) => error.status === 503,
+  );
+  assert.deepEqual(Object.keys(readRecords(storePath)), [scopeFor('overrun-other-key-1')]);
+});
+
+test('a holder that stalls just before the final rename cannot finish it once its lock is broken', async (t) => {
+  const storePath = tempStore(t, 'zaplie-idem-fence-');
+  const key = 'overrun-in-rename-1';
+  const realRename = fs.renameSync;
+  t.after(() => {
+    fs.renameSync = realRename;
+  });
+  fs.renameSync = (from, to) => {
+    if (to !== storePath) return realRename(from, to);
+    fs.renameSync = realRename;
+    beginInAnotherProcess(storePath, key);
+    return realRename(from, to);
+  };
+  await assert.rejects(
+    createZapIdempotencyStore({ storePath }).begin({ scope: scopeFor(key), requestHash: hashFor(5) }),
+    (error) => error.status === 503 && /lock was lost/.test(error.message),
+  );
+  assert.equal(readRecords(storePath)[scopeFor(key)].state, 'pending');
+  assert.deepEqual(fs.readdirSync(path.dirname(storePath)), ['zaps.json']);
 });

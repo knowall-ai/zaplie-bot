@@ -473,6 +473,14 @@ remove the orphaned `.lock` (never the `.json`). Never delete or rewrite a
 record merely to make a retry succeed. Store corruption, an unreadable data
 directory, or lock acquisition failure prevents payment.
 
+The portal's own payment file, `lnbits-zap-idempotency.json`, has a different
+lock: `lnbits-zap-idempotency.json.lock` is a directory with the holder's
+directory in it. It needs no manual recovery. The portal breaks it once it is
+60 seconds old, and a process whose lock was broken can no longer write the
+file: that request fails with a 503. A process that is killed at the wrong
+moment can leave a directory named `lnbits-zap-idempotency.json.lock.stale.*`.
+Nothing reads it; delete it while the portal is stopped.
+
 Each ledger sweeps its own `.tmp` files older than an hour once, when the bot
 starts, so a crash between writing a temporary and renaming it cannot
 accumulate ledger snapshots on the share; nothing younger is touched, because

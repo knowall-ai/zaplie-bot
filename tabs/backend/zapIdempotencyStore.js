@@ -1,15 +1,13 @@
-const { createHash, randomUUID } = require('crypto');
+const { createHash } = require('crypto');
 const fs = require('fs');
-const path = require('path');
 const { dataPath } = require('./dataPaths');
+const { breakStaleLock, isLockLost, tryTakeLock } = require('./lockDirectory');
 const { writeJsonSecure } = require('./secureJsonStore');
 
 const STORE_VERSION = 1;
 const LOCK_RETRY_MS = 20;
 const LOCK_TIMEOUT_MS = 5_000;
 const STALE_LOCK_MS = 60_000;
-// A `.breaking` marker older than this was left by a breaker that crashed.
-const STALE_MARKER_MS = 30_000;
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
 const DEFAULT_TTL_DAYS = 30;
 const MIN_TTL_DAYS = 2;
@@ -164,179 +162,25 @@ const readStore = (storePath) => {
   }
 };
 
-// A plain unlink lets two waiters that both judged the same lock stale delete it
-// twice: the second unlink removes whatever lock exists by then, which can be a
-// live one, and two payers proceed. Renaming is atomic per inode, so only one
-// waiter can move a given lock out of the way; everyone else loses the rename.
-// The lock is re-checked on both sides because the previous holder could have
-// released and a new one acquired between the stat and the rename. Inode AND
-// mtime: ext4 hands a new file the inode number just freed, so a live lock can
-// carry the stale one's number; only its fresh mtime tells them apart.
-// One breaker at a time, under an O_EXCL `.breaking` marker: otherwise a second
-// waiter can break the same stale lock and take the path, and a third take it
-// in the gap before the put-back, which puts two payers past the lock. A marker
-// left by a crash is dropped once it is 30 s old. Returns false when another
-// breaker holds the marker (the caller waits and looks again).
-const breakStaleLock = async (lockPath, observed) => {
-  const marker = `${lockPath}.breaking`;
-  let handle;
-  try {
-    handle = await fs.promises.open(marker, 'wx', 0o600);
-  } catch (error) {
-    if (error.code !== 'EEXIST') {
-      throw new ZapIdempotencyError(
-        'Zap idempotency lock could not be broken',
-        503,
-      );
-    }
-    try {
-      const held = await fs.promises.stat(marker);
-      if (Date.now() - held.mtimeMs > STALE_MARKER_MS) {
-        await fs.promises.unlink(marker);
-      }
-    } catch {
-      // Gone already: the other breaker finished.
-    }
-    return false;
-  }
-  await handle.close();
-  try {
-    await breakStaleLockUnderMarker(lockPath, observed);
-  } finally {
-    await fs.promises.unlink(marker).catch(() => {});
-  }
-  return true;
-};
-
-const sameFile = (a, b) => a.ino === b.ino && a.mtimeMs === b.mtimeMs;
-
-const breakStaleLockUnderMarker = async (lockPath, observed) => {
-  const graveyard = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
-  let current;
-  try {
-    current = await fs.promises.stat(lockPath);
-  } catch (error) {
-    if (error.code === 'ENOENT') {
-      return;
-    }
-    throw new ZapIdempotencyError(
-      'Zap idempotency lock could not be inspected',
-      503,
-    );
-  }
-  if (!sameFile(current, observed)) {
-    // Somebody else already broke it, or a live holder replaced it.
-    return;
-  }
-
-  try {
-    await fs.promises.rename(lockPath, graveyard);
-  } catch (error) {
-    if (error.code === 'ENOENT') {
-      return;
-    }
-    throw new ZapIdempotencyError(
-      'Zap idempotency lock could not be broken',
-      503,
-    );
-  }
-
-  let moved;
-  try {
-    moved = await fs.promises.stat(graveyard);
-  } catch {
-    return;
-  }
-  if (!sameFile(moved, observed)) {
-    // The path was re-created in the gap and we moved a live lock. Put it back
-    // with link(), which refuses to clobber a lock taken in the meantime.
-    try {
-      await fs.promises.link(graveyard, lockPath);
-    } catch {
-      // A newer holder owns the path, so the file now sitting in the graveyard
-      // is somebody's live lock and not ours to delete: unlinking it would
-      // destroy a lock its holder still believes it holds. Leave the file
-      // behind instead. It is inert — release() checks the inode before
-      // unlinking, so a stranded lock file frees nothing and blocks nobody.
-      return;
-    }
-  }
-  try {
-    await fs.promises.unlink(graveyard);
-  } catch (error) {
-    if (error.code !== 'ENOENT') {
-      throw new ZapIdempotencyError(
-        'Zap idempotency lock could not be broken',
-        503,
-      );
-    }
-  }
-};
-
+// The lock itself, and why a holder that overruns cannot write once its lock is
+// broken, is in lockDirectory.js.
 const acquireLock = async (lockPath) => {
   const startedAt = Date.now();
-  fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
-
   while (Date.now() - startedAt < LOCK_TIMEOUT_MS) {
+    let mayBeFree;
     try {
-      const handle = await fs.promises.open(lockPath, 'wx', 0o600);
-      // Captured while the handle is still open: this is the identity of the
-      // lock we actually took, as opposed to whatever sits at the path later.
-      const held = await handle.stat();
-      return async () => {
-        await handle.close();
-        // A holder that stalled past STALE_LOCK_MS has had its lock broken and
-        // the path handed to somebody else. Unlinking by path would then delete
-        // the new holder's lock and let a third process straight in, so release
-        // removes the lock only if it is still the one this holder took.
-        let current;
-        try {
-          current = await fs.promises.stat(lockPath);
-        } catch (error) {
-          if (error.code === 'ENOENT') {
-            return;
-          }
-          throw error;
-        }
-        if (current.ino !== held.ino || current.mtimeMs !== held.mtimeMs) {
-          return;
-        }
-        try {
-          await fs.promises.unlink(lockPath);
-        } catch (error) {
-          if (error.code !== 'ENOENT') {
-            throw error;
-          }
-        }
-      };
-    } catch (error) {
-      if (error.code !== 'EEXIST') {
-        throw new ZapIdempotencyError(
-          'Zap idempotency lock could not be acquired',
-          503,
-        );
+      const lock = tryTakeLock(lockPath);
+      if (lock) {
+        return lock;
       }
-
-      try {
-        const lock = await fs.promises.stat(lockPath);
-        if (
-          Date.now() - lock.mtimeMs > STALE_LOCK_MS &&
-          (await breakStaleLock(lockPath, lock))
-        ) {
-          continue;
-        }
-      } catch (statError) {
-        if (statError.code === 'ENOENT') {
-          continue;
-        }
-        if (statError instanceof ZapIdempotencyError) {
-          throw statError;
-        }
-        throw new ZapIdempotencyError(
-          'Zap idempotency lock could not be inspected',
-          503,
-        );
-      }
+      mayBeFree = breakStaleLock(lockPath, STALE_LOCK_MS);
+    } catch {
+      throw new ZapIdempotencyError(
+        'Zap idempotency lock could not be acquired',
+        503,
+      );
+    }
+    if (!mayBeFree) {
       await wait(LOCK_RETRY_MS);
     }
   }
@@ -379,9 +223,22 @@ const createZapIdempotencyStore = ({
   const lockPath = `${storePath}.lock`;
 
   const withStoreLock = async (operation) => {
-    const release = await acquireLock(lockPath);
+    const { release, commitPath } = await acquireLock(lockPath);
+    const commit = (store) => {
+      try {
+        writeJsonSecure(storePath, store, commitPath);
+      } catch (error) {
+        if (isLockLost(error)) {
+          throw new ZapIdempotencyError(
+            'Zap idempotency lock was lost before the write',
+            503,
+          );
+        }
+        throw error;
+      }
+    };
     try {
-      return await operation();
+      return await operation(commit);
     } finally {
       await release();
     }
@@ -391,7 +248,7 @@ const createZapIdempotencyStore = ({
   // started, and nothing is pruned or written. Checked here, under the lock
   // and on the same read as the replay, so no prune can slip in between.
   const begin = async ({ scope, requestHash, replayOnly = false }) =>
-    withStoreLock(async () => {
+    withStoreLock(async (commit) => {
       if (!HASH_PATTERN.test(scope) || !HASH_PATTERN.test(requestHash)) {
         throw new ZapIdempotencyError(
           'Zap idempotency request is invalid',
@@ -441,7 +298,7 @@ const createZapIdempotencyStore = ({
         createdAt: timestamp,
         updatedAt: timestamp,
       };
-      writeJsonSecure(storePath, store);
+      commit(store);
       return { state: 'started' };
     });
 
@@ -449,7 +306,7 @@ const createZapIdempotencyStore = ({
   // that times out mid-payment leaves behind the invoice id needed to ask
   // LNbits what actually happened.
   const attachPayment = async ({ scope, requestHash, invoiceId, paymentHash, paymentRequest }) =>
-    withStoreLock(async () => {
+    withStoreLock(async (commit) => {
       const store = readStore(storePath);
       const existing = store.records[scope];
       if (!existing || existing.requestHash !== requestHash) {
@@ -472,7 +329,7 @@ const createZapIdempotencyStore = ({
         ...(paymentRequest === undefined ? {} : { paymentRequest }),
       });
       existing.updatedAt = now();
-      writeJsonSecure(storePath, store);
+      commit(store);
     });
 
   // The money has already moved but the success could not be recorded. Failing
@@ -483,7 +340,7 @@ const createZapIdempotencyStore = ({
   // complete() stored it and only its lock cleanup failed. Answers
   // `{ state: 'succeeded', result }` then, `{ state: 'outcome_unknown' }` otherwise.
   const markOutcomeUnknown = async ({ scope, requestHash, result }) =>
-    withStoreLock(async () => {
+    withStoreLock(async (commit) => {
       const store = readStore(storePath);
       const existing = store.records[scope];
       if (!existing || existing.requestHash !== requestHash) {
@@ -506,12 +363,12 @@ const createZapIdempotencyStore = ({
           : { paymentHash: result.payment_hash }),
       });
       existing.updatedAt = now();
-      writeJsonSecure(storePath, store);
+      commit(store);
       return { state: 'outcome_unknown' };
     });
 
   const complete = async ({ scope, requestHash, result }) =>
-    withStoreLock(async () => {
+    withStoreLock(async (commit) => {
       const store = readStore(storePath);
       const existing = store.records[scope];
       if (!existing || existing.requestHash !== requestHash) {
@@ -530,11 +387,11 @@ const createZapIdempotencyStore = ({
       existing.state = 'succeeded';
       existing.result = normalizeResult(result);
       existing.updatedAt = now();
-      writeJsonSecure(storePath, store);
+      commit(store);
     });
 
   const fail = async ({ scope, requestHash }) =>
-    withStoreLock(async () => {
+    withStoreLock(async (commit) => {
       const store = readStore(storePath);
       const existing = store.records[scope];
       if (!existing || existing.requestHash !== requestHash) {
@@ -544,12 +401,12 @@ const createZapIdempotencyStore = ({
       if (existing.state === 'pending') {
         existing.state = 'failed';
         existing.updatedAt = now();
-        writeJsonSecure(storePath, store);
+        commit(store);
       }
     });
 
   const release = async ({ scope, requestHash }) =>
-    withStoreLock(async () => {
+    withStoreLock(async (commit) => {
       const store = readStore(storePath);
       const existing = store.records[scope];
       if (!existing || existing.requestHash !== requestHash) {
@@ -558,7 +415,7 @@ const createZapIdempotencyStore = ({
       validateRecord(existing);
       if (existing.state === 'pending') {
         delete store.records[scope];
-        writeJsonSecure(storePath, store);
+        commit(store);
       }
     });
 
@@ -596,8 +453,4 @@ module.exports = {
   createZapIdempotencyStore,
   requestDigest,
   scopeDigest,
-  // The stale-lock break decides whether two processes can pay the same zap,
-  // and the dangerous interleavings cannot be produced through the public API,
-  // so it is reachable for tests.
-  __testing: { breakStaleLock },
 };

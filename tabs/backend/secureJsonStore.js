@@ -55,9 +55,9 @@ const ensureSecureDir = (dir) => {
   }
 };
 
-const writeJsonSecure = (filePath, data) => {
+// `tempPath`: where a lock holder writes before the rename (lockDirectory.js).
+const writeJsonSecure = (filePath, data, tempPath = `${filePath}.${process.pid}.tmp`) => {
   ensureSecureDir(path.dirname(filePath));
-  const tempPath = `${filePath}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), { mode: 0o600 });
     fs.renameSync(tempPath, filePath);
