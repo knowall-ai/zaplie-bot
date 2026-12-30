@@ -28,6 +28,11 @@ const EMPTY_LOCK_MS = 1_000;
 // Somebody else has the path, or has a file in it open (Windows and SMB). The
 // caller waits and tries again.
 const BUSY_CODES = new Set(['EACCES', 'EBUSY', 'EEXIST', 'EISDIR', 'ENOTDIR', 'ENOTEMPTY', 'EPERM']);
+// The same two codes with no lock at the path: the directory cannot be written.
+// Windows also gives them for a moment while a lock is being removed, so it
+// takes a few in a row to believe it.
+const DENIED_CODES = new Set(['EACCES', 'EPERM']);
+const MAX_DENIED = 5;
 
 /** True when `lockPath` is gone. It stays when somebody is in it. */
 const removeIfEmpty = (lockPath) => {
@@ -54,7 +59,8 @@ const tryTakeLock = (lockPath) => {
   try {
     fs.mkdirSync(lockPath, { mode: 0o700 });
   } catch (error) {
-    if (BUSY_CODES.has(error.code)) return null;
+    const denied = DENIED_CODES.has(error.code) && !fs.existsSync(lockPath);
+    if (BUSY_CODES.has(error.code) && !denied) return null;
     throw error;
   }
   try {
@@ -78,7 +84,7 @@ const tryTakeLock = (lockPath) => {
 
 /**
  * Breaks the lock if its holder took it more than `staleMs` ago. True when the
- * path may be free now (try again at once), false when the caller must wait.
+ * path may be free now, false when the caller must wait.
  */
 const breakStaleLock = (lockPath, staleMs) => {
   const olderThan = (stat, ms) => Date.now() - stat.mtimeMs > ms;
@@ -112,7 +118,29 @@ const breakStaleLock = (lockPath, staleMs) => {
   return removeIfEmpty(lockPath);
 };
 
+/**
+ * One caller's attempts at `lockPath`. Each call takes the lock if it is free,
+ * or breaks a stale one and tries once more. Without a lock the caller must wait
+ * before the next call, or give up; `denied` says that nobody has the lock but
+ * it cannot be made. The error is thrown once that happens five times in a row.
+ */
+const createLockAttempt = (lockPath, staleMs) => {
+  let deniedInARow = 0;
+  return () => {
+    try {
+      let lock = tryTakeLock(lockPath);
+      if (!lock && breakStaleLock(lockPath, staleMs)) lock = tryTakeLock(lockPath);
+      deniedInARow = 0;
+      return { lock, denied: false };
+    } catch (error) {
+      deniedInARow += 1;
+      if (!DENIED_CODES.has(error.code) || deniedInARow >= MAX_DENIED) throw error;
+      return { lock: null, denied: true };
+    }
+  };
+};
+
 /** True for the error a holder gets when it writes after its lock was broken. */
 const isLockLost = (error) => error.code === 'ENOENT' || error.code === 'ENOTDIR';
 
-module.exports = { breakStaleLock, isLockLost, tryTakeLock };
+module.exports = { breakStaleLock, createLockAttempt, isLockLost, tryTakeLock };

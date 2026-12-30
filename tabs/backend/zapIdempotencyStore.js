@@ -1,7 +1,7 @@
 const { createHash } = require('crypto');
 const fs = require('fs');
 const { dataPath } = require('./dataPaths');
-const { breakStaleLock, isLockLost, tryTakeLock } = require('./lockDirectory');
+const { createLockAttempt, isLockLost } = require('./lockDirectory');
 const { writeJsonSecure } = require('./secureJsonStore');
 
 const STORE_VERSION = 1;
@@ -166,23 +166,20 @@ const readStore = (storePath) => {
 // broken, is in lockDirectory.js.
 const acquireLock = async (lockPath) => {
   const startedAt = Date.now();
+  const attempt = createLockAttempt(lockPath, STALE_LOCK_MS);
   while (Date.now() - startedAt < LOCK_TIMEOUT_MS) {
-    let mayBeFree;
     try {
-      const lock = tryTakeLock(lockPath);
+      const { lock } = attempt();
       if (lock) {
         return lock;
       }
-      mayBeFree = breakStaleLock(lockPath, STALE_LOCK_MS);
     } catch {
       throw new ZapIdempotencyError(
         'Zap idempotency lock could not be acquired',
         503,
       );
     }
-    if (!mayBeFree) {
-      await wait(LOCK_RETRY_MS);
-    }
+    await wait(LOCK_RETRY_MS);
   }
 
   throw new ZapIdempotencyError(

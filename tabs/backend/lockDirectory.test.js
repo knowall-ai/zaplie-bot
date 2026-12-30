@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const test = require('node:test');
-const { breakStaleLock, isLockLost, tryTakeLock } = require('./lockDirectory');
+const { breakStaleLock, createLockAttempt, isLockLost, tryTakeLock } = require('./lockDirectory');
 const { writeJsonSecure } = require('./secureJsonStore');
 const { createZapIdempotencyStore, requestDigest, scopeDigest } = require('./zapIdempotencyStore');
 
@@ -280,6 +280,72 @@ test('breaking a lock file from an earlier version never removes a lock taken me
   };
   assert.equal(breakStaleLock(lockPath, STALE_MS), false);
   fs.writeFileSync(live.commitPath, 'still held');
+});
+
+// Makes the lock itself impossible to create, `times` times.
+const denyLock = (t, lockPath, times) => {
+  const realMkdir = fs.mkdirSync;
+  const denied = { count: 0 };
+  t.after(() => {
+    fs.mkdirSync = realMkdir;
+  });
+  fs.mkdirSync = (target, ...rest) => {
+    if (target === lockPath && denied.count < times) {
+      denied.count += 1;
+      throw Object.assign(new Error('permission denied'), { code: 'EPERM' });
+    }
+    return realMkdir(target, ...rest);
+  };
+  return denied;
+};
+
+test('a lock that cannot be made is an error after five tries, a short refusal is not', t => {
+  const lockPath = path.join(tempDir(t), 'zaps.json.lock');
+  const short = denyLock(t, lockPath, 4);
+  const attempt = createLockAttempt(lockPath, STALE_MS);
+  for (let i = 0; i < 4; i += 1) assert.deepEqual(attempt(), { lock: null, denied: true });
+  const { lock } = attempt();
+  assert.ok(lock);
+  assert.equal(short.count, 4, 'one try per call: the caller waits in between');
+  lock.release();
+
+  denyLock(t, lockPath, Infinity);
+  const refused = createLockAttempt(lockPath, STALE_MS);
+  for (let i = 0; i < 4; i += 1) assert.equal(refused().denied, true);
+  assert.throws(refused, { code: 'EPERM' });
+});
+
+test('waiting for a live lock keeps the event loop free', async t => {
+  const storePath = path.join(tempDir(t), 'zaps.json');
+  const lock = tryTakeLock(`${storePath}.lock`);
+  let ticks = 0;
+  const timer = setInterval(() => {
+    ticks += 1;
+    if (ticks === 10) lock.release();
+  }, 10);
+  t.after(() => clearInterval(timer));
+  assert.equal((await createZapIdempotencyStore({ storePath }).begin(keyOf('waits-its-turn-0001'))).state, 'started');
+  assert.ok(ticks >= 10);
+});
+
+const cannotDeny = process.platform === 'win32' || process.getuid() === 0;
+
+test('an unwritable data directory fails soon, says so and keeps the event loop free', { skip: cannotDeny }, async t => {
+  const dir = tempDir(t);
+  fs.chmodSync(dir, 0o555);
+  t.after(() => fs.chmodSync(dir, 0o700));
+  let ticks = 0;
+  const timer = setInterval(() => {
+    ticks += 1;
+  }, 5);
+  t.after(() => clearInterval(timer));
+  const startedAt = Date.now();
+  await assert.rejects(
+    createZapIdempotencyStore({ storePath: path.join(dir, 'zaps.json') }).begin(keyOf('unwritable-dir-0001')),
+    error => error.status === 503 && /could not be acquired/.test(error.message),
+  );
+  assert.ok(Date.now() - startedAt < 2_000, 'long before the five-second lock timeout');
+  assert.ok(ticks >= 2, `the event loop ran ${ticks} times meanwhile`);
 });
 
 test('six processes on one crash-left lock lose no record', async t => {
