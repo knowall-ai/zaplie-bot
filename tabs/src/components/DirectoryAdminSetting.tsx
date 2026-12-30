@@ -302,6 +302,7 @@ const DirectoryAdminSetting: FunctionComponent = () => {
       {dialogOpen && view ? (
         <AddPeopleDialog
           pending={pending}
+          people={view.people}
           provisioners={view.provisioners}
           onClose={() => {
             setDialogOpen(false);

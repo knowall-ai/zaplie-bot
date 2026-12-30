@@ -437,6 +437,22 @@
   cursor: pointer;
 }
 
+.replaceTick {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.replaceTick input {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
 .pickItem input {
   flex: none;
   accent-color: var(--accent);

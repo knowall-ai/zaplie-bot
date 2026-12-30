@@ -78,10 +78,18 @@ export const markPeopleListComplete = (): Promise<{ complete: true }> =>
     body: JSON.stringify({}),
   });
 
-/** Manual mode: an NWC connection and the wallet's Lightning address. */
+/**
+ * Manual mode: an NWC connection and the wallet's Lightning address. A person
+ * who already has a wallet is refused (code ALREADY_LINKED) without `replace`.
+ */
 export const linkAllowanceWallet = (
   oid: string,
-  link: { nwcUrl: string; lightningAddress?: string; displayName?: string },
+  link: {
+    nwcUrl: string;
+    lightningAddress?: string;
+    displayName?: string;
+    replace?: boolean;
+  },
 ): Promise<{ person: DirectoryPerson; balanceSats: number | null }> =>
   apiRequestAt(
     DIRECTORY_BASE,

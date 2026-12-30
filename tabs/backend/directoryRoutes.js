@@ -38,7 +38,7 @@ const receiveDomains = () => {
 };
 
 const RECEIVE_BODY_KEYS = new Set(['lightningAddress']);
-const LINK_BODY_KEYS = new Set(['nwcUrl', 'lightningAddress', 'displayName']);
+const LINK_BODY_KEYS = new Set(['nwcUrl', 'lightningAddress', 'displayName', 'replace']);
 const PROVISION_BODY_KEYS = new Set(['provisioner', 'token', 'people', 'budgetSats', 'period']);
 const PROVISION_PERSON_KEYS = new Set(['oid', 'displayName']);
 const MAX_PROVISION_BATCH = 25;
@@ -201,6 +201,8 @@ const createDirectoryRouter = ({
     }),
   );
 
+  // An existing link is replaced only with `replace: true`: the list an admin
+  // picks from can be old, and an object id can be typed by hand.
   router.put(
     '/admin/people/:oid/allowance-wallet',
     adminAuth,
@@ -213,7 +215,8 @@ const createDirectoryRouter = ({
         typeof body.nwcUrl !== 'string' ||
         body.nwcUrl.length > 2048 ||
         !optionalString(body.lightningAddress, 320) ||
-        !optionalString(body.displayName, 256)
+        !optionalString(body.displayName, 256) ||
+        (body.replace !== undefined && typeof body.replace !== 'boolean')
       ) {
         res.status(400).json({ error: 'send the Entra object id, the NWC connection string and the Lightning address' });
         return;
@@ -223,6 +226,7 @@ const createDirectoryRouter = ({
         displayName: body.displayName,
         nwcUrl: body.nwcUrl,
         lightningAddress: body.lightningAddress,
+        onlyIfUnset: body.replace !== true,
       });
       res.json({ person: toPublicPerson(person), balanceSats });
     }),
