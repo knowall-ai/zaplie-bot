@@ -81,6 +81,9 @@ const rewardDeps = { ledger: rewardLedger, budgetLedger: rewardBudgetLedger };
 // spdy, whose native http_parser binding no longer exists on Node >= 21.
 const server = express();
 server.disable('x-powered-by');
+// Azure App Service puts one proxy in front: without this, req.ip is the
+// proxy's and the rewards limiter would count every caller as one.
+server.set('trust proxy', 1);
 // Before express.json(): the GitHub signature covers the raw body bytes, so
 // this route reads them itself. Disabled (503) until GITHUB_WEBHOOK_SECRET is set.
 server.use(createGithubWebhookRouter(rewardDeps));

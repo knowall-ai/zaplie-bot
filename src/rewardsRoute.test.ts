@@ -20,6 +20,7 @@ import {
   weakRewardsApiKeyWarning,
 } from './rewardsRoute';
 import { getWebhookKeyHashes } from './services/fetchWebhookKeys';
+import { createRequestLimiter } from './services/requestLimiter';
 import { RewardLedger, rewardKey } from './services/rewardLedger';
 import { RewardBudgetLedger } from './services/rewardBudget';
 import { RewardBudget } from './services/fetchRewardPolicy';
@@ -843,5 +844,42 @@ describe('weakRewardsApiKeyWarning', () => {
       expect(warning.match(/\d+/g)).toEqual(['32', '32']);
       expect(warning).not.toMatch(new RegExp(`\\b${length}\\b`));
     }
+  });
+});
+
+describe('POST /api/v1/rewards rate limit', () => {
+  test('over the limit nothing is checked, claimed or paid, and the same key works later', async () => {
+    let at = 0;
+    const url = await startServer({
+      limiter: createRequestLimiter({
+        limit: 1,
+        windowMs: 60_000,
+        now: () => at,
+      }),
+    });
+    expect((await post(url, { apiKey: 'wrong' })).status).toBe(401);
+    deps.isAuthorizedRewardKey.mockClear();
+
+    const limited = await post(url, { idempotencyKey: 'delivery-429' });
+    expect(limited.status).toBe(429);
+    expect(limited.text).toContain('was not processed');
+    expect(deps.isAuthorizedRewardKey).not.toHaveBeenCalled();
+    expect(mockedPayInvoice).not.toHaveBeenCalled();
+
+    at = 60_000;
+    const later = await post(url, { idempotencyKey: 'delivery-429' });
+    expect(later.status).toBe(200);
+    expect(later.replayed).toBeNull();
+    expect(mockedPayInvoice).toHaveBeenCalledTimes(1);
+  });
+
+  test('says when to try again', async () => {
+    const url = await startServer({
+      limiter: createRequestLimiter({ limit: 1, now: () => 0 }),
+    });
+    await post(url);
+    const response = await fetch(url, { method: 'POST' });
+    expect(response.status).toBe(429);
+    expect(response.headers.get('retry-after')).toBe('60');
   });
 });
