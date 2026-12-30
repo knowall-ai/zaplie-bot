@@ -761,6 +761,9 @@ test('a check-only award never starts a payment: 409 unless the bounty is awardi
   // Awarding for this winner: the check replays the stored result, nothing new is sent.
   payBehavior = () => ({ paymentHash: 'ee'.repeat(32) });
   const checked = await call('POST', `/${bounty.id}/award`, ADMIN_TOKEN, { winnerOid: WINNER.oid, checkOnly: true });
-  assert.notEqual(checked.body?.code, 'NOT_AWARDING', JSON.stringify(checked.body));
+  assert.equal(checked.status, 503, JSON.stringify(checked.body));
+  assert.equal(checked.body.outcome, 'unknown');
+  assert.equal(checked.body.bounty.status, 'awarding');
+  assert.equal(checked.body.bounty.award.winnerOid, WINNER.oid);
   assert.equal(payments.length, 1, 'a check never sends a payment');
 });

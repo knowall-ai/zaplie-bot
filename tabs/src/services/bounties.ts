@@ -75,15 +75,30 @@ export const createBounty = async (
   });
 };
 
+const AWARD_OPTION_KEYS = ['checkOnly'];
+
 // checkOnly: only resume an award already pending for this winner. The
 // backend answers 409 NOT_AWARDING, and pays nothing, if the bounty is open
 // again or pending for someone else.
-export const awardBounty = (
+export const awardBounty = async (
   id: string,
   winnerOid: string,
   options: { checkOnly?: boolean } = {},
-): Promise<{ bounty: Bounty }> =>
-  apiRequestAt(
+): Promise<{ bounty: Bounty }> => {
+  // A dropped or falsy bad flag would turn a check into a real award.
+  const unknown = Object.keys(options).filter(
+    key => !AWARD_OPTION_KEYS.includes(key),
+  );
+  if (unknown.length > 0) {
+    throw new Error(`An award has no option "${unknown[0]}".`);
+  }
+  if (
+    options.checkOnly !== undefined &&
+    typeof options.checkOnly !== 'boolean'
+  ) {
+    throw new Error('checkOnly must be true or false.');
+  }
+  return apiRequestAt(
     BOUNTIES_BASE,
     `/${encodeURIComponent(id)}/award`,
     {
@@ -94,6 +109,7 @@ export const awardBounty = (
     },
     AWARD_TIMEOUT_MS,
   );
+};
 
 export const cancelBounty = (id: string): Promise<{ bounty: Bounty }> =>
   apiRequestAt(BOUNTIES_BASE, `/${encodeURIComponent(id)}/cancel`, {
