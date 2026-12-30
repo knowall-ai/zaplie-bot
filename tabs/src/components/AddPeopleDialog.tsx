@@ -25,6 +25,10 @@ const parseBudget = (text: string): number | null => {
 export const RUNBOOK_ONBOARDING_URL =
   'https://github.com/knowall-ai/zaplie-bot/blob/main/docs/LNBITS_MIGRATION.adoc#onboarding';
 
+// The gateway puts the backend's error body on `details`.
+const errorCode = (error: unknown): unknown =>
+  (error as { details?: { code?: unknown } } | null)?.details?.code;
+
 type Mode = 'provisioner' | 'manual';
 
 interface Candidate {
@@ -36,6 +40,7 @@ interface Candidate {
 interface ManualLink {
   nwcUrl: string;
   lightningAddress: string;
+  replace: boolean;
 }
 
 const statusPill: Record<
@@ -53,12 +58,15 @@ const statusPill: Record<
 //     here for this one request and never kept;
 //   * manual mode - paste each wallet's NWC connection and Lightning
 //     address, for any wallet backend.
-// Connections and tokens are sent once and never shown back.
+// Connections and tokens are sent once and never shown back. An object id typed
+// by hand can belong to someone who already has a wallet: the manual mode shows
+// that link and replaces it only when its box is ticked.
 const AddPeopleDialog: FunctionComponent<{
   pending: DirectoryPerson[];
+  people: DirectoryPerson[];
   provisioners: string[];
   onClose: () => void;
-}> = ({ pending, provisioners, onClose }) => {
+}> = ({ pending, people, provisioners, onClose }) => {
   const ids = useId();
   const canProvision = provisioners.includes('lnbits');
   const [mode, setMode] = useState<Mode>(
@@ -87,6 +95,8 @@ const AddPeopleDialog: FunctionComponent<{
 
   const chosen = candidates.filter(candidate => selected.has(candidate.oid));
   const budget = parseBudget(budgetSats.trim());
+  const linkedPerson = (oid: string) =>
+    people.find(person => person.oid === oid && person.allowanceWalletId);
   const visible = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return candidates;
@@ -109,9 +119,14 @@ const AddPeopleDialog: FunctionComponent<{
   const addCandidate = () => {
     const oid = newOid.trim().toLowerCase();
     if (!OID_PATTERN.test(oid) || candidates.some(c => c.oid === oid)) return;
+    const known = people.find(person => person.oid === oid);
     setCandidates([
       ...candidates,
-      { oid, displayName: newName.trim() || oid, email: '' },
+      {
+        oid,
+        displayName: newName.trim() || known?.displayName || oid,
+        email: known?.email ?? '',
+      },
     ]);
     setSelected(previous => new Set(Array.from(previous).concat(oid)));
     setNewOid('');
@@ -124,6 +139,7 @@ const AddPeopleDialog: FunctionComponent<{
       [oid]: {
         nwcUrl: previous[oid]?.nwcUrl ?? '',
         lightningAddress: previous[oid]?.lightningAddress ?? '',
+        replace: previous[oid]?.replace ?? false,
         ...patch,
       },
     }));
@@ -165,6 +181,7 @@ const AddPeopleDialog: FunctionComponent<{
             ? { lightningAddress: link.lightningAddress.trim() }
             : {}),
           displayName,
+          ...(link?.replace ? { replace: true } : {}),
         });
         outcome.push({
           oid,
@@ -176,7 +193,10 @@ const AddPeopleDialog: FunctionComponent<{
         outcome.push({
           oid,
           displayName,
-          status: 'failed',
+          status:
+            errorCode(caught) === 'ALREADY_LINKED'
+              ? 'already-linked'
+              : 'failed',
           message: caught instanceof Error ? caught.message : 'Linking failed.',
         });
       }
@@ -192,7 +212,11 @@ const AddPeopleDialog: FunctionComponent<{
   const canRunManual =
     !busy &&
     chosen.length > 0 &&
-    chosen.every(({ oid }) => manual[oid]?.nwcUrl?.trim());
+    chosen.every(
+      ({ oid }) =>
+        manual[oid]?.nwcUrl?.trim() &&
+        (!linkedPerson(oid) || manual[oid]?.replace),
+    );
 
   const footer = (
     <>
@@ -484,6 +508,21 @@ const AddPeopleDialog: FunctionComponent<{
                   }
                 />
               </div>
+              {linkedPerson(oid) ? (
+                <label className={styles.helperText}>
+                  <input
+                    type="checkbox"
+                    checked={manual[oid]?.replace ?? false}
+                    onChange={event =>
+                      setLink(oid, { replace: event.target.checked })
+                    }
+                  />{' '}
+                  Replace the wallet {displayName} already has (
+                  {linkedPerson(oid)?.allowanceLightningAddress ||
+                    'no address recorded'}
+                  ). Sats left in it stay there.
+                </label>
+              ) : null}
             </div>
           ))}
         </fieldset>

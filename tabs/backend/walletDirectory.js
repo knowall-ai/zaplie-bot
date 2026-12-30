@@ -137,9 +137,25 @@ const createWalletDirectory = ({
     return current !== null && current !== atStart;
   };
 
+  // Refuses a link over an existing one, naming the address in use so the admin
+  // can compare it before confirming a replace.
+  const refuseIfLinked = (oid) => {
+    const allowance = store().get(oid)?.allowance;
+    if (!allowance) return;
+    const error = fail(
+      `this person already has an Allowance wallet linked (${allowance.lightningAddress || 'no address recorded'}); confirm the replacement to change it`,
+      409,
+    );
+    error.code = 'ALREADY_LINKED';
+    throw error;
+  };
+
+  // onlyIfUnset: refuse when the person already has an Allowance wallet, before
+  // anything is asked of the new one and again before the write.
   // removalAtStart: the removal provisionPeople saw in force for this person
   // when its batch started (removalStamp: null when none), or undefined for an
-  // admin's own link, which is always a re-add.
+  // admin's own link: that is a re-add over the removal in force when it
+  // starts, never over one made while the wallet is being checked.
   const linkAllowanceWallet = async ({
     oid: oidInput,
     displayName,
@@ -151,6 +167,9 @@ const createWalletDirectory = ({
     const oid = normalizeOid(oidInput);
     if (!oid) throw fail('invalid Entra object id', 400);
     assertStoreCanSeal();
+    if (onlyIfUnset) refuseIfLinked(oid);
+    const ownLink = removalAtStart === undefined;
+    const removalBefore = ownLink ? removalStamp(oid) : removalAtStart;
     let verified;
     try {
       verified = await nwc().verify(nwcUrl);
@@ -190,12 +209,18 @@ const createWalletDirectory = ({
       }
     }
 
-    // After the last await: a removal made while provisioning waited on the
-    // connection or the address stands, even for a person who was already
-    // removed when the batch started (a newer tombstone is a newer removal).
-    if (removalAtStart !== undefined && removedSince(oid, removalAtStart)) {
-      throw fail('this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
+    // After the last await: a removal made while this waited on the connection
+    // or the address stands, even for a person who was already removed when it
+    // started (a newer tombstone is a newer removal).
+    if (removedSince(oid, removalBefore)) {
+      throw fail(
+        ownLink
+          ? 'this person was removed while the wallet was being checked; nothing was linked'
+          : 'this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits',
+        409,
+      );
     }
+    if (onlyIfUnset) refuseIfLinked(oid);
 
     // An admin linking a wallet is an admin adding the person (again). One
     // write: a failure leaves the removal, the profile and the link as they were.

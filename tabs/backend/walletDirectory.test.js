@@ -407,6 +407,65 @@ test('an Allowance wallet cannot be the same person\'s receive address', async (
   assert.equal(store.get(OID).allowance, null);
 });
 
+test('onlyIfUnset refuses an existing link before asking the new wallet anything', async (t) => {
+  const { directory, fake, store } = harness(t);
+  fake.add(nwcUrlFor(1));
+  fake.add(nwcUrlFor(2));
+  await directory.linkAllowanceWallet({ oid: OID, nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' });
+  const asked = fake.calls.length;
+  await assert.rejects(
+    directory.linkAllowanceWallet({ oid: OID, nwcUrl: nwcUrlFor(2), lightningAddress: 'zaplie-b@bank.example', onlyIfUnset: true }),
+    (error) => error.status === 409 && error.code === 'ALREADY_LINKED' && /zaplie-a@bank\.example/.test(error.message),
+  );
+  assert.equal(fake.calls.length, asked);
+  assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-a@bank.example');
+});
+
+// A directory whose address lookup runs `during` first, as an admin acting in
+// another tab while the wallet is being checked.
+const interrupted = (t, during) => {
+  const fake = createFakeNwc({ env: ENV });
+  const store = tempStore(t, { now: tickingClock() });
+  const directory = createWalletDirectory({
+    store,
+    env: ENV,
+    nwc: fake.factory,
+    resolvePayRequest: async (address) => {
+      during(store);
+      return resolveOk(address);
+    },
+  });
+  fake.add(nwcUrlFor(1));
+  return { directory, store };
+};
+
+test('onlyIfUnset also refuses a link made while the wallet was being checked', async (t) => {
+  const { directory, store } = interrupted(t, (people) =>
+    people.linkAllowance(OID, { displayName: 'Ada', walletId: 'nwc_other', nwc: nwcUrlFor(2), lightningAddress: 'zaplie-b@bank.example', source: 'operator' }));
+  await assert.rejects(
+    directory.linkAllowanceWallet({ oid: OID, nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example', onlyIfUnset: true }),
+    (error) => error.status === 409 && error.code === 'ALREADY_LINKED',
+  );
+  assert.equal(store.get(OID).allowance.lightningAddress, 'zaplie-b@bank.example');
+});
+
+test('an admin link never lifts a removal made while the wallet was being checked', async (t) => {
+  for (const alreadyRemoved of [false, true]) {
+    const { directory, store } = interrupted(t, (people) => {
+      if (people.isRemoved(OID)) people.linkAllowance(OID, { displayName: 'Ada', walletId: 'nwc_other', nwc: nwcUrlFor(2), lightningAddress: 'zaplie-b@bank.example', source: 'operator' });
+      people.remove(OID, { by: 'admin' });
+    });
+    store.upsertProfile({ oid: OID, displayName: 'Ada' });
+    if (alreadyRemoved) store.remove(OID, { by: 'admin' });
+    await assert.rejects(
+      directory.linkAllowanceWallet({ oid: OID, displayName: 'Ada', nwcUrl: nwcUrlFor(1), lightningAddress: 'zaplie-a@bank.example' }),
+      (error) => error.status === 409 && /removed while the wallet was being checked/.test(error.message),
+    );
+    assert.equal(store.isRemoved(OID), true);
+    assert.equal(store.get(OID), null);
+  }
+});
+
 test('provisioning never overwrites an Allowance wallet linked while LNbits was working', async (t) => {
   const { directory, fake, store } = harness(t);
   fake.add(nwcUrlFor(1));

@@ -265,6 +265,75 @@ describe('DirectoryAdminSetting', () => {
     ).toBe('');
   });
 
+  test('a typed object id that already has a wallet needs the replace tick', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    const linked = {
+      ...person,
+      allowanceWalletId: 'nwc_1',
+      allowanceLightningAddress: 'zaplie-ada@bank.example',
+    };
+    mockList.mockResolvedValue({ provisioners: [], people: [linked] });
+    mockLink.mockResolvedValue({ person: linked, balanceSats: 0 });
+
+    await render();
+    await openDialog();
+    await setValue(byLabel('Entra object id'), OID);
+    await act(async () => {
+      button('Add to list').click();
+    });
+    await setValue(
+      document.querySelector<HTMLInputElement>(
+        'input[aria-label="NWC connection for Ada"]',
+      )!,
+      NWC,
+    );
+    const manualMode = document.querySelector('[data-testid="manual-mode"]')!;
+    expect(manualMode.textContent).toContain('zaplie-ada@bank.example');
+    expect(button('Link wallets').disabled).toBe(true);
+
+    await act(async () => {
+      manualMode
+        .querySelector<HTMLInputElement>('input[type="checkbox"]')!
+        .click();
+    });
+    await act(async () => {
+      button('Link wallets').click();
+    });
+    await settle();
+    expect(mockLink).toHaveBeenCalledWith(OID, {
+      nwcUrl: NWC,
+      displayName: 'Ada',
+      replace: true,
+    });
+  });
+
+  test('someone linked since the list was loaded is shown as already set up', async () => {
+    mockIsZaplieAdmin.mockReturnValue(true);
+    mockList.mockResolvedValue({ provisioners: [], people: [person] });
+    mockLink.mockRejectedValue(
+      Object.assign(new Error('this person already has an Allowance wallet'), {
+        details: { code: 'ALREADY_LINKED' },
+      }),
+    );
+
+    await render();
+    await openDialog();
+    await setValue(
+      document.querySelector<HTMLInputElement>(
+        'input[aria-label="NWC connection for Ada"]',
+      )!,
+      NWC,
+    );
+    await act(async () => {
+      button('Link wallets').click();
+    });
+    await settle();
+    expect(mockLink.mock.calls[0][1]).not.toHaveProperty('replace');
+    expect(
+      document.querySelector('[data-status="already-linked"]')?.textContent,
+    ).toContain('already has an Allowance wallet');
+  });
+
   test('someone who has not signed in yet can be added by Entra object id', async () => {
     mockIsZaplieAdmin.mockReturnValue(true);
     mockList.mockResolvedValue({ provisioners: ['lnbits'], people: [] });
