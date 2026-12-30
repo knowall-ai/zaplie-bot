@@ -27,7 +27,7 @@ const {
   requestInvoice,
 } = require('./lnurlPay');
 const { NwcError, nwcWallets: defaultNwcWallets } = require('./nwcWallet');
-const { normalizeOid, peopleStore: defaultPeopleStore } = require('./peopleStore');
+const { alreadyLinkedError, normalizeOid, peopleStore: defaultPeopleStore } = require('./peopleStore');
 
 // How long a balances read waits for the optional NWC budget.
 const BUDGET_READ_TIMEOUT_MS = 5000;
@@ -137,9 +137,19 @@ const createWalletDirectory = ({
     return current !== null && current !== atStart;
   };
 
+  // Refuses a link over an existing one before anything is asked of the new
+  // wallet. The store refuses the same way on the write itself.
+  const refuseIfLinked = (oid) => {
+    const allowance = store().get(oid)?.allowance;
+    if (allowance) throw alreadyLinkedError(allowance);
+  };
+
+  // onlyIfUnset: refuse when the person already has an Allowance wallet, before
+  // anything is asked of the new one and again before the write.
   // removalAtStart: the removal provisionPeople saw in force for this person
   // when its batch started (removalStamp: null when none), or undefined for an
-  // admin's own link, which is always a re-add.
+  // admin's own link: that is a re-add over the removal in force when it
+  // starts, never over one made while the wallet is being checked.
   const linkAllowanceWallet = async ({
     oid: oidInput,
     displayName,
@@ -151,6 +161,9 @@ const createWalletDirectory = ({
     const oid = normalizeOid(oidInput);
     if (!oid) throw fail('invalid Entra object id', 400);
     assertStoreCanSeal();
+    if (onlyIfUnset) refuseIfLinked(oid);
+    const ownLink = removalAtStart === undefined;
+    const removalBefore = ownLink ? removalStamp(oid) : removalAtStart;
     let verified;
     try {
       verified = await nwc().verify(nwcUrl);
@@ -190,21 +203,27 @@ const createWalletDirectory = ({
       }
     }
 
-    // After the last await: a removal made while provisioning waited on the
-    // connection or the address stands, even for a person who was already
-    // removed when the batch started (a newer tombstone is a newer removal).
-    if (removalAtStart !== undefined && removedSince(oid, removalAtStart)) {
-      throw fail('this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits', 409);
-    }
-
     // An admin linking a wallet is an admin adding the person (again). One
     // write: a failure leaves the removal, the profile and the link as they were.
-    const person = store().linkAllowance(
-      oid,
-      { displayName, walletId: verified.connectionId, nwc: nwcUrl.trim(), lightningAddress: address, source: 'operator' },
-      { onlyIfUnset },
-    );
-    return { person, balanceSats: verified.balanceSats };
+    // The store checks in that same write, also against another process, that
+    // nobody linked or removed them while this waited on the connection or the
+    // address. A newer removal stands even for a person who was already removed.
+    try {
+      const person = store().linkAllowance(
+        oid,
+        { displayName, walletId: verified.connectionId, nwc: nwcUrl.trim(), lightningAddress: address, source: 'operator' },
+        { onlyIfUnset, removalAtStart: removalBefore },
+      );
+      return { person, balanceSats: verified.balanceSats };
+    } catch (error) {
+      if (error?.code !== 'REMOVED_MEANWHILE') throw error;
+      throw fail(
+        ownLink
+          ? 'this person was removed while the wallet was being checked; nothing was linked'
+          : 'this person was removed meanwhile; the new LNbits wallet is unused, delete it in LNbits',
+        409,
+      );
+    }
   };
 
   /**

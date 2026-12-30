@@ -298,10 +298,29 @@ test('linkAllowance with onlyIfUnset refuses before the name changes', (t) => {
         { displayName: 'Ada Old', walletId: 'nwc_c', nwc: NWC, lightningAddress: 'zaplie-c@bank.example', source: 'operator' },
         { onlyIfUnset: true },
       ),
-    (error) => error.status === 409,
+    // What the People page needs to say "Already set up": the code and the address in use.
+    (error) => error.status === 409 && error.code === 'ALREADY_LINKED' && error.message.includes('zaplie-b@bank.example'),
   );
   assert.equal(store.get(OID).displayName, 'Ada New');
   assert.equal(store.get(OID).allowance.walletId, 'nwc_b');
+});
+
+test('linkAllowance never lifts a removal newer than the one the caller started from', (t) => {
+  const { store } = tempStore(t);
+  const link = { displayName: 'Ada', walletId: 'nwc_b', nwc: NWC, lightningAddress: 'zaplie-b@bank.example', source: 'operator' };
+  const refused = (error) => error.status === 409 && error.code === 'REMOVED_MEANWHILE';
+  store.linkAllowance(OID, link);
+  store.remove(OID);
+  // Not removed when the caller started, removed since.
+  assert.throws(() => store.linkAllowance(OID, link, { removalAtStart: null }), refused);
+  const first = store.removalId(OID);
+  store.linkAllowance(OID, link, { removalAtStart: first });
+  assert.equal(store.isRemoved(OID), false, 'the removal they started from is lifted');
+  store.remove(OID);
+  // Removed when the caller started, added back and removed again since.
+  assert.throws(() => store.linkAllowance(OID, link, { removalAtStart: first, onlyIfUnset: true }), refused);
+  assert.equal(store.isRemoved(OID), true);
+  assert.equal(store.get(OID), null);
 });
 
 test('linkAllowance refuses an unknown option before anything is written', (t) => {
