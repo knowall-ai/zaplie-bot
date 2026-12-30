@@ -822,6 +822,39 @@ describe('API keys that were never shown', () => {
     expect(mockConfirmWebhookKeyShown).not.toHaveBeenCalled();
   });
 
+  test('Done does not stop the confirmation or the reload of the list', async () => {
+    await renderAutomations();
+    let finishToken: (token: string) => void = () => undefined;
+    mockAcquireIdToken.mockResolvedValueOnce('id-token').mockReturnValueOnce(
+      new Promise(resolve => {
+        finishToken = resolve;
+      }),
+    );
+    await startCreating();
+    mockGetWebhookKeys.mockResolvedValue([
+      webhookKey,
+      {
+        ...webhookKey,
+        id: 'id',
+        label: 'Brand new key',
+        shownAt: '2026-08-01',
+      },
+    ]);
+    const done = Array.from(container.querySelectorAll('button')).find(
+      candidate => candidate.textContent === 'Done',
+    );
+    if (!done) throw new Error('Expected the Done button');
+    await act(async () => {
+      done.click();
+    });
+    await act(async () => {
+      finishToken('id-token');
+    });
+
+    expect(mockConfirmWebhookKeyShown.mock.calls).toEqual([['id-token', 'id']]);
+    expect(container.textContent).toContain('Brand new key');
+  });
+
   test('a revoked key that was never shown leaves no hint', async () => {
     mockGetWebhookKeys.mockResolvedValue([
       webhookKey,
