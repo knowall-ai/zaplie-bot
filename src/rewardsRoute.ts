@@ -1,6 +1,12 @@
 import { Response, Router } from 'express';
 import { createHash, timingSafeEqual } from 'crypto';
 import { getWebhookKeyHashes } from './services/fetchWebhookKeys';
+import {
+  clientKey,
+  createRequestLimiter,
+  RequestLimiter,
+  rewardsRateLimit,
+} from './services/requestLimiter';
 import { RewardError } from './services/rewardsService';
 import {
   IDEMPOTENCY_KEY_PATTERN,
@@ -63,6 +69,7 @@ export const weakRewardsApiKeyWarning = (
 
 export interface RewardsRouteDeps extends ProcessRewardDeps {
   isAuthorizedRewardKey?: (providedKey: string) => Promise<boolean>;
+  limiter?: RequestLimiter;
 }
 
 /**
@@ -84,14 +91,30 @@ export const sendRewardResult = (
  * claimed in the reward ledger before anything is paid, so a repeat replays
  * the first result instead of paying again.
  *
+ * Each client gets `REWARDS_RATE_LIMIT` requests a minute. The check comes
+ * first, before the key lookup and before the ledger: a 429 claims nothing
+ * and pays nothing, so the caller repeats it later with the same key.
+ *
  * @param deps the ledger, plus optional stand-ins for the reward services
  *   (tests only; each defaults to the real module)
  */
 export const createRewardsRouter = (deps: RewardsRouteDeps): Router => {
-  const { isAuthorizedRewardKey: isAuthorized = isAuthorizedRewardKey } = deps;
+  const {
+    isAuthorizedRewardKey: isAuthorized = isAuthorizedRewardKey,
+    limiter = createRequestLimiter({ limit: rewardsRateLimit() }),
+  } = deps;
   const router = Router();
 
   router.post('/api/v1/rewards', async (req, res) => {
+    const retryAfter = limiter.hit(clientKey(req.ip));
+    if (retryAfter !== null) {
+      res.set('Retry-After', String(retryAfter));
+      res.status(429).json({
+        error:
+          'too many requests: this one was not processed, repeat it later with the same Idempotency-Key',
+      });
+      return;
+    }
     try {
       if (!(await isAuthorized(req.header('x-api-key') ?? ''))) {
         res.status(401).json({ error: 'invalid API key' });

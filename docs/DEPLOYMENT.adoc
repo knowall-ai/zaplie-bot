@@ -940,6 +940,16 @@ az webapp config set -g <resource group> -n <portal App Service> \
   start-up logs a warning to replace it. GitHub does not use it
 | Bot
 
+| `REWARDS_RATE_LIMIT`
+| Requests one client address may send to `POST /api/v1/rewards` each minute
+  (default 120). Over it the bot answers 429 with `Retry-After`; nothing is
+  paid or recorded, so repeat the request with the same `Idempotency-Key`. A
+  value that is not a positive whole number stops the bot at start-up. The
+  count is kept in memory, so it starts again when the bot restarts. The
+  address is the one added by the single proxy in front of the bot (Azure App
+  Service)
+| Bot
+
 | `ZAPLIE_REWARDS_STORE_INKEY`
 | Invoice key the optional rewards store (nostrmarket) is read with, when
   `ZAPLIE_REWARDS_STORE_ENABLED=true`

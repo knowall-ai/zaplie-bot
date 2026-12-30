@@ -218,6 +218,10 @@ curl -s -X POST https://<bot-domain>/api/v1/rewards \
 `Idempotency-Key` is a new reward and counts against the budget. Sending the
 same key twice replays the first answer with `Idempotency-Replayed: true`.
 
+One client address may send `REWARDS_RATE_LIMIT` requests a minute (default
+120). Over it the answer is 429 with `Retry-After`: nothing was recorded or
+paid, so wait and send the same `Idempotency-Key` again.
+
 This path has no bot-author or self-merge guard: its body carries neither the
 author's type nor `merged_by`, so the caller must apply them. It is being
 retired for the signed webhook.

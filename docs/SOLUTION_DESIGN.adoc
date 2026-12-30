@@ -387,8 +387,10 @@ required rather than derived from the body because two genuine rewards can
 have identical bodies, and only the caller knows which deliveries are the
 same.
 
-After the API key and payload are validated, and before anything else, the
-bot reserves the key in `${ZAPLIE_DATA_DIR}/bot-reward-ledger.json`
+The first check of `POST /api/v1/rewards` is the rate limit
+(`src/services/requestLimiter.ts`): over it the answer is a `429`, before the
+API key is looked up and with nothing recorded. After the API key and payload
+are validated, and before anything is paid, the bot reserves the key in `${ZAPLIE_DATA_DIR}/bot-reward-ledger.json`
 (`src/services/rewardLedger.ts`). The record key is a SHA-256 digest of the
 Idempotency-Key, and each record carries a fingerprint, a SHA-256 digest of
 the reward's source, repository, event type and recipient GitHub id. The
