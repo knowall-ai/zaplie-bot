@@ -442,7 +442,7 @@
   align-items: flex-start;
   gap: 8px;
   margin-top: 8px;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-size: var(--font-size-sm);
   cursor: pointer;
 }
