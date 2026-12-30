@@ -27,7 +27,7 @@ const {
   requestInvoice,
 } = require('./lnurlPay');
 const { NwcError, nwcWallets: defaultNwcWallets } = require('./nwcWallet');
-const { normalizeOid, peopleStore: defaultPeopleStore } = require('./peopleStore');
+const { alreadyLinkedError, normalizeOid, peopleStore: defaultPeopleStore } = require('./peopleStore');
 
 // How long a balances read waits for the optional NWC budget.
 const BUDGET_READ_TIMEOUT_MS = 5000;
@@ -137,17 +137,11 @@ const createWalletDirectory = ({
     return current !== null && current !== atStart;
   };
 
-  // Refuses a link over an existing one, naming the address in use so the admin
-  // can compare it before confirming a replace.
+  // Refuses a link over an existing one. The store refuses the same way on the
+  // write itself, for a link another process made in between.
   const refuseIfLinked = (oid) => {
     const allowance = store().get(oid)?.allowance;
-    if (!allowance) return;
-    const error = fail(
-      `this person already has an Allowance wallet linked (${allowance.lightningAddress || 'no address recorded'}); confirm the replacement to change it`,
-      409,
-    );
-    error.code = 'ALREADY_LINKED';
-    throw error;
+    if (allowance) throw alreadyLinkedError(allowance);
   };
 
   // onlyIfUnset: refuse when the person already has an Allowance wallet, before

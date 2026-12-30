@@ -33,6 +33,20 @@ class PeopleStoreError extends Error {
   }
 }
 
+/**
+ * The refusal of a link over an existing one. It names the address in use, so
+ * the admin can compare it before confirming a replace; the People page shows
+ * the ALREADY_LINKED code as "Already set up".
+ */
+const alreadyLinkedError = (allowance) =>
+  Object.assign(
+    new PeopleStoreError(
+      `this person already has an Allowance wallet linked (${allowance.lightningAddress || 'no address recorded'}); confirm the replacement to change it`,
+      409,
+    ),
+    { code: 'ALREADY_LINKED' },
+  );
+
 /** The canonical (lower-case) form of an Entra object id, or null. */
 const normalizeOid = (value) => {
   const oid = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -215,9 +229,7 @@ const createPeopleStore = ({
     if (!oid) throw new PeopleStoreError('invalid Entra object id', 400);
     const store = readRaw();
     const current = store.people[oid] ? open(store.people[oid]) : null;
-    if (options.onlyIfUnset === true && current?.allowance) {
-      throw new PeopleStoreError('an Allowance wallet is already linked', 409);
-    }
+    if (options.onlyIfUnset === true && current?.allowance) throw alreadyLinkedError(current.allowance);
     const stamp = now();
     // Sealed before anything in `store` changes, so a seal failure changes nothing.
     const sealed = seal({
@@ -381,6 +393,7 @@ const resetPeopleStoreForTests = () => {
 module.exports = {
   OID_PATTERN,
   PeopleStoreError,
+  alreadyLinkedError,
   createPeopleStore,
   normalizeOid,
   peopleStore,

@@ -298,7 +298,8 @@ test('linkAllowance with onlyIfUnset refuses before the name changes', (t) => {
         { displayName: 'Ada Old', walletId: 'nwc_c', nwc: NWC, lightningAddress: 'zaplie-c@bank.example', source: 'operator' },
         { onlyIfUnset: true },
       ),
-    (error) => error.status === 409,
+    // What the People page needs to say "Already set up": the code and the address in use.
+    (error) => error.status === 409 && error.code === 'ALREADY_LINKED' && error.message.includes('zaplie-b@bank.example'),
   );
   assert.equal(store.get(OID).displayName, 'Ada New');
   assert.equal(store.get(OID).allowance.walletId, 'nwc_b');

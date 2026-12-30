@@ -320,8 +320,9 @@ fetched with a throwaway value.
 === Manual: paste an NWC connection (any wallet backend)
 
 About 3-5 minutes per person. Someone who already has an Allowance wallet keeps
-it unless you tick the box to replace it. The old wallet and its sats stay in
-LNbits: move them and delete its NWC connection there.
+it unless you tick the box to replace it. The old wallet and its sats stay where
+they are. Move the sats and delete its NWC connection in the wallet's own
+provider: in LNbits if it lives there, otherwise in that provider's app.
 
 For each person, in their Allowance wallet (any NWC-capable backend; on
 LNbits a wallet under `zaplie.service`):
