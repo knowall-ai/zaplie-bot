@@ -8,6 +8,9 @@ export interface WebhookKey {
   label: string;
   last4: string;
   createdAt: string;
+  // null: the page never confirmed that the plaintext was on screen. Missing
+  // on keys created before this was recorded.
+  shownAt?: string | null;
   revokedAt: string | null;
 }
 
@@ -27,6 +30,9 @@ const isWebhookKey = (value: unknown): value is WebhookKey => {
     typeof candidate.label === 'string' &&
     typeof candidate.last4 === 'string' &&
     typeof candidate.createdAt === 'string' &&
+    (candidate.shownAt === undefined ||
+      candidate.shownAt === null ||
+      typeof candidate.shownAt === 'string') &&
     (candidate.revokedAt === null || typeof candidate.revokedAt === 'string')
   );
 };
@@ -78,6 +84,15 @@ export const createWebhookKey = async (
     { headers: { Authorization: `Bearer ${idToken}` } },
   );
   return parseCreatedWebhookKey(response.data);
+};
+
+export const confirmWebhookKeyShown = async (
+  idToken: string,
+  id: string,
+): Promise<void> => {
+  await axios.post(`${API_URL}/${id}/shown`, null, {
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
 };
 
 export const revokeWebhookKey = async (

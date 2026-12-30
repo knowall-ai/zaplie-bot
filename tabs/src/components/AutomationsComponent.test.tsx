@@ -28,6 +28,11 @@ const mockGetGithubConnection = jest.fn<
 >();
 const mockGetAutomationsStats = jest.fn<Promise<AutomationsStats>, [string]>();
 const mockGetWebhookKeys = jest.fn<Promise<WebhookKey[]>, [string]>();
+const mockCreateWebhookKey = jest.fn<
+  Promise<{ key: string; id: string }>,
+  []
+>();
+const mockConfirmWebhookKeyShown = jest.fn<Promise<void>, [string, string]>();
 const mockIsAdmin = jest.fn<boolean, []>();
 const mockGetGithubSetupStatus = jest.fn<
   Promise<GithubSetupStatus>,
@@ -121,7 +126,9 @@ jest.mock('../services/automationsStatsService', () => ({
 
 jest.mock('../services/webhookKeysService', () => ({
   getWebhookKeys: (idToken: string) => mockGetWebhookKeys(idToken),
-  createWebhookKey: () => Promise.resolve({ key: 'zpl_x', id: 'id' }),
+  createWebhookKey: () => mockCreateWebhookKey(),
+  confirmWebhookKeyShown: (idToken: string, id: string) =>
+    mockConfirmWebhookKeyShown(idToken, id),
   revokeWebhookKey: () => Promise.resolve(),
 }));
 
@@ -188,6 +195,8 @@ beforeEach(() => {
   mockGetGithubSetupStatus.mockResolvedValue(createdStatus);
   mockGetGithubConnection.mockResolvedValue({ connected: true });
   mockGetWebhookKeys.mockResolvedValue([webhookKey]);
+  mockCreateWebhookKey.mockResolvedValue({ key: 'zpl_x', id: 'id' });
+  mockConfirmWebhookKeyShown.mockResolvedValue();
   mockGetRewardPolicy.mockResolvedValue(unconfiguredPolicy);
   mockUpdateRewardAmounts.mockResolvedValue({
     rewardAmounts: { githubPrMergedSats: 21 },
@@ -704,5 +713,113 @@ describe('AutomationsComponent GitHub App setup', () => {
       'Creating the GitHub App failed. Please try again.',
     );
     expect(window.location.search).toBe('');
+  });
+});
+
+describe('API keys that were never shown', () => {
+  const NOT_SHOWN = 'Not shown';
+
+  beforeEach(() => {
+    mockGetAutomationsStats.mockResolvedValue(emptyStats);
+  });
+
+  const showOtherPage = () => root.render(<p>Signed in as someone else</p>);
+
+  const startCreating = async () => {
+    const input = container.querySelector<HTMLInputElement>(
+      'input[placeholder^="Key label"]',
+    );
+    if (!input) throw new Error('Expected the key label field');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set?.call(input, 'Smoke test');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const button = Array.from(container.querySelectorAll('button')).find(
+      candidate => candidate.textContent === 'Create key',
+    );
+    if (!button) throw new Error('Expected the Create key button');
+    await act(async () => {
+      button.click();
+    });
+  };
+
+  test('a key is confirmed once its plaintext is on screen, then the list reloads', async () => {
+    await renderAutomations();
+    let onScreen: boolean | undefined;
+    mockConfirmWebhookKeyShown.mockImplementation(() => {
+      onScreen = container.textContent?.includes('zpl_x');
+      return Promise.resolve();
+    });
+    mockGetWebhookKeys.mockClear();
+
+    await startCreating();
+
+    expect(mockConfirmWebhookKeyShown.mock.calls).toEqual([['id-token', 'id']]);
+    expect(onScreen).toBe(true);
+    expect(mockGetWebhookKeys).toHaveBeenCalledTimes(1);
+  });
+
+  test('a failed confirmation keeps the plaintext and still reloads the list', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockConfirmWebhookKeyShown.mockRejectedValue(new Error('503'));
+    await renderAutomations();
+    mockGetWebhookKeys.mockClear();
+
+    await startCreating();
+
+    expect(container.textContent).toContain('zpl_x');
+    expect(mockGetWebhookKeys).toHaveBeenCalledTimes(1);
+    expect(mockToastError).not.toHaveBeenCalled();
+  });
+
+  test('a key created while the page unmounts is never confirmed as shown', async () => {
+    let finishCreate: (created: { key: string; id: string }) => void = () =>
+      undefined;
+    mockCreateWebhookKey.mockReturnValue(
+      new Promise(resolve => {
+        finishCreate = resolve;
+      }),
+    );
+    await renderAutomations();
+    await startCreating();
+
+    await act(async () => {
+      showOtherPage();
+    });
+    await act(async () => {
+      finishCreate({ key: 'zpl_x', id: 'id' });
+    });
+
+    expect(mockConfirmWebhookKeyShown).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('zpl_x');
+  });
+
+  test('the list marks a key that was never shown, next to its Revoke button', async () => {
+    mockGetWebhookKeys.mockResolvedValue([
+      { ...webhookKey, id: 'older', label: 'Older key' },
+      { ...webhookKey, id: 'seen', label: 'Seen key', shownAt: '2026-08-01' },
+      { ...webhookKey, id: 'lost', label: 'Lost key', shownAt: null },
+    ]);
+    await renderAutomations();
+
+    const marked = Array.from(container.querySelectorAll('span')).filter(
+      span => span.textContent === NOT_SHOWN,
+    );
+    expect(marked).toHaveLength(1);
+    expect(marked[0].parentElement?.textContent).toContain('Lost key');
+    expect(marked[0].parentElement?.querySelector('button')?.textContent).toBe(
+      'Revoke',
+    );
+    expect(container.textContent).toContain('revoke it and create a new one');
+  });
+
+  test('no mark and no hint when every key was shown', async () => {
+    await renderAutomations();
+
+    expect(container.textContent).toContain(webhookKey.label);
+    expect(container.textContent).not.toContain(NOT_SHOWN);
   });
 });
