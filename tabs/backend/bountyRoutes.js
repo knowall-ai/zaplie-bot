@@ -31,7 +31,9 @@ const MAX_TITLE = 120;
 const MAX_DESCRIPTION = 2000;
 const MAX_DEADLINE_YEARS = 5;
 const CREATE_BODY_KEYS = new Set(['title', 'description', 'prizeSats', 'deadline']);
-const AWARD_BODY_KEYS = new Set(['winnerOid']);
+// checkOnly: the Check payment button. It may only resume an award already
+// `awarding` for that winner, never start one (the bounty may be open again).
+const AWARD_BODY_KEYS = new Set(['winnerOid', 'checkOnly']);
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 const hasOnlyKeys = (body, allowed) =>
@@ -245,9 +247,18 @@ const createBountyRouter = ({
         res.status(400).json({ error: 'send winnerOid, the Entra object id of a person in the directory' });
         return;
       }
+      if (body.checkOnly !== undefined && typeof body.checkOnly !== 'boolean') {
+        res.status(400).json({ error: 'checkOnly must be true or false' });
+        return;
+      }
+      const checkOnly = body.checkOnly === true;
       const current = store().get(req.params.id);
       if (!current) {
         res.status(404).json({ error: 'bounty not found' });
+        return;
+      }
+      if (checkOnly && !(current.status === 'awarding' && current.award?.winnerOid === winnerOid)) {
+        res.status(409).json(notAwarding(current));
         return;
       }
       // A second click while this process is still paying the same bounty
@@ -262,7 +273,7 @@ const createBountyRouter = ({
         res.status(outcome.status).json(outcome.body);
         return;
       }
-      const operation = awardOnce(req, current, winnerOid);
+      const operation = awardOnce(req, current, winnerOid, checkOnly);
       inFlight.set(current.id, { winnerOid, promise: operation });
       try {
         const outcome = await operation;
@@ -284,7 +295,13 @@ const createBountyRouter = ({
 
   // One award attempt: { status, body } for the response. Throws only for a
   // refusal from the store (awarded, cancelled, another winner) or an outage.
-  const awardOnce = async (req, current, winnerOid) => {
+  const notAwarding = (bounty) => ({
+    error: 'this bounty is no longer waiting on a payment for that winner, so nothing was checked or paid; reload the page',
+    code: 'NOT_AWARDING',
+    bounty: toPublicBounty(bounty),
+  });
+
+  const awardOnce = async (req, current, winnerOid, checkOnly = false) => {
     // requireAdmin has verified this token already, but reading it again can
     // fail (it expired since, or the signing keys could not be fetched).
     // Without knowing who is asking, the self-award rule cannot be applied.
@@ -299,6 +316,14 @@ const createBountyRouter = ({
       };
     }
     const resuming = current.status === 'awarding' && current.award?.winnerOid === winnerOid;
+    // Read again after the await above: a check that finds the bounty open
+    // now must not write an intent or pay.
+    if (checkOnly) {
+      const latest = store().get(current.id);
+      if (!latest || !(latest.status === 'awarding' && latest.award?.winnerOid === winnerOid)) {
+        return { status: 409, body: notAwarding(latest || current) };
+      }
+    }
     let winnerName = current.award?.winnerName;
     if (!resuming && current.status === 'open') {
       if (caller === winnerOid) {
@@ -358,7 +383,7 @@ const createBountyRouter = ({
         // A resumed award may already be paid: it only ever replays the key's
         // stored outcome. The payer decides that under the key store's lock,
         // so a key pruned or lost after the check above refuses, never pays.
-        replayOnly: resuming || resumed,
+        replayOnly: checkOnly || resuming || resumed,
       });
     } catch (error) {
       // A key on file for other terms (another winner, prize or title) may
