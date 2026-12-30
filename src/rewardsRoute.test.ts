@@ -20,7 +20,10 @@ import {
   weakRewardsApiKeyWarning,
 } from './rewardsRoute';
 import { getWebhookKeyHashes } from './services/fetchWebhookKeys';
-import { createRequestLimiter } from './services/requestLimiter';
+import {
+  createRequestLimiter,
+  REWARDS_RATE_WINDOW_MS,
+} from './services/requestLimiter';
 import { RewardLedger, rewardKey } from './services/rewardLedger';
 import { RewardBudgetLedger } from './services/rewardBudget';
 import { RewardBudget } from './services/fetchRewardPolicy';
@@ -104,6 +107,7 @@ const startServer = async (
   overrides: Partial<RewardsRouteDeps> = {},
 ): Promise<string> => {
   const app = express();
+  app.set('trust proxy', 1); // as src/index.ts
   app.use(express.json());
   app.use(
     createRewardsRouter({
@@ -880,6 +884,28 @@ describe('POST /api/v1/rewards rate limit', () => {
     await post(url);
     const response = await fetch(url, { method: 'POST' });
     expect(response.status).toBe(429);
-    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.get('retry-after')).toBe(
+      String(REWARDS_RATE_WINDOW_MS / 1000),
+    );
+  });
+
+  test('behind the proxy, callers are counted by the address the proxy adds', async () => {
+    // The first entry is the caller's to write; Azure appends the last one.
+    const url = await startServer({
+      limiter: createRequestLimiter({ limit: 1, now: () => 0 }),
+    });
+    const from = async (forwarded: string) =>
+      (
+        await fetch(url, {
+          method: 'POST',
+          headers: { 'x-forwarded-for': forwarded },
+        })
+      ).status;
+    expect(await from('198.51.100.1, 203.0.113.7:4001')).not.toBe(429);
+    expect(await from('198.51.100.2, 203.0.113.7:4002')).toBe(429);
+    expect(await from('198.51.100.2, 203.0.113.8:4003')).not.toBe(429);
+    // src/index.ts starts the bot on import, so its setting is read as text.
+    const source = fs.readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
+    expect(source).toContain("server.set('trust proxy', 1);");
   });
 });

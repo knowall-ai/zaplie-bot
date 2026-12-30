@@ -67,6 +67,11 @@ export const createRequestLimiter = ({
   maxClients?: number;
   now?: () => number;
 }): RequestLimiter => {
+  for (const [name, value] of Object.entries({ limit, windowMs, maxClients })) {
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new Error(`${name} must be a positive integer`);
+    }
+  }
   // Insertion order is start order, so the first entry is the oldest window.
   const windows = new Map<string, { start: number; count: number }>();
   return {

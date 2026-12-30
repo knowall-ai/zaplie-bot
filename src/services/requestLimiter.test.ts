@@ -80,4 +80,15 @@ describe('createRequestLimiter', () => {
     expect(limiter.hit('c')).not.toBeNull();
     expect(limiter.hit('a')).toBeNull();
   });
+
+  test('refuses options that would leave clients without a limit', () => {
+    for (const bad of [
+      { limit: 0 },
+      { limit: 1.5 },
+      { limit: 1, windowMs: 0 },
+      { limit: 1, maxClients: 0 },
+    ]) {
+      expect(() => createRequestLimiter(bad)).toThrow(/positive integer/);
+    }
+  });
 });
